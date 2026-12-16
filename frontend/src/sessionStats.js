@@ -140,6 +140,7 @@ export function analyzeHand(replay, heroSeat) {
     players: setup.seats.length,
     bb: Number(setup.bb) || 0,
     cents: !!setup.cents,
+    ...(setup.currency ? { currency: setup.currency } : {}),
     vpip, pfr, tbOpp, tb, flop, sd,
     wsd: sd && won > 0,
     agg, calls,
@@ -217,10 +218,22 @@ export function handLabel(name) {
   return name || 'Hand';
 }
 
+// Older cash histories did not record a symbol and were displayed as dollars.
+// Separate units before ranking results, computing rates or drawing a chart.
+function unitOf(stats) {
+  if (!stats.cents) return 'chips';
+  return ['€', '£', '¥'].includes(stats.currency) ? stats.currency : '$';
+}
+export function resultUnits(items) {
+  const units = new Set();
+  for (const { stats } of items) if (stats) units.add(unitOf(stats));
+  return ['$', '€', '£', '¥', 'chips'].filter(unit => units.has(unit));
+}
+
 // running total in hand order, for the chart
-export function cumulativeNet(items) {
+export function cumulativeNet(items, unit = resultUnits(items)[0]) {
   const rows = items
-    .filter(it => it.stats)
+    .filter(it => it.stats && unitOf(it.stats) === unit)
     .slice()
     .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || String(a.id).localeCompare(String(b.id)));
   let run = 0;
@@ -233,16 +246,14 @@ export function cumulativeNet(items) {
 const POS_ORDER = ['UTG', 'UTG1', 'UTG2', 'MP', 'MP1', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
 
 // items: [{ id, name, createdAt, session, stats }]; rows without stats are skipped
-export function aggregate(items) {
+export function aggregate(items, unit = resultUnits(items)[0]) {
   const all = bucket();
   const byPos = new Map();
   const bySession = new Map();
   const scored = [];
-  let cents = false;
   for (const it of items) {
     const s = it.stats;
-    if (!s) continue;
-    cents = cents || !!s.cents;
+    if (!s || unitOf(s) !== unit) continue;
     add(all, s);
     const pos = s.pos || '?';
     if (!byPos.has(pos)) byPos.set(pos, bucket());
@@ -262,7 +273,7 @@ export function aggregate(items) {
   const sessions = [...bySession.values()]
     .map(sx => ({ key: sx.key, label: sx.label, at: sx.at, ...finish(sx.b) }))
     .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
-  return { cents, ...finish(all), positions, sessions, biggest: { won, lost } };
+  return { unit, cents: !!unit && unit !== 'chips', ...finish(all), positions, sessions, biggest: { won, lost } };
 }
 
 // "Sat Sep 6 · cash.json" style label for an import batch

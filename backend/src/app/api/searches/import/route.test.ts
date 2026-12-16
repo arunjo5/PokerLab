@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/prisma', () => ({
-  prisma: { search: { createMany: vi.fn(), findMany: vi.fn(), deleteMany: vi.fn(), count: vi.fn() } },
+  prisma: { search: { createManyAndReturn: vi.fn(), findMany: vi.fn(), deleteMany: vi.fn(), count: vi.fn() } },
 }))
 vi.mock('@/lib/plan', () => ({ getPlan: vi.fn() }))
 vi.mock('@/lib/rateLimit', () => ({ limit: vi.fn() }))
@@ -29,7 +29,7 @@ const item = (extra: Record<string, unknown> = {}) => ({ players: [null, null], 
 const post = (items: unknown, headers?: Record<string, string>) =>
   POST(req({ items }, headers) as never)
 
-const arg = () => mock(prisma.search.createMany).mock.calls[0][0]
+const arg = () => mock(prisma.search.createManyAndReturn).mock.calls[0][0]
 const rows = () => arg().data as Record<string, unknown>[]
 const err = async (res: Response) => (await res.json()).error
 
@@ -41,10 +41,10 @@ beforeEach(() => {
   mock(auth).mockResolvedValue({ user: { id: 'user1' } })
   mock(limit).mockResolvedValue({ ok: true, retryAfter: 0 })
   mock(getPlan).mockResolvedValue(FREE)
-  mock(prisma.search.createMany).mockImplementation(async ({ data }: { data: unknown[] }) => ({ count: data.length }))
+  mock(prisma.search.createManyAndReturn).mockImplementation(async ({ data }: { data: unknown[] }) => data.map((_, i) => ({ id: 'new' + i })))
   mock(prisma.search.findMany).mockResolvedValue([])
   mock(prisma.search.deleteMany).mockResolvedValue({ count: 0 })
-  mock(prisma.search.count).mockResolvedValue(0)
+  mock(prisma.search.count).mockImplementation(async ({ where }) => where.id?.in.length ?? 0)
 })
 
 describe('import gate', () => {
@@ -52,14 +52,14 @@ describe('import gate', () => {
     const res = await post([item()], { 'sec-fetch-site': 'cross-site' })
     expect(res.status).toBe(403)
     expect(auth).not.toHaveBeenCalled()
-    expect(prisma.search.createMany).not.toHaveBeenCalled()
+    expect(prisma.search.createManyAndReturn).not.toHaveBeenCalled()
   })
 
   it('401 when unauthenticated', async () => {
     mock(auth).mockResolvedValue(null)
     const res = await post([item()])
     expect(res.status).toBe(401)
-    expect(prisma.search.createMany).not.toHaveBeenCalled()
+    expect(prisma.search.createManyAndReturn).not.toHaveBeenCalled()
   })
 
   it('429 with Retry-After on the save limiter, before any write', async () => {
@@ -68,7 +68,7 @@ describe('import gate', () => {
     expect(res.status).toBe(429)
     expect(res.headers.get('Retry-After')).toBe('30')
     expect(limit).toHaveBeenCalledWith('save', 'user1')
-    expect(prisma.search.createMany).not.toHaveBeenCalled()
+    expect(prisma.search.createManyAndReturn).not.toHaveBeenCalled()
   })
 
   it('benign sec-fetch-site values pass through', async () => {
@@ -88,7 +88,7 @@ describe('import body', () => {
       text: async () => 'a'.repeat(1024 * 1024 + 1),
     } as unknown as Request
     expect((await POST(big as never)).status).toBe(413)
-    expect(prisma.search.createMany).not.toHaveBeenCalled()
+    expect(prisma.search.createManyAndReturn).not.toHaveBeenCalled()
   })
 
   it('400 on a non-JSON body', async () => {
@@ -109,14 +109,14 @@ describe('import items envelope', () => {
       expect(res.status).toBe(400)
       expect(await err(res)).toBe('Invalid items')
     }
-    expect(prisma.search.createMany).not.toHaveBeenCalled()
+    expect(prisma.search.createManyAndReturn).not.toHaveBeenCalled()
   })
 
   it('400 for 26 items', async () => {
     const res = await post(new Array(26).fill(item()))
     expect(res.status).toBe(400)
     expect(await err(res)).toBe('Invalid items')
-    expect(prisma.search.createMany).not.toHaveBeenCalled()
+    expect(prisma.search.createManyAndReturn).not.toHaveBeenCalled()
   })
 
   it('accepts a full batch of 25', async () => {
@@ -167,7 +167,7 @@ describe('import item validation', () => {
     await reject(item({ playerNames: new Array(10).fill('a') }), 'Invalid playerNames')
     await reject(item({ playerNames: ['x'.repeat(101)] }), 'Invalid playerNames')
     await reject(item({ playerNames: [7] }), 'Invalid playerNames')
-    expect(prisma.search.createMany).not.toHaveBeenCalled()
+    expect(prisma.search.createManyAndReturn).not.toHaveBeenCalled()
     expect((await post([item({ playerNames: [null, 'x'.repeat(100)] })])).status).toBe(200)
     expect(rows()[0].playerNames).toEqual([null, 'x'.repeat(100)])
   })
@@ -182,13 +182,13 @@ describe('import item validation', () => {
 
   it('one bad item anywhere blocks the whole batch', async () => {
     for (const at of [0, 1, 2]) {
-      mock(prisma.search.createMany).mockClear()
+      mock(prisma.search.createManyAndReturn).mockClear()
       const batch = [item(), item(), item()]
       batch[at] = item({ board: new Array(6).fill(null) })
       const res = await post(batch)
       expect(res.status, `bad at ${at}`).toBe(400)
       expect(await err(res)).toBe('Invalid board')
-      expect(prisma.search.createMany).not.toHaveBeenCalled()
+      expect(prisma.search.createManyAndReturn).not.toHaveBeenCalled()
     }
     // and the first failure wins, not the last
     expect(await err(await post([item({ players: 'AA' }), item({ board: 'x' })]))).toBe('Invalid players')
@@ -208,7 +208,7 @@ describe('import handId', () => {
       expect(res.status).toBe(400)
       expect(await err(res)).toBe('Invalid handId')
     }
-    expect(prisma.search.createMany).not.toHaveBeenCalled()
+    expect(prisma.search.createManyAndReturn).not.toHaveBeenCalled()
   })
 
   it('accepts 100 chars and rejects 101', async () => {
@@ -255,7 +255,7 @@ describe('import row mapping', () => {
   it('passes skipDuplicates so a re-imported log inserts nothing', async () => {
     await post([item({ handId: 'h1' })])
     expect(arg().skipDuplicates).toBe(true)
-    expect(prisma.search.createMany).toHaveBeenCalledTimes(1)
+    expect(prisma.search.createManyAndReturn).toHaveBeenCalledTimes(1)
   })
 
   it('spreads timestamps one millisecond apart in item order, mirrored into lastAccessedAt', async () => {
@@ -272,6 +272,27 @@ describe('import row mapping', () => {
 })
 
 describe('import prune', () => {
+  it('blocks imports while over the downgraded cap, before any insert or prune', async () => {
+    mock(getPlan).mockResolvedValueOnce({ ...FREE, hasCustomer: true })
+    mock(prisma.search.count).mockResolvedValueOnce(1200)
+    const response = await post([item({ userId: 'other' })])
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'over_cap' })
+    expect(prisma.search.count).toHaveBeenCalledWith({ where: { userId: 'user1' } })
+    expect(prisma.search.createManyAndReturn).not.toHaveBeenCalled()
+    expect(prisma.search.findMany).not.toHaveBeenCalled()
+    expect(prisma.search.deleteMany).not.toHaveBeenCalled()
+  })
+
+  it('resumes imports once a downgraded account is back within its limit', async () => {
+    mock(getPlan).mockResolvedValueOnce({ ...FREE, hasCustomer: true })
+    mock(prisma.search.count).mockResolvedValueOnce(25).mockResolvedValueOnce(25)
+    mock(prisma.search.findMany).mockResolvedValue([{ id: 'old' }])
+    const response = await post([item()])
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ saved: 1, dropped: 0, duplicates: 0 })
+  })
+
   it('orders the prune scan favorites-first then by recency, skipping the cap', async () => {
     expect((await post([item()])).status).toBe(200)
     expect(mock(prisma.search.findMany).mock.calls[0][0]).toEqual({
@@ -285,7 +306,7 @@ describe('import prune', () => {
   it('deletes exactly the stale rows past the cap', async () => {
     mock(prisma.search.findMany).mockResolvedValue([{ id: 'old1' }, { id: 'old2' }])
     expect((await post([item()])).status).toBe(200)
-    expect(prisma.search.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['old1', 'old2'] } } })
+    expect(prisma.search.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user1', id: { in: ['old1', 'old2'] } } })
   })
 
   it('skips deleteMany when nothing is past the cap', async () => {
@@ -305,6 +326,22 @@ describe('import prune', () => {
 })
 
 describe('import response', () => {
+  it('counts just the surviving IDs from this batch, even when another save overlaps it', async () => {
+    mock(prisma.search.createManyAndReturn).mockResolvedValueOnce([{ id: 'new-1' }, { id: 'new-2' }])
+    mock(prisma.search.findMany).mockResolvedValueOnce([{ id: 'new-1' }])
+    mock(prisma.search.count).mockImplementation(({ where }) => {
+      if (where.id) return where.id.in.filter((id: string) => id === 'new-2').length
+      // Includes other saves made in the same millisecond.
+      return 25
+    })
+    const response = await post([item(), item(), item({ handId: 'duplicate' })])
+    expect(await response.json()).toMatchObject({ saved: 1, duplicates: 1, dropped: 1 })
+    expect(arg().select).toEqual({ id: true })
+    expect(prisma.search.count).toHaveBeenCalledWith({
+      where: { userId: 'user1', id: { in: ['new-1', 'new-2'] } },
+    })
+  })
+
   it('reports everything saved when nothing collides', async () => {
     mock(prisma.search.count).mockResolvedValue(3)
     const body = await (await post([item(), item(), item()])).json()
@@ -325,26 +362,26 @@ describe('import response', () => {
     expect(body).toMatchObject({ saved: 2, duplicates: 0, dropped: 1 })
   })
 
-  it('counts the createMany shortfall as duplicates', async () => {
-    mock(prisma.search.createMany).mockResolvedValue({ count: 1 })
+  it('counts the createManyAndReturn shortfall as duplicates', async () => {
+    mock(prisma.search.createManyAndReturn).mockResolvedValue([{ id: 'only-new-id' }])
     mock(prisma.search.count).mockResolvedValue(1)
     const some = await (await post([item(), item(), item()])).json()
     expect(some).toMatchObject({ saved: 1, duplicates: 2 })
-    mock(prisma.search.createMany).mockResolvedValue({ count: 0 })
+    mock(prisma.search.createManyAndReturn).mockResolvedValue([])
     mock(prisma.search.count).mockResolvedValue(0)
     const none = await (await post([item({ handId: 'h1' }), item({ handId: 'h2' })])).json()
     expect(none).toMatchObject({ saved: 0, duplicates: 2 })
   })
 
   it('returns the free limit block', async () => {
-    mock(prisma.search.count).mockResolvedValue(3)
+    mock(prisma.search.count).mockResolvedValueOnce(3)
     const body = await (await post([item()])).json()
     expect(body.limit).toEqual({ plan: 'free', cap: 25, used: 3, atCap: false })
   })
 
   it('prunes at and reports the pro cap for a pro user', async () => {
     mock(getPlan).mockResolvedValue(PRO)
-    mock(prisma.search.count).mockResolvedValue(120)
+    mock(prisma.search.count).mockResolvedValueOnce(120)
     const body = await (await post([item()])).json()
     expect(getPlan).toHaveBeenCalledWith('user1')
     expect(mock(prisma.search.findMany).mock.calls[0][0].skip).toBe(5000)
@@ -352,14 +389,14 @@ describe('import response', () => {
   })
 
   it('flags atCap once the count reaches the cap', async () => {
-    mock(prisma.search.count).mockResolvedValue(25)
+    mock(prisma.search.count).mockResolvedValueOnce(25)
     expect((await (await post([item()])).json()).limit.atCap).toBe(true)
-    mock(prisma.search.count).mockResolvedValue(24)
+    mock(prisma.search.count).mockResolvedValueOnce(24)
     expect((await (await post([item()])).json()).limit.atCap).toBe(false)
   })
 
-  it('500 when createMany fails', async () => {
-    mock(prisma.search.createMany).mockRejectedValue(new Error('db down'))
+  it('500 when createManyAndReturn fails', async () => {
+    mock(prisma.search.createManyAndReturn).mockRejectedValue(new Error('db down'))
     const res = await post([item()])
     expect(res.status).toBe(500)
     expect(await res.json()).toEqual({ error: 'Internal server error' })

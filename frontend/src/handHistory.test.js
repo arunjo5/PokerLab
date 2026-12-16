@@ -461,3 +461,11 @@ describe('through the converter', () => {
     expect(convertHandsFor(rawHands, 'nobody')).toHaveLength(0);
   });
 });
+
+it.each(['€', '£', '¥'])('keeps %s cash amounts labeled through conversion', currency => {
+  const text = fs.readFileSync(DIR + 'stars-general.txt', 'utf8').replaceAll('$', currency);
+  const { rawHands, heroId } = parseHandHistory(text);
+  const [converted] = convertAllHands(rawHands, heroId);
+  expect(converted.replay.setup).toMatchObject({ currency, cents: true });
+  expect(converted.summary.stakes).toContain(currency);
+});

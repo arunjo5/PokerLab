@@ -13,10 +13,9 @@ const SUIT_PATHS = {
 };
 
 export function SuitGlyph({ suit, size, color }) {
-  const px = typeof size === 'number' ? size : 22;
   const common = {
-    width: px,
-    height: px,
+    width: size ?? 22,
+    height: size ?? 22,
     viewBox: '0 0 100 100',
     style: { display: 'inline-block', verticalAlign: 'middle' },
     fill: color,
@@ -39,7 +38,10 @@ export function SuitGlyph({ suit, size, color }) {
   );
 }
 
+// The homepage table sizes the cards with the width of its container.
+const preview = { w: '1em', h: '1.36em', radius: '.1em' };
 const CARD_SIZES = {
+  preview: { ...preview, rank: '.52em', suit: '.46em', pad: 0 },
   xs: { w: 24, h: 32, rank: 13, suit: 13, pad: 2, radius: 3 },
   sm: { w: 32, h: 44, rank: 16, suit: 15, pad: 3, radius: 4 },
   bd: { w: 42, h: 58, rank: 20, suit: 19, pad: 4, radius: 5 }, // compact board cards
@@ -63,7 +65,7 @@ export function PlayingCard({ card, size = 'md', faded = false, dim = false }) {
         height: s.h,
         borderRadius: s.radius,
         background: faded ? 'var(--card-face-dim)' : 'var(--card-face)',
-        boxShadow: faded
+        boxShadow: faded || size === 'preview'
           ? 'inset 0 0 0 1px rgba(0,0,0,.06)'
           : '0 1px 0 rgba(0,0,0,.35), 0 4px 10px -4px rgba(0,0,0,.45), inset 0 0 0 1px rgba(0,0,0,.06)',
         padding: s.pad,
@@ -73,7 +75,7 @@ export function PlayingCard({ card, size = 'md', faded = false, dim = false }) {
         position: 'relative',
         opacity: dim ? 0.35 : 1,
         flexShrink: 0,
-        gap: Math.round(s.suit * 0.08),
+        gap: size === 'preview' ? '.04em' : Math.round(s.suit * 0.08),
         lineHeight: 1,
       }}
     >
@@ -97,13 +99,14 @@ export function PlayingCard({ card, size = 'md', faded = false, dim = false }) {
         width: '100%',
         textAlign: 'center',
       }}>
-        <SuitGlyph suit={card.s} size={s.suit} color={color} />
+        <SuitGlyph suit={card.s} size="1em" color={color} />
       </span>
     </div>
   );
 }
 
 const BACK_SIZES = {
+  preview,
   xs: { w: 24, h: 32, radius: 3 },
   sm: { w: 32, h: 44, radius: 4 },
   bd: { w: 42, h: 58, radius: 5 },
@@ -131,6 +134,7 @@ export function CardBack({ size = 'md' }) {
 }
 
 const SLOT_SIZES = {
+  preview: { ...preview, font: 'inherit' },
   sm: { w: 32, h: 44, radius: 4, font: 16 },
   bd: { w: 42, h: 58, radius: 5, font: 18 },
   md: { w: 50, h: 68, radius: 6, font: 20 },
@@ -157,7 +161,7 @@ export function EmptyCardSlot({ size = 'md', label = '+', active = false }) {
         flexShrink: 0,
       }}
     >
-      {label}
+      {size === 'preview' ? <span style={{ fontSize: '.35em' }}>{label}</span> : label}
     </div>
   );
 }

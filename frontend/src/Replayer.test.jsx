@@ -215,16 +215,28 @@ describe('favorite toggle flow', () => {
     expect(screen.getByRole('button', { name: '✓ Favorited' })).toBeInTheDocument();
   });
 
-  it('save without an id leaves savedId null; unfavorite then calls neither callback', async () => {
-    const onSaveToHistory = vi.fn().mockResolvedValue(undefined);
-    const onSetFavorite = vi.fn();
-    show(HAND, { onSaveToHistory, onSetFavorite });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Favorite' })); });
-    expect(screen.getByRole('button', { name: '✓ Favorited' })).toBeInTheDocument();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '✓ Favorited' })); });
-    expect(onSetFavorite).not.toHaveBeenCalled();
-    expect(onSaveToHistory).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('Removed from favorites')).toBeInTheDocument();
+  it('keeps a failed save unfavorited and offers a retry', async () => {
+    const onSaveToHistory = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce('abc');
+    show(HAND, { onSaveToHistory });
+    const favorite = screen.getByRole('button', { name: 'Favorite' });
+    await act(async () => { fireEvent.click(favorite); });
+    expect(favorite).toHaveTextContent('Favorite');
+    expect(screen.getByRole('status')).toHaveTextContent(/Could not update/);
+    expect(screen.queryByText('Added to favorites')).toBeNull();
+    await act(async () => { fireEvent.click(favorite); });
+    expect(favorite).toHaveTextContent('✓ Favorited');
+    expect(onSaveToHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves the original state intact when a favorite update fails', async () => {
+    const onSetFavorite = vi.fn().mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('offline'));
+    show({ ...HAND, savedId: 'existing', favorited: true }, { onSetFavorite });
+    const remove = screen.getByRole('button', { name: '✓ Favorited' });
+    for (let i = 0; i < 2; i++) {
+      await act(async () => { fireEvent.click(remove); });
+      expect(remove).toHaveTextContent('✓ Favorited');
+      expect(screen.getByRole('status')).toHaveTextContent(/Could not update/);
+    }
   });
 
   it('a second click before the save resolves does not double-save', async () => {
@@ -382,8 +394,8 @@ describe('frame equity gating, caching, display', () => {
   });
 });
 
-const PAIRS2 = [['A of s', 'K of s'], ['Q of h', 'J of h']];
-const PAIRS4 = [...PAIRS2, ['T of d', '9 of d'], ['8 of c', '7 of c']];
+const PAIRS2 = [['A of spades', 'K of spades'], ['Q of hearts', 'J of hearts']];
+const PAIRS4 = [...PAIRS2, ['10 of diamonds', '9 of diamonds'], ['8 of clubs', '7 of clubs']];
 
 function pickCards(ids) {
   ids.forEach(id => fireEvent.click(screen.getByLabelText(id)));
@@ -484,7 +496,7 @@ describe('HandBuilder flow', () => {
     fireEvent.click(screen.getByText('Check'));
     fireEvent.click(screen.getByText('Deal Flop (3 cards)'));
     expect(screen.getByText('Deal the flop')).toBeInTheDocument();
-    pickCards(['2 of s', '3 of s', '4 of s']);
+    pickCards(['2 of spades', '3 of spades', '4 of spades']);
     expect(screen.getByText('Enter action · Flop')).toBeInTheDocument();
     expect(screen.queryByText('- preflop -')).toBeNull();
     expect(document.querySelector('.builder-acting').textContent).toContain('Action on BB');
@@ -492,12 +504,12 @@ describe('HandBuilder flow', () => {
     fireEvent.click(screen.getByText('Check'));
     fireEvent.click(screen.getByText('Deal Turn (1 card)'));
     expect(screen.getByText('0 / 1 selected')).toBeInTheDocument();
-    pickCards(['5 of s']);
+    pickCards(['5 of spades']);
     expect(screen.getByText('Enter action · Turn')).toBeInTheDocument();
     fireEvent.click(screen.getByText('Check'));
     fireEvent.click(screen.getByText('Check'));
     fireEvent.click(screen.getByText('Deal River (1 card)'));
-    pickCards(['6 of s']);
+    pickCards(['6 of spades']);
     fireEvent.click(screen.getByText('Check'));
     fireEvent.click(screen.getByText('Check'));
     expect(screen.getByText('Action reached showdown.')).toBeInTheDocument();
@@ -535,7 +547,7 @@ describe('HandBuilder flow', () => {
     fireEvent.click(screen.getByText('Call 1'));
     fireEvent.click(screen.getByText('Check'));
     fireEvent.click(screen.getByText('Deal Flop (3 cards)'));
-    pickCards(['2 of s', '3 of s', '4 of s']);
+    pickCards(['2 of spades', '3 of spades', '4 of spades']);
     fireEvent.click(screen.getByText('Check'));
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(screen.getByText('Enter action · Preflop')).toBeInTheDocument();
@@ -661,7 +673,7 @@ describe('ReplayerHeader layout', () => {
   });
 
   it('every action carries an icon until the hand is favorited', async () => {
-    show(HAND);
+    show(HAND, { onSaveToHistory: vi.fn().mockResolvedValue('id') });
     const actions = document.querySelector('.replayer-header-actions');
     within(actions).getAllByRole('button').forEach((btn) => expect(btn.querySelector('svg')).not.toBeNull());
     await act(async () => { fireEvent.click(within(actions).getByRole('button', { name: 'Favorite' })); });
@@ -779,5 +791,40 @@ describe('builder cards slot', () => {
     fireEvent.click(clear);
     expect(screen.getAllByText('+ cards')).toHaveLength(2);
     expect(within(document.querySelectorAll('.builder-cards-slot')[0]).queryByLabelText('Clear cards')).toBeNull();
+  });
+});
+
+describe('Sample and draft hands', () => {
+  it('imports from the builder and retains the setup through a sample and remount', () => {
+    const draftRef = { current: null };
+    const onImport = vi.fn();
+    const props = { draftRef, onImport, header: <div>App navigation</div> };
+    const { unmount } = show(null, props);
+    fireEvent.click(screen.getByRole('button', { name: 'Import file' }));
+    expect(onImport).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByPlaceholderText('Player 1'), { target: { value: 'Pat' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Try sample hand' }));
+    expect(screen.getByText('App navigation')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Share' })).toBeInTheDocument();
+    last();
+    const frame = stepText();
+    expect(screen.getByText('+80')).toBeInTheDocument();
+    unmount();
+    draftRef.current = JSON.parse(JSON.stringify(draftRef.current));
+    show(null, props);
+    expect(stepText()).toEqual(frame);
+    fireEvent.click(screen.getByRole('button', { name: 'New hand' }));
+    expect(screen.getByPlaceholderText('Player 1')).toHaveValue('Pat');
+  });
+
+  it('does not let a pending favorite change a hand opened from history', async () => {
+    let complete;
+    const onSaveToHistory = vi.fn(() => new Promise(resolve => { complete = resolve; }));
+    const { rerender } = show(HAND, { onSaveToHistory });
+    fireEvent.click(screen.getByRole('button', { name: 'Favorite' }));
+    rerender(<ReplayerView initialHand={showdownHand()} onExit={noop} onSaveToHistory={onSaveToHistory} />);
+    await act(async () => { complete('old-hand'); });
+    expect(screen.getByRole('button', { name: 'Favorite' })).toBeEnabled();
+    expect(screen.queryByText('Added to favorites')).toBeNull();
   });
 });

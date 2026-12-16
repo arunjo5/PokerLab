@@ -87,7 +87,7 @@ describe('searches POST LRU prune', () => {
   it('deletes exactly the stale rows past the cap', async () => {
     ;(prisma.search.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([{ id: 'old1' }, { id: 'old2' }])
     expect((await POST(req(valid) as never)).status).toBe(200)
-    expect(prisma.search.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['old1', 'old2'] } } })
+    expect(prisma.search.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user1', id: { in: ['old1', 'old2'] } } })
   })
 
   it('skips deleteMany when nothing is past the cap', async () => {
@@ -250,11 +250,43 @@ describe('searches GET', () => {
 describe('searches POST plan-aware cap', () => {
   const mock = (f: unknown) => f as ReturnType<typeof vi.fn>
   const PRO = { plan: 'pro', saveCap: 5000, interval: 'year', expiresAt: null, hasCustomer: true }
+  const DOWNGRADED = { plan: 'free', saveCap: 25, interval: null, expiresAt: null, hasCustomer: true }
 
   beforeEach(() => {
     // clearAllMocks keeps implementations, so undo the failure stubs earlier blocks left behind
     mock(prisma.search.count).mockResolvedValue(0)
     mock(prisma.search.deleteMany).mockResolvedValue({ count: 1 })
+  })
+
+  it('blocks an autosave over the downgraded cap without writing or pruning any hands', async () => {
+    mock(getPlan).mockResolvedValueOnce(DOWNGRADED)
+    mock(prisma.search.count).mockResolvedValue(26)
+    const response = await POST(req({ ...valid, userId: 'other' }) as never)
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'over_cap' })
+    expect(prisma.search.count).toHaveBeenCalledWith({ where: { userId: 'user1' } })
+    expect(prisma.search.create).not.toHaveBeenCalled()
+    expect(prisma.search.findMany).not.toHaveBeenCalled()
+    expect(prisma.search.deleteMany).not.toHaveBeenCalled()
+  })
+
+  it('allows normal saving once history is back within the free limit', async () => {
+    mock(getPlan).mockResolvedValueOnce(DOWNGRADED)
+    mock(prisma.search.count).mockResolvedValue(25)
+    mock(prisma.search.findMany).mockResolvedValue([{ id: 'old' }])
+    expect((await POST(req(valid) as never)).status).toBe(200)
+    expect(prisma.search.create).toHaveBeenCalledTimes(1)
+    expect(prisma.search.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user1', id: { in: ['old'] } } })
+  })
+
+  it.each([false, true])('does not acknowledge a newly pruned save (favorite=%s)', async favorite => {
+    mock(prisma.search.findMany).mockResolvedValue([{ id: 's1' }])
+    const response = await POST(req({ ...valid, favorite }) as never)
+    expect(response.status).toBe(409)
+    const body = await response.json()
+    expect(body.code).toBe('history_full')
+    expect(body).not.toHaveProperty('search')
+    expect(prisma.search.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user1', id: { in: ['s1'] } } })
   })
 
   it('prunes at the free cap and reports the free limit', async () => {
@@ -341,7 +373,7 @@ describe('searches GET paging', () => {
   })
 
   it('falls back to the default for junk, zero and negative limits', async () => {
-    for (const qs of ['?limit=abc', '?limit=0', '?limit=-5', '?limit=', '?limit=1e999']) {
+    for (const qs of ['?limit=abc', '?limit=0', '?limit=0.2', '?limit=-5', '?limit=', '?limit=1e999']) {
       ;(prisma.search.findMany as ReturnType<typeof vi.fn>).mockClear()
       await GET(getReq(qs) as never)
       expect(listArg().take, qs).toBe(61)

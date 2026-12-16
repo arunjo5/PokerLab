@@ -39,10 +39,8 @@ function HistoryRow({ item, onLoad, onToggleFavorite, onDelete }) {
       <button className="hist-load" onClick={onLoad}>
         <div className="hist-row-top">
           <div className="hist-row-stage">
-            {isReplay
-              ? <span className="hist-replay-badge"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3" /></svg>REPLAY</span>
-              : <span className="hist-stage-dot" />}
-            {isReplay ? 'Full hand' : stageLabel(item.boardLen)}
+            {isReplay && <span className="hist-replay-badge"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3" /></svg>REPLAY</span>}
+            {isReplay ? item.name || 'Full hand' : stageLabel(item.boardLen)}
             <span className="hist-row-sep">·</span>
             <span className="hist-row-players">{item.playerCount}-way</span>
             {isReplay && item.blindsLabel && (
@@ -194,6 +192,8 @@ function LinkRow({ link, url, onOpen, onDelete, onRename }) {
 
 export function HistoryDrawer({
   open,
+  inline = false,
+  onImport,
   onClose,
   history,
   loading,
@@ -204,6 +204,7 @@ export function HistoryDrawer({
   onClear,
   user,
   cap,
+  saved,
   hasMore,
   loadingMore,
   onLoadMore,
@@ -215,6 +216,7 @@ export function HistoryDrawer({
   onDeleteLink,
   onRenameLink,
 }) {
+  const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const showLinks = Array.isArray(links);
   // the tab can vanish mid-view (free user deleting their last link)
@@ -222,41 +224,71 @@ export function HistoryDrawer({
   const [confirmingClear, setConfirmingClear] = useState(false);
   useEffect(() => { if (!open) { setFilter('all'); setConfirmingClear(false); } }, [open]);
 
+  useEffect(() => {
+    if (!open || inline) return;
+    const close = e => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', close);
+    return () => document.removeEventListener('keydown', close);
+  }, [open, inline, onClose]);
+  const keyword = query.trim().toLowerCase();
+  const [paused, setPaused] = useState(false);
+  const [visible, setVisible] = useState(60);
+  const searching = inline && open && keyword && filter !== 'links' && hasMore && !error && !loading;
+  useEffect(() => {
+    if (!searching || loadingMore || paused) return;
+    const timer = setTimeout(async () => {
+      if (await onLoadMore(true) === false) setPaused(true);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [searching, loadingMore, paused, onLoadMore, keyword]);
+  useEffect(() => {
+    setVisible(60);
+    setPaused(false);
+    setConfirmingClear(false);
+  }, [keyword, filter]);
   if (!open) return null;
 
+  const total = hasMore || loading ? Math.max(saved || 0, history.length) : history.length;
   const starredCount = history.filter(h => h.starred).length;
-  const list = filter === 'starred' ? history.filter(h => h.starred) : history;
+  const list = history.filter(h => {
+    if (filter === 'starred' && !h.starred) return false;
+    if (!keyword) return true;
+    const names = h.replay?.setup?.seats?.map(s => s?.name) || h.playerNames || [];
+    const cards = [...(h.heroCards || []), ...(h.boardPreview || [])].map(c => c.v + c.s);
+    return [h.name, h.heroName, h.topName, ...names, ...cards, cards.join(''), h.blindsLabel, h.isReplay ? 'replay' : stageLabel(h.boardLen)]
+      .join(' ').toLowerCase().includes(keyword);
+  });
 
   return (
     <>
-      <div className="drawer-overlay" onClick={onClose} />
-      <aside className="drawer" role="dialog" aria-label="Hand history">
+      {!inline && <div className="drawer-overlay" onClick={onClose} />}
+      <aside className={inline ? "history-library" : "drawer"} role={inline ? "region" : "dialog"} aria-label="Hand history">
         <div className="drawer-head">
           <div>
-            <div className="drawer-title">Hand history</div>
+            {inline ? <h1>Hand library</h1> : <div className="drawer-title">Hand history</div>}
             <div className="drawer-sub">
-              {user
+              {inline ? <>{total.toLocaleString('en-US')} of {cap?.toLocaleString('en-US')} hands saved</> : user
                 ? <>Signed in as <span style={{ color: 'var(--text)' }}>{user.name || user.email}</span> · {history.length} hand{history.length === 1 ? '' : 's'}</>
                 : 'Sign in to sync across devices'}
             </div>
-            {user && (
+            {user && !inline && (
               <div className="drawer-sub" style={{ marginTop: 2, fontSize: 11, opacity: 0.7 }}>
                 Keeps your latest {(cap || 500).toLocaleString('en-US')} hands, favorites first
               </div>
             )}
           </div>
-          <button className="modal-x" onClick={onClose} aria-label="Close">×</button>
+          {inline ? <button className="btn btn-primary" onClick={onImport}>Import hands</button> : <button className="modal-x" onClick={onClose} aria-label="Close">×</button>}
         </div>
 
         <div className="drawer-tabs">
           <button className={'drawer-tab ' + (filter === 'all' ? 'active' : '')} onClick={() => setFilter('all')}>
-            All<span className="drawer-tab-count">{history.length}</span>
+            All<span className="drawer-tab-count">{inline ? total : history.length}</span>
           </button>
           <button className={'drawer-tab ' + (filter === 'starred' ? 'active' : '')} onClick={() => { setFilter('starred'); if (onNeedStarred) onNeedStarred(); }}>
             <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style={{ marginRight: 4 }}>
               <path d="M12 2.5l2.9 6.3 6.9.8-5.1 4.7 1.4 6.7L12 17.7l-6.1 3.3 1.4-6.7L2.2 9.6l6.9-.8z" />
             </svg>
-            Starred<span className="drawer-tab-count">{starredCount}</span>
+            Starred{(!inline || !hasMore || filter === 'starred') && <span className="drawer-tab-count">{starredCount}</span>}
           </button>
           {showLinks && (
             <button className={'drawer-tab ' + (filter === 'links' ? 'active' : '')} onClick={() => setFilter('links')}>
@@ -266,10 +298,10 @@ export function HistoryDrawer({
               Links<span className="drawer-tab-count">{links.length}</span>
             </button>
           )}
-          {history.length > 0 && filter !== 'links' && (
+          {history.length > 0 && filter === 'all' && !keyword && (
             confirmingClear ? (
               <span className="drawer-clear-confirm">
-                <span className="drawer-clear-q">Clear unfavorited?</span>
+                <span className="drawer-clear-q">Clear all unfavorited hands?</span>
                 <button
                   className="drawer-clear-yes"
                   onClick={() => { onClear(); setConfirmingClear(false); }}
@@ -287,6 +319,7 @@ export function HistoryDrawer({
           )}
         </div>
 
+        {inline && filter !== 'links' && <input type="search" className="library-search share-link" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search by hand, player or card" aria-label="Search hand history"/>}
         <div className="drawer-body">
           {showLinks && filter === 'links' ? (
             linksLoading ? (
@@ -317,6 +350,8 @@ export function HistoryDrawer({
               <div className="drawer-empty-title">Couldn't load history</div>
               <div className="drawer-empty-sub">{error}</div>
             </div>
+          ) : list.length === 0 && keyword ? (
+            !hasMore && <div className="drawer-empty">No matching hands.</div>
           ) : list.length === 0 ? (
             <div className="drawer-empty">
               <div className="drawer-empty-icon">
@@ -337,7 +372,7 @@ export function HistoryDrawer({
             </div>
           ) : (
             <>
-              {list.map(h => (
+              {(inline ? list.slice(0, visible) : list).map(h => (
                 <HistoryRow
                   key={h.id}
                   item={h}
@@ -346,12 +381,18 @@ export function HistoryDrawer({
                   onDelete={() => onDelete(h.id)}
                 />
               ))}
-              {filter === 'all' && hasMore && (
-                <button className="btn btn-ghost drawer-more" onClick={onLoadMore} disabled={loadingMore}>
+            </>
+          )}
+          {searching && (paused
+            ? <button className="btn btn-ghost drawer-more" onClick={() => setPaused(false)}>Retry search</button>
+            : <div role="status" className="library-progress">Searching all saved hands…</div>)}
+          {filter !== 'links' && !error && !loading && (
+            inline && list.length > visible
+              ? <button className="btn btn-ghost drawer-more" onClick={() => setVisible(n => n + 60)}>Show more</button>
+              : filter === 'all' && hasMore && !keyword && list.length > 0 &&
+                <button className="btn btn-ghost drawer-more" onClick={() => onLoadMore()} disabled={loadingMore}>
                   {loadingMore ? 'Loading…' : 'Load more'}
                 </button>
-              )}
-            </>
           )}
         </div>
       </aside>

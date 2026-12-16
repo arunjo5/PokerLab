@@ -10,7 +10,7 @@ const DEFAULT_MAX_HANDS = 50;
 const MAX_BYTES = 10 * 1024 * 1024; // generous — real logs are well under 1 MB
 const ALL_PLAYERS = '__all__'; // heroId sentinel: import without filtering to one player
 
-function UploadModal({ open, onClose, onConfirm, maxHands = DEFAULT_MAX_HANDS }) {
+function UploadModal({ open, onClose, onConfirm, used = 0, cap, maxHands = DEFAULT_MAX_HANDS }) {
   const [isDragging, setIsDragging] = useState(false);
   const [fileName, setFileName] = useState(null);
   const [fileError, setFileError] = useState(null);
@@ -436,6 +436,9 @@ function UploadModal({ open, onClose, onConfirm, maxHands = DEFAULT_MAX_HANDS })
                 </div>
               </div>
 
+              {cap && used + selected.length > cap && <div className="upload-limit-note" role="status">
+                Your history holds {cap.toLocaleString()} hands. Importing this selection may replace older hands. Favorites have priority.
+              </div>}
               <div className="upload-foot">
                 <span className="upload-foot-info"><b>{selected.length}</b> selected</span>
                 <div className="upload-foot-actions">

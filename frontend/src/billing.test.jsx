@@ -49,7 +49,7 @@ const status = (over = {}) => ok({ plan: 'free', saveCap: 25, saved: 0, billingE
 // jsdom won't navigate; swap in a plain location so assign() is observable
 let realLocation;
 function stubLocation(over = {}) {
-  const loc = { origin: 'http://localhost', pathname: '/', search: '', hash: '', assign: vi.fn(), ...over };
+  const loc = { toString() { return this.origin + this.pathname; }, origin: 'http://localhost', pathname: '/calculator', search: '', hash: '', assign: vi.fn(), ...over };
   Object.defineProperty(window, 'location', { configurable: true, value: loc });
   return loc;
 }
@@ -58,9 +58,9 @@ const renderApp = () => render(<AuthProvider><App /></AuthProvider>);
 const findChip = () => screen.findByRole('button', { name: /Arun/ });
 const openChipMenu = async () => { fireEvent.click(await findChip()); return document.querySelector('.user-menu'); };
 const menuPlan = () => document.querySelector('.user-menu-plan').textContent;
-const proBtn = () => document.querySelector('.btn-pro');
+const pricing = () => screen.getByRole('button', { name: 'Pricing' });
 const toast = () => document.querySelector('.shared-toast');
-const onPlansPage = () => screen.queryByRole('heading', { name: 'Study for free. Keep everything with Pro.' });
+const onPlansPage = () => screen.queryByRole('heading', { name: 'Plans & pricing' });
 
 // ── AuthContext probe ──
 function Probe() {
@@ -105,6 +105,7 @@ const pnLog = () => ({
 });
 
 beforeEach(() => {
+  window.history.replaceState(null, '', '/calculator');
   localStorage.clear();
   sessionStorage.clear();
   realLocation = window.location;
@@ -360,55 +361,83 @@ describe('checkout intent across an oauth redirect', () => {
 });
 
 describe('Pro entry points', () => {
-  it('the topbar Pro button shows signed out and for free accounts', async () => {
+  it('highlights Pricing for signed-out and free accounts', async () => {
     mockFetch({ '/api/billing/status': status() });
     const { unmount } = renderApp();
     await screen.findByRole('button', { name: /sign in/i });
-    expect(proBtn()).toBeInTheDocument();
+    expect(pricing()).toHaveClass('btn-pro');
     unmount();
     mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': status() });
     renderApp();
     await findChip();
-    expect(proBtn()).toBeInTheDocument();
+    expect(pricing()).toHaveClass('btn-pro');
   });
 
-  it('the topbar Pro button disappears once the plan is pro', async () => {
+  it('keeps Pricing accessible without an upsell for Pro subscribers', async () => {
     mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': status({ plan: 'pro', interval: 'year' }) });
     renderApp();
     await findChip();
-    await waitFor(() => expect(proBtn()).toBeNull());
+    await waitFor(() => expect(pricing()).not.toHaveClass('btn-pro'));
+    fireEvent.click(pricing());
+    expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Get Pro' })).toBeNull();
   });
 
-  it('Pro opens the plans page and Calculator comes back', async () => {
+  it('Pricing opens the plans page and Calculator comes back', async () => {
     renderApp();
     await screen.findByRole('button', { name: /sign in/i });
-    fireEvent.click(proBtn());
+    fireEvent.click(pricing());
     expect(onPlansPage()).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/pricing');
+    expect(pricing()).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('button', { name: 'Get Pro' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Calculator' }));
     expect(onPlansPage()).toBeNull();
+    expect(window.location.pathname).toBe('/calculator');
     expect(screen.getByText('Equity Breakdown')).toBeInTheDocument();
   });
 
-  it('the plans brand mark also returns to the calculator', async () => {
+  it('the plans brand mark opens the homepage with a link back to the calculator', async () => {
     renderApp();
     await screen.findByRole('button', { name: /sign in/i });
-    fireEvent.click(proBtn());
-    fireEvent.click(screen.getByRole('button', { name: 'PokerLab' }));
+    fireEvent.click(pricing());
+    fireEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: 'PokerLab' }));
     expect(onPlansPage()).toBeNull();
-    expect(proBtn()).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/');
+    expect(screen.getByRole('link', { name: 'Open calculator' })).toHaveAttribute('href', '/calculator');
   });
 
   it('navigates from plans straight into the replayer and the solver', async () => {
     renderApp();
     await screen.findByRole('button', { name: /sign in/i });
-    fireEvent.click(proBtn());
+    fireEvent.click(pricing());
     fireEvent.click(screen.getByRole('button', { name: 'Replayer' }));
-    expect(screen.getByText('Hand Replayer')).toBeInTheDocument();
-    fireEvent.click(document.querySelector('.replayer-back'));
-    fireEvent.click(proBtn());
+    expect(window.location.pathname).toBe('/replayer');
+    expect(screen.getByRole('heading', { name: 'New hand' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(pricing());
     fireEvent.click(screen.getByRole('button', { name: 'Solver' }));
+    expect(window.location.pathname).toBe('/solver');
     expect(screen.getByText('Spot configuration')).toBeInTheDocument();
+  });
+
+  it('preserves the selected billing interval while checking another tool and sends it to Stripe', async () => {
+    const loc = stubLocation();
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/billing/status': status(),
+      '/api/billing/checkout': ok({ url: CHECKOUT_URL }),
+    });
+    renderApp();
+    await findChip();
+    fireEvent.click(pricing());
+    fireEvent.click(screen.getByRole('tab', { name: 'Monthly' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Calculator' }));
+    fireEvent.click(pricing());
+    expect(screen.getByRole('tab', { name: 'Monthly' })).toHaveAttribute('aria-selected', 'true');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Get Pro' })); });
+    expect(bodyOf('/api/billing/checkout')).toEqual({ interval: 'month' });
+    expect(loc.assign).toHaveBeenCalledWith(CHECKOUT_URL);
   });
 
   it('the plans page checkout error lands in the plans alert', async () => {
@@ -420,7 +449,7 @@ describe('Pro entry points', () => {
     });
     renderApp();
     await findChip();
-    fireEvent.click(proBtn());
+    fireEvent.click(pricing());
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Get Pro' })); });
     expect(screen.getByRole('alert')).toHaveTextContent('Stripe is down');
     expect(bodyOf('/api/billing/checkout')).toEqual({ interval: 'year' });
@@ -429,7 +458,7 @@ describe('Pro entry points', () => {
   it('signed out, Get Pro opens the sign-in modal instead of checking out', async () => {
     renderApp();
     await screen.findByRole('button', { name: /sign in/i });
-    fireEvent.click(proBtn());
+    fireEvent.click(pricing());
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Get Pro' })); });
     expect(screen.getByText('Sign in to continue')).toBeInTheDocument();
     expect(callsTo('/api/billing/checkout', 'POST')).toHaveLength(0);
@@ -439,24 +468,34 @@ describe('Pro entry points', () => {
   it('the free card create-account CTA opens the signup modal', async () => {
     renderApp();
     await screen.findByRole('button', { name: /sign in/i });
-    fireEvent.click(proBtn());
+    fireEvent.click(pricing());
     fireEvent.click(screen.getByRole('button', { name: 'Create a free account' }));
     expect(screen.getByRole('dialog', { name: 'Create account' })).toBeInTheDocument();
   });
 });
 
 describe('account menu plan states', () => {
-  it('a free account shows the saved-hand count, capped at the plan cap', async () => {
+  it('a free account shows the saved-hand count and plan cap', async () => {
     mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': status({ saved: 3 }) });
-    const { unmount } = renderApp();
+    renderApp();
     await openChipMenu();
     await waitFor(() => expect(menuPlan()).toBe('Free plan · 3 of 25 hands saved'));
     expect(document.querySelector('.pro-badge')).toBeNull();
-    unmount();
-    mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': status({ saved: 40 }) });
+  });
+
+  it('shows the full archive after downgrade and offers export while saving is paused', async () => {
+    mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': status({ saved: 40, hasCustomer: true }) });
     renderApp();
     await openChipMenu();
-    await waitFor(() => expect(menuPlan()).toBe('Free plan · 25 of 25 hands saved'));
+    await waitFor(() => expect(menuPlan()).toBe('Free plan · 40 of 25 hands saved'));
+    fireEvent.mouseDown(document.body);
+    expect(screen.getByRole('button', { name: 'Favorite' })).toBeDisabled();
+    expect(screen.getByText(/Saving paused/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'View storage' }));
+    expect(screen.getByRole('heading', { name: 'Account settings' })).toBeInTheDocument();
+    expect(screen.getByText(/40 of 25 hands saved/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Export hands' })).toBeEnabled();
+    expect(callsTo('/api/searches', 'POST')).toHaveLength(0);
   });
 
   it('a pro account shows the badge, the interval, and Manage instead of Upgrade', async () => {
@@ -467,7 +506,9 @@ describe('account menu plan states', () => {
     expect(within(menu).getByText('PRO')).toHaveClass('pro-badge');
     expect(within(menu).getByText('Manage subscription')).toBeInTheDocument();
     expect(within(menu).queryByText('Upgrade to Pro')).toBeNull();
-    expect(menu.querySelectorAll('.user-menu-item')).toHaveLength(6);
+    for (const name of ['Import hand history', 'Hand history', 'Session stats', 'Share', 'Account settings', 'Sign out']) {
+      expect(within(menu).getByRole('button', { name })).toBeEnabled();
+    }
   });
 
   it('a monthly pro account reads monthly', async () => {
@@ -515,23 +556,35 @@ describe('account menu plan states', () => {
     expect(toast()).toHaveTextContent('Could not open billing (500)');
   });
 
-  it('the solver menu offers no billing actions in either plan', async () => {
-    const routes = { '/api/auth/session': ok({ user: USER }) };
-    mockFetch({ ...routes, '/api/billing/status': status() });
-    const { unmount } = renderApp();
-    await findChip();
-    fireEvent.click(screen.getByRole('button', { name: 'Solver' }));
-    let menu = await openChipMenu();
-    expect(menu.querySelectorAll('.user-menu-item')).toHaveLength(1);
-    expect(within(menu).queryByText('Upgrade to Pro')).toBeNull();
-    unmount();
-    mockFetch({ ...routes, '/api/billing/status': status({ plan: 'pro', interval: 'year' }) });
+  it.each([
+    ['free', 'Upgrade to Pro', 'Manage subscription'],
+    ['pro', 'Manage subscription', 'Upgrade to Pro'],
+  ])('the solver menu offers the same billing controls for a %s account', async (plan, action, excluded) => {
+    mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': status({ plan, interval: plan === 'pro' ? 'year' : null }) });
     renderApp();
     await findChip();
     fireEvent.click(screen.getByRole('button', { name: 'Solver' }));
-    menu = await openChipMenu();
-    await waitFor(() => expect(within(menu).getByText('PRO')).toBeInTheDocument());
-    expect(within(menu).queryByText('Manage subscription')).toBeNull();
+    const menu = within(await openChipMenu());
+    expect(await menu.findByRole('button', { name: action })).toBeEnabled();
+    expect(menu.queryByRole('button', { name: excluded })).toBeNull();
+    expect(menu.getByRole('button', { name: 'Account settings' })).toBeEnabled();
+    expect(menu.queryByRole('button', { name: 'Share' })).toBeNull();
+  });
+
+  it('keeps the Stripe portal out of the local Pro account', async () => {
+    mockFetch({
+      '/api/auth/session': ok({ user: { ...USER, isFixture: true } }),
+      '/api/billing/status': status({ plan: 'pro', interval: 'year' }),
+    });
+    renderApp();
+    const menu = within(await openChipMenu());
+    expect(await menu.findByText('PRO')).toBeInTheDocument();
+    expect(menu.queryByText('Manage subscription')).toBeNull();
+    expect(menu.queryByText('Upgrade to Pro')).toBeNull();
+    fireEvent.click(menu.getByRole('button', { name: 'Account settings' }));
+    expect(screen.getByRole('heading', { name: 'Local Pro account' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Manage subscription' })).toBeNull();
+    expect(callsTo('/api/billing/portal')).toHaveLength(0);
   });
 });
 
@@ -539,6 +592,11 @@ describe('save-limit prompt', () => {
   const AT_CAP = { search: { id: 'x' }, limit: { plan: 'free', atCap: true } };
 
   async function saveFavorite() {
+    const sample = screen.queryByRole('button', { name: 'Try sample hand' });
+    if (sample) fireEvent.click(sample);
+    else if (screen.queryByRole('button', { name: 'Favorited' })) {
+      fireEvent.change(document.getElementById('pot-size'), { target: { value: '120' } });
+    }
     fireEvent.click(screen.getByRole('button', { name: 'Favorite' }));
     const dlg = await screen.findByRole('dialog', { name: 'Save hand' });
     await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: 'Favorite' })); });
@@ -561,11 +619,20 @@ describe('save-limit prompt', () => {
     await signedIn(ok(AT_CAP));
     await saveFavorite();
     expect(prompt()).toBeInTheDocument();
-    expect(within(prompt()).getByText(/keep the 25 most recent hands/)).toBeInTheDocument();
+    expect(within(prompt()).getByText(/keep up to 25 hands/)).toHaveTextContent(/favorites kept first/);
     fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
     expect(prompt()).toBeNull();
     await saveFavorite();
     expect(prompt()).toBeNull(); // once per session
+  });
+
+  it('keeps the save dialog open and shows the server message when no favorite was retained', async () => {
+    const error = 'History is full. Remove a favorite to make space.';
+    await signedIn({ ok: false, status: 409, json: async () => ({ code: 'history_full', error }) }, { saved: 25 });
+    await saveFavorite();
+    expect(screen.getByRole('dialog', { name: 'Save hand' })).toHaveTextContent(error);
+    expect(screen.queryByText('Hand saved to favorites')).toBeNull();
+    expect(prompt()).toBeNull();
   });
 
   it('stays away for a pro account and for a free account under the cap', async () => {
@@ -615,7 +682,8 @@ describe('save-limit prompt', () => {
     mockFetch({
       '/api/auth/session': ok({ user: USER }),
       '/api/billing/status': status(),
-      '/api/searches': (u, o) => (((o && o.method) || 'GET') === 'POST' ? ok(AT_CAP) : ok({ searches: [] })),
+      '/api/searches/import': ok({ saved: 1, duplicates: 0, dropped: 0, limit: AT_CAP.limit }),
+      '/api/searches': ok({ searches: [] }),
     });
     renderApp();
     fireEvent.click(await findChip());
@@ -629,6 +697,7 @@ describe('save-limit prompt', () => {
     fireEvent.keyDown(numbers, { key: 'Enter' });
     fireEvent.click(screen.getByRole('button', { name: 'Import 1 hand' }));
     expect(await screen.findByRole('dialog', { name: 'Your hand history is full' })).toBeInTheDocument();
+    expect(bodyOf('/api/searches/import').items).toHaveLength(1);
   });
 
   it('a save refreshes the plan so the menu counter keeps up', async () => {

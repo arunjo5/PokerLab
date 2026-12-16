@@ -4,14 +4,14 @@ import { packV2, unpackV2, rangeToMask, maskToRange } from './shareCodec.js';
 
 /** @typedef {{ kind:'hand', hand: Array<{v:string,s:string}> } | { kind:'range', range:string[] }} Player */
 
-export function encodeScenario({ players, board, playerNames, pot, callAmt }) {
+export function encodeScenario({ players, board, playerNames, pot, callAmt }, { hideNames = false } = {}) {
   const p = (players || []).map((pl) => {
     if (!pl) return 0;
     if (pl.kind === 'hand') return (pl.hand || []).map(cardToId);
     return rangeToMask(pl.range || []);
   });
   while (p.length && p[p.length - 1] === 0) p.pop();
-  const n = (playerNames || []).map((x) => x || '');
+  const n = hideNames ? [] : (playerNames || []).map((x) => x || '');
   while (n.length && n[n.length - 1] === '') n.pop();
   return packV2({
     p,

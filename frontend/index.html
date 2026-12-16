@@ -3,18 +3,18 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>PokerLab</title>
-<script>
-  // Set the theme before first paint so light mode never flashes dark.
-  try {
-    if ((localStorage.getItem('holdem_theme_v1') || 'light') === 'light')
-      document.documentElement.classList.add('light');
-  } catch (e) {}
-</script>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="preconnect" href="https://checkout.stripe.com">
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Source+Serif+4:ital,wght@0,600;1,600&display=swap" rel="stylesheet">
+<title>PokerLab — Poker analysis, hand by hand</title>
+<meta name="description" content="Calculate Texas Hold’em equity, replay PokerNow, PokerStars and GGPoker hands, and study heads-up river strategy with PokerLab." />
+<meta property="og:title" content="PokerLab — Poker analysis, hand by hand" />
+<meta property="og:description" content="Calculate equity, replay your sessions, and study river decisions against the players you face." />
+<meta property="og:type" content="website" />
+<meta property="og:image" content="https://pokerlab.dev/equity-table.png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content="PokerLab equity calculator showing pocket aces against king-queen of clubs." />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="icon" href="/spade.svg" type="image/svg+xml" />
+<script src="/theme.js"></script>
 </head>
 <body>
 <div id="root"></div>

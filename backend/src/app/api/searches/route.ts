@@ -30,7 +30,7 @@ export async function POST(request: NextRequest) {
 
     const parsed = await readJsonBody(request, MAX_BODY)
     if (parsed.error) return parsed.error
-    const { plan, saveCap } = await getPlan(userId)
+    const { plan, saveCap, hasCustomer } = await getPlan(userId)
     const { name, players, board, odds, playerNames, scenario, isReplay, replay, favorite } = parsed.data
 
     if (!players || !board || !odds) {
@@ -69,6 +69,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Field too large' }, { status: 400 })
     }
 
+    // A downgrade must never let the next auto-save prune the entire Pro archive.
+    if (plan === 'free' && hasCustomer && await prisma.search.count({ where: { userId } }) > saveCap) {
+      return NextResponse.json({ code: 'over_cap', error: 'History exceeds your plan. Export your hands and make space before saving.' }, { status: 409 })
+    }
+
     const search = await prisma.search.create({
       data: {
         name: name != null ? cleanName(name) : null,
@@ -93,10 +98,12 @@ export async function POST(request: NextRequest) {
       select: { id: true },
     })
     if (stale.length) {
-      await prisma.search.deleteMany({ where: { id: { in: stale.map((s) => s.id) } } })
+      await prisma.search.deleteMany({ where: { userId, id: { in: stale.map((s) => s.id) } } })
+    }
+    if (stale.some(row => row.id === search.id)) {
+      return NextResponse.json({ code: 'history_full', error: 'History is full. Remove a favorite to make space.' }, { status: 409 })
     }
     const used = await prisma.search.count({ where: { userId } })
-
     return NextResponse.json({ search, limit: { plan, cap: saveCap, used, atCap: used >= saveCap } })
   } catch (error) {
     console.error('Error creating search:', error)
@@ -159,7 +166,7 @@ export async function GET(request: NextRequest) {
 
     const params = request?.url ? new URL(request.url).searchParams : new URLSearchParams()
     const limitParam = Number(params.get('limit'))
-    const take = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(Math.floor(limitParam), PAGE_MAX) : PAGE_DEFAULT
+    const take = Number.isFinite(limitParam) && limitParam >= 1 ? Math.min(Math.floor(limitParam), PAGE_MAX) : PAGE_DEFAULT
     const cursor = params.get('cursor')
     const starred = params.get('starred') === '1'
 

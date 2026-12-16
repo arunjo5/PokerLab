@@ -1,15 +1,16 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { aggregate, sessionKey, sessionName, handLabel, cumulativeNet } from './sessionStats.js';
-import { loadStatsHands, cachedStatsHands } from './statsHands.js';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { aggregate, resultUnits, sessionKey, sessionName, handLabel, cumulativeNet } from './sessionStats.js';
+import { loadStatsHands, cachedStatsHands, useStatsRevision } from './statsHands.js';
 import { Info } from './Info.jsx';
 import { Menu } from './Menu.jsx';
 
 const plural = (n, one, many) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
-function money(n, cents) {
+function money(n, unit) {
+  const cents = unit !== 'chips';
   const v = cents ? n / 100 : n;
   const abs = Math.abs(v);
   const s = cents ? abs.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : abs.toLocaleString('en-US');
-  return (v < 0 ? '−' : v > 0 ? '+' : '') + (cents ? '$' : '') + s;
+  return (v < 0 ? '−' : v > 0 ? '+' : '') + (cents ? unit : '') + s;
 }
 const fmtPct = (p) => (p == null ? '—' : `${p.toFixed(0)}%`);
 const fmtBb = (b) => (b == null ? '—' : `${b > 0 ? '+' : b < 0 ? '−' : ''}${Math.abs(b).toFixed(1)}`);
@@ -37,7 +38,8 @@ function Tile({ label, value, sub, valueTone, na, explain }) {
 }
 
 // running total in hand order; single series, so the line carries the brand accent
-function NetChart({ points, cents }) {
+function NetChart({ points, unit }) {
+  const fillId = useId();
   const [hover, setHover] = useState(null);
   const svgRef = useRef(null);
   const boxRef = useRef(null);
@@ -53,11 +55,15 @@ function NetChart({ points, cents }) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const H = 180, PAD = { l: 56, r: 18, t: 14, b: 24 };
+  const [minY, maxY] = useMemo(() => {
+    let min = 0, max = 0;
+    for (const p of points) { min = Math.min(min, p.cum); max = Math.max(max, p.cum); }
+    return [min, max];
+  }, [points]);
+  const labelWidth = Math.max(-minY, maxY, 1);
+  const H = 208, PAD = { l: Math.max(56, money(labelWidth, unit).length * 6 + 12), r: 18, t: 14, b: 24 };
   const n = points.length;
   if (n < 2) return <div className="st-none" ref={boxRef}>The chart appears once two hands are recorded.</div>;
-  const ys = points.map(p => p.cum);
-  const minY = Math.min(0, ...ys), maxY = Math.max(0, ...ys);
   const x = (i) => PAD.l + (i / (n - 1)) * (W - PAD.l - PAD.r);
   const y = (v) => PAD.t + (1 - (v - minY) / (maxY - minY || 1)) * (H - PAD.t - PAD.b);
   const d = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(p.cum).toFixed(1)}`).join(' ');
@@ -67,21 +73,36 @@ function NetChart({ points, cents }) {
 
   function onMove(e) {
     const rect = svgRef.current.getBoundingClientRect();
+    if (!rect.width) return;
     const px = ((e.clientX - rect.left) / rect.width) * W;
     const i = Math.round(((px - PAD.l) / (W - PAD.l - PAD.r)) * (n - 1));
     setHover(Math.max(0, Math.min(n - 1, i)));
+  }
+  function onKeyDown(e) {
+    if (!['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    e.preventDefault();
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (hover ?? n - 1) + (e.key === 'ArrowLeft' ? -1 : 1);
+    setHover(Math.max(0, Math.min(n - 1, next)));
   }
   const hp = hover != null ? points[hover] : null;
 
   return (
     <div className="st-chart" ref={boxRef}>
       <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img"
-        aria-label={`Cumulative net result over ${plural(n, 'hand', 'hands')}, ending at ${money(last.cum, cents)}`}
-        onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
+        aria-label={`Cumulative net result over ${plural(n, 'hand', 'hands')}, ending at ${money(last.cum, unit)}`}
+        tabIndex={0} onKeyDown={onKeyDown} onFocus={() => setHover(n - 1)} onBlur={() => setHover(null)}
+        onPointerDown={onMove} onPointerMove={onMove} onPointerLeave={() => setHover(null)}>
+        <defs>
+          <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="var(--gold)" stopOpacity=".18" />
+            <stop offset="1" stopColor="var(--gold)" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path d={`${d} L${x(n - 1)},${H - PAD.b} L${x(0)},${H - PAD.b} Z`} fill={`url(#${fillId})`} />
         {ticks.map(t => (
           <g key={t}>
             <line x1={PAD.l} x2={W - PAD.r} y1={y(t)} y2={y(t)} stroke="var(--border-2)" strokeWidth="1" strokeDasharray={t === 0 ? '' : '2 4'} />
-            <text x={PAD.l - 8} y={y(t) + 3.5} textAnchor="end" fontSize="10" fill="var(--text-soft)">{money(t, cents)}</text>
+            <text x={PAD.l - 8} y={y(t) + 3.5} textAnchor="end" fontSize="10" fill="var(--text-soft)">{money(t, unit)}</text>
           </g>
         ))}
         <text x={PAD.l} y={H - 7} fontSize="10" fill="var(--text-soft)">Hand 1</text>
@@ -96,16 +117,16 @@ function NetChart({ points, cents }) {
         )}
       </svg>
       {hp && (
-        <div className="st-chart-tip" style={{ left: `${(x(hover) / W) * 100}%`, top: `${(y(hp.cum) / H) * 100}%` }}>
-          <div>{handLabel(hp.name)} <span className="dim">· {money(hp.net, cents)} this hand</span></div>
-          <div><strong>{money(hp.cum, cents)}</strong> <span className="dim">after {plural(hp.i, 'hand', 'hands')}</span></div>
+        <div className="st-chart-tip" role="status" style={{ left: `clamp(106px, ${(x(hover) / W) * 100}%, 100% - 106px)`, top: `${(y(hp.cum) / H) * 100}%` }}>
+          <div>{handLabel(hp.name)} <span className="dim">· {money(hp.net, unit)} this hand</span></div>
+          <div><strong>{money(hp.cum, unit)}</strong> <span className="dim">after {plural(hp.i, 'hand', 'hands')}</span></div>
         </div>
       )}
     </div>
   );
 }
 
-function HandList({ hands, cents, empty, onOpenHand }) {
+function HandList({ hands, unit, empty, onOpenHand }) {
   if (hands.length === 0) return <div className="st-none">{empty}</div>;
   return (
     <ul className="st-list">
@@ -116,7 +137,7 @@ function HandList({ hands, cents, empty, onOpenHand }) {
               <span className="st-hand-name">{handLabel(h.name)}</span>
               <span className="st-hand-ctx">{[h.pos, h.session ? sessionName(h.session, h.createdAt) : fmtDate(h.createdAt)].filter(Boolean).join(' · ')}</span>
             </span>
-            <span className={'st-hand-net ' + tone(h.net)}>{money(h.net, cents)}</span>
+            <span className={'st-hand-net ' + tone(h.net)}>{money(h.net, unit)}</span>
           </button>
         </li>
       ))}
@@ -124,13 +145,21 @@ function HandList({ hands, cents, empty, onOpenHand }) {
   );
 }
 
-export function StatsView({ onExit, onNavigate, themeToggle, userMenu, user, plan, onUpgrade, onOpenHand }) {
+export function StatsView(props) {
+  const revision = useStatsRevision();
+  const account = props.user?.id || props.user?.email;
+  // Remount on account or history change. Late responses from the old account
+  // can never put its data back on screen.
+  return <StatsContent key={`${account}:${props.plan.plan}:${revision}`} {...props} account={account} />;
+}
+
+function StatsContent({ header, onExit, onNavigate, themeToggle, userMenu, account: key, user, plan, onUpgrade, onOpenHand, onImport }) {
   const isPro = plan.plan === 'pro';
-  const key = user ? (user.id || user.email) : null;
   const [items, setItems] = useState(() => cachedStatsHands(key));
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState(null);
-  const [sessionFilter, setSessionFilter] = useState('all');
+  const [selectedUnit, setSelectedUnit] = useState(null);
+  const [selectedSession, setSessionFilter] = useState('all');
   const running = useRef(false);
 
   async function load() {
@@ -153,19 +182,22 @@ export function StatsView({ onExit, onNavigate, themeToggle, userMenu, user, pla
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, isPro]);
 
-  const all = useMemo(() => (items ? aggregate(items) : null), [items]);
+  const units = useMemo(() => resultUnits(items || []), [items]);
+  const unit = units.includes(selectedUnit) ? selectedUnit : units[0];
+  const all = useMemo(() => (items ? aggregate(items, unit) : null), [items, unit]);
+  const sessionFilter = all?.sessions.some(s => s.key === selectedSession) ? selectedSession : 'all';
   const filtered = useMemo(() => {
     if (!items) return null;
     return sessionFilter === 'all' ? items : items.filter(it => sessionKey(it) === sessionFilter);
   }, [items, sessionFilter]);
-  const summary = useMemo(() => (filtered ? aggregate(filtered) : null), [filtered]);
-  const series = useMemo(() => (filtered ? cumulativeNet(filtered) : []), [filtered]);
+  const summary = useMemo(() => (filtered === items ? all : aggregate(filtered, unit)), [all, items, filtered, unit]);
+  const series = useMemo(() => (filtered ? cumulativeNet(filtered, unit) : []), [filtered, unit]);
   const filtering = sessionFilter !== 'all';
   const scope = filtering ? 'in this selection' : 'recorded';
 
   return (
     <div className="app stats-page">
-      <div className="topbar">
+      {header ?? <div className="topbar">
         <div className="brand">
           <button className="brand-mark brand-link" onClick={onExit}><span className="accent">Poker</span>Lab</button>
         </div>
@@ -184,16 +216,22 @@ export function StatsView({ onExit, onNavigate, themeToggle, userMenu, user, pla
           {themeToggle}
           {userMenu}
         </div>
-      </div>
+      </div>}
 
       <div className="stats">
         <div className="stats-head">
           <div>
             <h1 className="stats-title">Session stats</h1>
-            <div className="stats-sub">Results from your imported hands.</div>
+            <div className="stats-sub">{units.length > 1 ? 'Each currency and chip balance is tracked separately.' : unit === 'chips' ? 'Results in chips from your imported hands.' : 'Results from your imported hands.'}</div>
           </div>
           {isPro && all && all.hands > 0 && (
             <div className="stats-controls">
+              {units.length > 1 && (
+                <select aria-label="Result unit" className="btn stats-unit" value={unit}
+                  onChange={e => { setSelectedUnit(e.target.value); setSessionFilter('all'); }}>
+                  {units.map(u => <option key={u} value={u}>{u === 'chips' ? 'Chips' : `Cash (${u})`}</option>)}
+                </select>
+              )}
               <Menu label="Session"
                 value={sessionFilter}
                 onChange={setSessionFilter}
@@ -210,12 +248,12 @@ export function StatsView({ onExit, onNavigate, themeToggle, userMenu, user, pla
         {!user ? (
           <div className="stats-empty">
             <div className="stats-empty-title">Sign in to see your stats</div>
-            <div className="stats-empty-sub">Import a hand history from your account menu and your numbers appear here.</div>
+            <div className="stats-empty-sub">With Pro, you can track your play across sessions and open specific hands in the replayer.</div>
           </div>
         ) : !isPro ? (
           <div className="stats-empty">
             <div className="stats-empty-title">Session stats is a Pro feature</div>
-            <div className="stats-empty-sub">Pro keeps every imported hand and turns them into VPIP, PFR, 3-bet %, win rates by position, and results by session.</div>
+            <div className="stats-empty-sub">Track VPIP, PFR and 3-bet frequency, compare results by position and replay your biggest hands.</div>
             <button className="btn btn-primary" onClick={onUpgrade}>See Pro</button>
           </div>
         ) : error ? (
@@ -229,13 +267,14 @@ export function StatsView({ onExit, onNavigate, themeToggle, userMenu, user, pla
         ) : all.hands === 0 ? (
           <div className="stats-empty">
             <div className="stats-empty-title">No imported hands yet</div>
-            <div className="stats-empty-sub">Import a hand history from your account menu. Hands you were dealt into count toward your stats.</div>
+            <div className="stats-empty-sub">Import a PokerNow, PokerStars or GGPoker history. Only hands you played count toward your stats.</div>
+            {onImport && <button className="btn btn-primary" onClick={onImport}>Import hand history</button>}
           </div>
         ) : (
           <>
             <div className="st-tiles">
               <Tile label="Hands" value={summary.hands.toLocaleString('en-US')} sub={`Across ${plural(summary.sessions.length, 'session', 'sessions')}`} explain={EXPLAIN.hands} />
-              <Tile label="Net result" value={money(summary.net, summary.cents)} valueTone={tone(summary.net)}
+              <Tile label="Net result" value={money(summary.net, unit)} valueTone={tone(summary.net)}
                 sub={summary.bb100 == null ? 'bb/100 unavailable' : `${fmtBb(summary.bb100)} bb/100`} explain={EXPLAIN.net} />
               <Tile label="VPIP" value={fmtPct(summary.vpip)} sub={`PFR ${fmtPct(summary.pfr)}`} explain={EXPLAIN.vpip} />
               <Tile label="3-bet" value={summary.counts.tbOpp ? fmtPct(summary.threeBet) : '—'} na={!summary.counts.tbOpp}
@@ -246,18 +285,18 @@ export function StatsView({ onExit, onNavigate, themeToggle, userMenu, user, pla
                 sub={summary.af == null ? 'No bets, raises, or calls yet' : '(Bets + raises) / calls'} explain={EXPLAIN.af} />
             </div>
             {summary.hands < 200 && (
-              <div className="st-note">This is a small sample of {plural(summary.hands, 'hand', 'hands')}. Percentages settle after a few hundred.</div>
+              <div className="st-note">Small sample of {plural(summary.hands, 'hand', 'hands')}. Rates can shift considerably with each new hand.</div>
             )}
 
             <div className="st-grid">
               <section className="st-card wide">
                 <div className="st-card-title">Cumulative net result</div>
-                <NetChart points={series} cents={summary.cents} />
+                <NetChart points={series} unit={unit} />
               </section>
 
               <section className="st-card">
                 <div className="st-card-title">By position</div>
-                <table className="st-table">
+                <div className="st-scroll"><table className="st-table">
                   <thead><tr><th>Position</th><th>Hands</th><th>VPIP</th><th>PFR</th><th>Net result</th><th>bb/100</th></tr></thead>
                   <tbody>
                     {summary.positions.map(p => (
@@ -266,17 +305,17 @@ export function StatsView({ onExit, onNavigate, themeToggle, userMenu, user, pla
                         <td>{p.hands}</td>
                         <td>{fmtPct(p.vpip)}</td>
                         <td>{fmtPct(p.pfr)}</td>
-                        <td className={tone(p.net)}>{money(p.net, summary.cents)}</td>
+                        <td className={tone(p.net)}>{money(p.net, unit)}</td>
                         <td className={tone(p.net)}>{fmtBb(p.bb100)}</td>
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table></div>
               </section>
 
               <section className="st-card">
                 <div className="st-card-title">By session</div>
-                <table className="st-table">
+                <div className="st-scroll"><table className="st-table">
                   <thead><tr><th>Session</th><th>Hands</th><th>VPIP</th><th>Net result</th><th>bb/100</th></tr></thead>
                   <tbody>
                     {summary.sessions.map(sx => {
@@ -286,23 +325,23 @@ export function StatsView({ onExit, onNavigate, themeToggle, userMenu, user, pla
                           <td className="st-session">{sessionName({ label: sx.label, at: sx.at })}{named && sx.at && <span className="st-date">{fmtDate(sx.at)}</span>}</td>
                           <td>{sx.hands}</td>
                           <td>{fmtPct(sx.vpip)}</td>
-                          <td className={tone(sx.net)}>{money(sx.net, summary.cents)}</td>
+                          <td className={tone(sx.net)}>{money(sx.net, unit)}</td>
                           <td className={tone(sx.net)}>{fmtBb(sx.bb100)}</td>
                         </tr>
                       );
                     })}
                   </tbody>
-                </table>
+                </table></div>
               </section>
 
               <section className="st-card">
                 <div className="st-card-title">Biggest wins<span className="st-card-hint">by your net result</span></div>
-                <HandList hands={summary.biggest.won} cents={summary.cents} empty={`No winning hands ${scope}`} onOpenHand={onOpenHand} />
+                <HandList hands={summary.biggest.won} unit={unit} empty={`No winning hands ${scope}`} onOpenHand={onOpenHand} />
               </section>
 
               <section className="st-card">
                 <div className="st-card-title">Biggest losses<span className="st-card-hint">by your net result</span></div>
-                <HandList hands={summary.biggest.lost} cents={summary.cents} empty={`No losing hands ${scope}`} onOpenHand={onOpenHand} />
+                <HandList hands={summary.biggest.lost} unit={unit} empty={`No losing hands ${scope}`} onOpenHand={onOpenHand} />
               </section>
             </div>
 

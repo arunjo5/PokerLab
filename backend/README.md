@@ -65,6 +65,7 @@ src/
 │   ├── api/health/               liveness check for the daily cron
 │   ├── api/auth/[...nextauth]/   NextAuth handlers
 │   ├── api/auth/signup/          username/password signup
+│   ├── api/recovery/             one-time password recovery codes
 │   ├── api/searches/             saved-hand list + create (LRU-capped)
 │   ├── api/searches/[id]/        favorite, rename, touch, or delete one
 │   ├── api/searches/import/      bulk hand-history import, deduped by the site's hand id
@@ -106,6 +107,7 @@ Prisma models in `prisma/schema.prisma`:
 
 - `GET /api/health` — liveness check; a daily Vercel cron hits it so Neon and Upstash never idle out
 - `POST /api/auth/signup` — create a username/password account
+- `POST /api/recovery` — issue or redeem a one-time code for a username/password account
 - `GET /api/searches` — list saved hands, newest first, in pages (`?limit=60&cursor=<id>`, `?starred=1`); rows are previews, so range key lists and replay action logs are omitted
 - `GET /api/searches/[id]` — the full saved hand
 - `DELETE /api/searches` — delete every non-favorite
@@ -113,6 +115,7 @@ Prisma models in `prisma/schema.prisma`:
 - `POST /api/searches/import` — save up to 25 hands in one request; `(userId, handId)` is unique, so re-importing a log adds nothing. The reply reports `{ saved, duplicates, dropped }`, where `dropped` counts rows written and then pruned past the plan cap
 - `PATCH /api/searches/[id]` — toggle favorite, rename, or touch (mark recently used)
 - `DELETE /api/searches/[id]` — delete a hand
+- `GET /api/export` — signed-in hand export. Pass the returned `nextCursor` as `cursor` until it is null. Each page contains up to 100 hands and targets a 3.5 MB response budget.
 - `GET /api/billing/status` — current plan, save cap, and usage
 - `POST /api/billing/checkout` — start a Stripe Checkout session (`{ interval: "month" | "year" }`)
 - `POST /api/billing/portal` — open the Stripe Customer Portal
@@ -127,6 +130,27 @@ Prisma models in `prisma/schema.prisma`:
 - `PATCH /api/solves/[id]` · `DELETE /api/solves/[id]` — rename / delete
 - `GET /api/stats/hands` — imported hands with their stored per-hand stats (Pro; rows never analysed, or analysed by an older stats version, come back with the full replay so the client can re-analyse them)
 - `POST /api/stats/backfill` — store client-computed stats on older imported hands (Pro)
+
+### Password recovery
+
+While signed in, send same-origin JSON `{ action: "issue", password }` to
+`/api/recovery`. After checking the current password, the response returns
+`{ code }` once. Keep this code in a password manager. Generating a new code
+replaces the previous one. Codes expire after 365 days. Google accounts use
+Google's recovery process.
+
+After signing out, send `{ action: "reset", username, code, password }` to the
+same endpoint. Use the new password here, with at least eight characters and
+at most 72 UTF-8 bytes. A successful reset returns `{ ok: true }` and consumes
+the code. Sign in again and generate a fresh recovery code for future use.
+An account without a previously generated code cannot use this flow.
+
+The existing `VerificationToken` table holds a SHA-256 digest of the random
+code. Resetting the password and consuming the code take place in one database
+transaction. A separate marker records a version derived from the new bcrypt
+salt. Credential sessions check that version on the next authenticated request.
+Old sessions without a version remain valid until the account's first reset.
+There is no database migration or email service to configure.
 
 ## License
 

@@ -81,37 +81,42 @@ export function PlayerSeat({
         )}
       </div>
 
-      <button className="seat-body" onClick={onOpen}>
-        {!player && (
-          <div className="seat-empty">
-            <div className="seat-empty-row">
-              <CardBack size={cardSize} />
-              <CardBack size={cardSize} />
-            </div>
-          </div>
-        )}
-        {player && player.kind === 'hand' && (
-          <div className="seat-cards">
-            <PlayingCard card={player.hand[0]} size={cardSize} />
-            <PlayingCard card={player.hand[1]} size={cardSize} />
-          </div>
-        )}
-        {player && player.kind === 'range' && (
-          <RangeMini keys={player.range} />
-        )}
+      <button className="seat-body" aria-label={player ? undefined : "Deal cards to " + displayName} onClick={onOpen}>
+        <SeatHolding player={player} size={cardSize} />
       </button>
 
-      {equity && (
-        <div className="seat-equity">
-          <div className="seat-equity-row">
-            <span className="seat-equity-label">Equity</span>
-            <span className="seat-equity-val">{equity.equity.toFixed(1)}%</span>
-          </div>
-          <div className="equity-bar"><div className="equity-bar-fill" style={{ width: equity.equity + '%' }} /></div>
-          <div className="seat-equity-row sub">
-            <span>W {equity.win.toFixed(1)}</span>
-            <span>T {equity.tie.toFixed(1)}</span>
-          </div>
+      {equity && <SeatEquity {...equity} />}
+    </div>
+  );
+}
+
+export function SeatHolding({ player, size }) {
+  if (!player) return (
+    <div className="seat-empty">
+      <div className="seat-empty-row"><CardBack size={size} /><CardBack size={size} /></div>
+    </div>
+  );
+  if (player.kind === 'range') return <RangeMini keys={player.range} />;
+  return (
+    <div className="seat-cards">
+      <PlayingCard card={player.hand[0]} size={size} />
+      <PlayingCard card={player.hand[1]} size={size} />
+    </div>
+  );
+}
+
+export function SeatEquity({ equity, win, tie }) {
+  return (
+    <div className="seat-equity">
+      <div className="seat-equity-row">
+        <span className="seat-equity-label">Equity</span>
+        <span className="seat-equity-val">{equity.toFixed(1)}%</span>
+      </div>
+      <div className="equity-bar"><div className="equity-bar-fill" style={{ width: equity + '%' }} /></div>
+      {win != null && tie != null && (
+        <div className="seat-equity-row sub">
+          <span>W {win.toFixed(1)}</span>
+          <span>T {tie.toFixed(1)}</span>
         </div>
       )}
     </div>

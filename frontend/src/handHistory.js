@@ -70,22 +70,22 @@ function blindSpec(desc) {
 
 // the seat stacks alone decide the unit: a bounty or re-buy line is priced in
 // dollars even at a table that plays in tournament chips
-function moneyGame(lines, desc) {
+function currencySymbol(lines, desc) {
   for (const raw of lines) {
     const m = SEAT.exec(raw.trim());
-    if (m) return CURRENCY.test(m[3]);
+    if (m) return m[3].match(CURRENCY)?.[0];
   }
-  const spec = blindSpec(desc);
-  return spec ? CURRENCY.test(spec) : false;
+  return blindSpec(desc)?.match(CURRENCY)?.[0];
 }
 
 function parseHand(id, desc, lines) {
-  const money = moneyGame(lines, desc);
+  const currency = currencySymbol(lines, desc);
+  const money = !!currency;
   const mult = money ? 100 : 1;
   const hand = {
     id, number: 0, gameType: gameTypeOf(desc), at: stampKey(desc),
     players: [], events: [], smallBlind: 0, bigBlind: 0, ante: 0,
-    cents: money, rake: 0, dead: 0, dealerSeat: -1,
+    cents: money, currency, rake: 0, dead: 0, dealerSeat: -1,
   };
   const bySeat = new Map();
   const byName = new Map();

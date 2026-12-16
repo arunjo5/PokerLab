@@ -100,6 +100,8 @@ const rowFor = (name) => screen.getByText(name).closest('.link-row');
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
+  window.history.replaceState(null, '', '/calculator');
   FakeWorker.instances = [];
   vi.stubGlobal('Worker', FakeWorker);
   mockFetch();
@@ -118,7 +120,7 @@ describe('/s/<code> auto-load', () => {
     renderApp();
     expect(await screen.findByText('Loaded shared scenario')).toBeInTheDocument();
     expect(callsTo(`/api/share/${CODE}`, 'GET')).toHaveLength(1);
-    expect(window.location.pathname).toBe('/');
+    expect(window.location.pathname).toBe('/calculator');
     expect(window.location.search).toBe('?ref=twitter');
     expect(screen.getAllByText('Hero').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Villain').length).toBeGreaterThan(0);
@@ -133,7 +135,7 @@ describe('/s/<code> auto-load', () => {
     renderApp();
     expect(await screen.findByText('Hand Replayer')).toBeInTheDocument();
     expect(screen.getByText('rex')).toBeInTheDocument();
-    expect(window.location.pathname).toBe('/');
+    expect(window.location.pathname).toBe('/replayer');
   });
 
   it('toasts that a 404 link is gone and stays on the calculator', async () => {
@@ -278,11 +280,11 @@ describe('share modal short links', () => {
     mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': status() });
     renderApp();
     await openShareModal();
-    expect(screen.getByText('Pro members get a permanent short link that never breaks.')).toBeInTheDocument();
+    expect(screen.getByText('Save and manage permanent short links with Pro.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Create' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Upgrade' }));
     expect(screen.queryByRole('dialog', { name: 'Share scenario' })).toBeNull();
-    expect(await screen.findByText('500 permanent short share links')).toBeInTheDocument();
+    expect(await screen.findByText('Permanent short links', { selector: 'li span' })).toBeInTheDocument();
   });
 
   it('a signed-out user gets the See Pro tease in the replayer', async () => {

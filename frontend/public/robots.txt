@@ -1,0 +1,6 @@
+User-agent: *
+Disallow: /api/
+Disallow: /s/
+Disallow: /account
+Disallow: /library
+Sitemap: https://pokerlab.dev/sitemap.xml

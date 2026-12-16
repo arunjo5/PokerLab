@@ -25,6 +25,44 @@ port 3000, which `vite.config.js` proxies `/api` to. See [`../backend/README.md`
 In production the same `/api` path is a Vercel rewrite to the backend deployment, and
 `/s/:code` rewrites to `index.html` so Pro short links resolve inside the SPA.
 
+### Website routes
+
+The public homepage at `/` links to `/calculator`, `/solver`, `/replayer`, and
+`/pricing`. The homepage sample opens the same flop in the calculator. With a
+hand in progress, the secondary action goes to the Pro tools to preserve that hand.
+The same sample sessions are available on the homepage and at `/demo`.
+It uses fictional hands and runs in the browser without an account. Bookmark
+`/calculator` to open the table directly. Existing shared hand links still work.
+
+Signed-in users can visit `/library`, `/analytics`, and `/account`. A one-time
+recovery code for a username account must be generated before losing the
+password. The account page exports saved hands as JSON, including player names
+and any known cards. Treat those files as private.
+
+Set `VITE_SUPPORT_EMAIL` at build time to give `/contact` an email destination.
+By default it points to the public GitHub issue tracker and asks users to omit
+sensitive details. Review the contact, privacy, and terms copy in
+`src/Information.jsx` before publishing.
+
+### Private Pro workspace for development
+
+Run `npm run dev:pro` from `frontend/` and open [local analytics](http://127.0.0.1:5174/analytics).
+The separate development server signs you in as Alex. The account menu identifies the **Local Pro** account and confirms that billing is disabled.
+It starts with three fictional sessions, two recurring opponents, starred replays,
+two saved ranges and a pair of river solves. Try imports, saves, exports, and local
+short links here without a database, password, or payment.
+
+This server accepts loopback requests only. Every browser connecting to this
+server shares one development account and sign-in state. After signing out,
+choose **Continue as Local Pro** to return. The local API handles all requests,
+including writes. It never forwards requests to the real backend. OAuth, password
+management and Stripe are unavailable. Use only sample data.
+
+Edits persist in `~/.pokerlab/local-pro-v1.json` outside the website. To start
+fresh, stop the server, move that file to a backup location and restart
+`npm run dev:pro`. The standard development server, production build and public
+playground do not mount this private API.
+
 ## Build for production
 
 ```bash
@@ -43,7 +81,15 @@ frontend/
 └── src/
     ├── main.jsx            ReactDOM.createRoot
     ├── App.jsx             top-level layout, state, modals
-    ├── styles.css          all styles (dark + light via .light class)
+    ├── Site.jsx            navigation, homepage and footer
+    ├── navigation.js       route names, document titles and redirect state
+    ├── Playground.jsx      interactive public demo with sample hands
+    ├── Information.jsx     help, contact, company and policy pages
+    ├── Account.jsx         plan, appearance, exports and recovery
+    ├── styles.css          tool styles and dark/light theme variables
+    ├── site.css            website and shared responsive layouts
+    ├── playground.css      public demo layouts
+    ├── trust.css           dialogs, previews and workspace adjustments
     ├── pokerEngine.js      deck, 7-card evaluator, Monte Carlo equity
     ├── equityWorker.js     runs the simulation off the main thread
     ├── replayerEngine.js   betting/positions/frame logic

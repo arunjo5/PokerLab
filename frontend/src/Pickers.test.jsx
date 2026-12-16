@@ -238,7 +238,7 @@ describe('CardPicker', () => {
 
   it('disables used cards and ignores clicks on them', () => {
     const { onPick } = renderCards({ usedCards: [AS] });
-    const btn = screen.getByRole('button', { name: 'A of s' });
+    const btn = screen.getByRole('button', { name: 'A of spades' });
     expect(btn).toBeDisabled();
     expect(btn.className).toContain('used');
     fireEvent.click(btn);
@@ -247,7 +247,7 @@ describe('CardPicker', () => {
 
   it('keeps a used card clickable when it is part of the current selection', () => {
     const { onPick } = renderCards({ usedCards: [AS], selected: [AS] });
-    const btn = screen.getByRole('button', { name: 'A of s' });
+    const btn = screen.getByRole('button', { name: 'A of spades' });
     expect(btn).toBeEnabled();
     expect(btn.className).toContain('selected');
     expect(btn.className).not.toContain('used');
@@ -257,13 +257,13 @@ describe('CardPicker', () => {
 
   it('calls onPick with the clicked card', () => {
     const { onPick } = renderCards();
-    fireEvent.click(screen.getByRole('button', { name: 'K of d' }));
+    fireEvent.click(screen.getByRole('button', { name: 'K of diamonds' }));
     expect(onPick).toHaveBeenCalledWith({ v: 'K', s: 'd' });
   });
 
   it('renders the T rank as 10', () => {
     renderCards();
-    const rank = screen.getByRole('button', { name: 'T of h' }).querySelector('.pcard-rank');
+    const rank = screen.getByRole('button', { name: '10 of hearts' }).querySelector('.pcard-rank');
     expect(rank.textContent).toBe('10');
     expect(rank.className).toContain('is-ten');
   });
@@ -300,4 +300,18 @@ describe('CardPicker', () => {
     expect(onClear).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+});
+
+it('exposes the range as keyboard-accessible pressed buttons with one tab stop', () => {
+  const { container } = renderRange(['AA']);
+  const cell = key => cellFor(container, key);
+  expect(cell('AA')).toHaveAttribute('aria-pressed', 'true');
+  expect(cellEls(container).filter(el => el.tabIndex === 0)).toEqual([cell('AA')]);
+  fireEvent.keyDown(cell('AA'), { key: 'ArrowRight' });
+  expect(cell('AKs')).toHaveFocus();
+  fireEvent.keyDown(cell('AKs'), { key: 'ArrowDown' });
+  expect(cell('KK')).toHaveFocus();
+  fireEvent.click(cell('KK'), { detail: 0 });
+  expect(cell('KK')).toHaveAttribute('aria-pressed', 'true');
+  expect(cellEls(container).filter(el => el.tabIndex === 0)).toEqual([cell('KK')]);
 });

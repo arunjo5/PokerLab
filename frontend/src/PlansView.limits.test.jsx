@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import App from './App.jsx';
 import { AuthProvider, DEFAULT_LIMITS } from './AuthContext.jsx';
@@ -59,12 +59,31 @@ function renderPlans(over = {}) {
   return { ...render(<PlansView {...props} />), props };
 }
 
-const cardRows = (name) =>
-  [...screen.getByRole('region', { name }).querySelectorAll('.plan-feats li')].map((li) => li.textContent);
-const proBtn = () => document.querySelector('.btn-pro');
-const onPlansPage = () => screen.queryByRole('heading', { name: 'Study for free. Keep everything with Pro.' });
+function expectRows(region, labels) {
+  const rows = within(region).getAllByRole('listitem');
+  expect(rows).toHaveLength(labels.length);
+  labels.forEach((label, index) => {
+    expect(within(rows[index]).getByText(label)).toBeInTheDocument();
+  });
+}
+
+const card = name => screen.getByRole('region', { name });
+
+function openComparison() {
+  const summary = screen.getByText('Compare all features');
+  expect(summary.closest('details')).not.toHaveAttribute('open');
+  fireEvent.click(summary);
+  const table = within(screen.getByRole('table'));
+  expect(table.getAllByRole('columnheader').map(th => th.textContent)).toEqual(['Feature', 'Free', 'Pro']);
+  return (name, free, pro) => {
+    const row = table.getByRole('rowheader', { name }).closest('tr');
+    expect(within(row).getAllByRole('cell').map(td => td.textContent)).toEqual([free, pro]);
+  };
+}
 
 beforeEach(() => {
+  window.history.replaceState(null, '', '/calculator');
+  sessionStorage.clear();
   localStorage.clear();
   FakeWorker.instances = [];
   vi.stubGlobal('Worker', FakeWorker);
@@ -77,104 +96,111 @@ afterEach(() => {
 });
 
 describe('freeFeatures / proFeatures', () => {
-  it('defaults to the built-in plan caps', () => {
-    expect(freeFeatures()).toContain('Save up to 25 hands');
-    expect(freeFeatures()).toContain('3 saved ranges and 3 saved solves');
-    expect(proFeatures()).toContain('Save up to 5,000 hands');
-    expect(proFeatures()).toContain('200 saved ranges and 200 saved solves');
-    expect(proFeatures()).toContain('500 permanent short share links');
-    expect(freeFeatures()).toEqual(freeFeatures(DEFAULT_LIMITS));
-  });
-
-  it('reads every number off the caps it is handed', () => {
+  it('keeps each pricing card to five features and shows the corresponding save cap', () => {
     expect(freeFeatures(LIMITS)).toEqual([
-      'Equity calculator, ranges, pot odds & MDF',
-      'Heads-up river solver',
-      'Hand replayer with PokerNow, PokerStars & GGPoker import',
-      'Save up to 1,000 hands',
-      '9 saved ranges and 7 saved solves',
-      'Share links',
+      'Equity calculator',
+      'Pot odds & MDF',
+      'Hand replayer & imports',
+      'GTO river solver',
+      '1,000 saved hands',
     ]);
     expect(proFeatures(LIMITS)).toEqual([
       'Everything in Free',
-      'Save up to 12,345 hands',
-      '42 saved ranges and 43 saved solves',
-      '900 permanent short share links',
-      'Session stats from your imported hands',
-      'Exploit solver against real opponent tendencies',
-      'Support PokerLab’s development',
+      'Exploit solver',
+      'Session analytics',
+      '12,345 saved hands',
+      'Permanent short links',
     ]);
   });
 
-  it('groups thousands in the hand cap only', () => {
-    const limits = { free: DEFAULT_LIMITS.free, pro: { saveCap: 20000, shareLinks: 1500, ranges: 2000, solves: 3000 } };
-    expect(proFeatures(limits)).toContain('Save up to 20,000 hands');
-    expect(proFeatures(limits)).toContain('1500 permanent short share links');
-    expect(proFeatures(limits)).toContain('2000 saved ranges and 3000 saved solves');
-  });
-
-  it('PRO_FEATURES is the default-cap pro list', () => {
+  it('uses the default save caps before status data arrives', () => {
+    expect(freeFeatures()).toContain('25 saved hands');
+    expect(proFeatures()).toContain('5,000 saved hands');
+    expect(freeFeatures()).toEqual(freeFeatures(DEFAULT_LIMITS));
     expect(PRO_FEATURES).toEqual(proFeatures());
     expect(PRO_FEATURES).toEqual(proFeatures(DEFAULT_LIMITS));
   });
 });
 
-describe('PlansView feature rows', () => {
-  it('builds both cards from the caps on the plan', () => {
-    renderPlans({ plan: { ...FREE_PLAN, limits: LIMITS } });
-    expect(cardRows('Free plan')).toEqual(freeFeatures(LIMITS));
-    expect(cardRows('Pro plan')).toEqual(proFeatures(LIMITS));
-    expect(screen.getByText('9 saved ranges and 7 saved solves')).toBeInTheDocument();
-    expect(screen.getByText('42 saved ranges and 43 saved solves')).toBeInTheDocument();
+describe('PlansView pricing cards and comparison', () => {
+  it('shows the correct caps and Pro-only tools when no limits are provided', () => {
+    renderPlans();
+    expectRows(card('Free plan'), freeFeatures());
+    expectRows(card('Pro plan'), PRO_FEATURES);
+    const row = openComparison();
+    row('Exploit solver', '—', 'Included');
+    row('Session analytics', '—', 'Included');
+    row('Hands per import', '25', '300');
+    row('Saved hands', '25', '5,000');
+    row('Saved ranges', '3', '200');
+    row('Saved solves', '3', '200');
+    row('Standard share links', 'Included', 'Included');
+    row('Permanent short links', '0', '500');
   });
 
-  it('falls back to the built-in caps when the plan carries none', () => {
-    renderPlans({ plan: FREE_PLAN });
-    expect(cardRows('Free plan')).toEqual(freeFeatures(DEFAULT_LIMITS));
-    expect(cardRows('Pro plan')).toEqual(PRO_FEATURES);
+  it('reads all caps from the supplied limits, with a maximum of 300 hands per import', () => {
+    renderPlans({ plan: { ...FREE_PLAN, limits: LIMITS } });
+    expectRows(card('Free plan'), freeFeatures(LIMITS));
+    expectRows(card('Pro plan'), proFeatures(LIMITS));
+    const row = openComparison();
+    row('Hands per import', '300', '300');
+    row('Saved hands', '1,000', '12,345');
+    row('Saved ranges', '9', '42');
+    row('Saved solves', '7', '43');
+    row('Permanent short links', '2', '900');
+  });
+
+  it('formats thousands consistently in all numeric rows', () => {
+    const limits = { free: DEFAULT_LIMITS.free, pro: { saveCap: 20000, shareLinks: 1500, ranges: 2000, solves: 3000 } };
+    renderPlans({ plan: { ...FREE_PLAN, limits } });
+    expect(within(card('Pro plan')).getByText('20,000 saved hands')).toBeInTheDocument();
+    const row = openComparison();
+    row('Saved hands', '25', '20,000');
+    row('Saved ranges', '3', '2,000');
+    row('Saved solves', '3', '3,000');
+    row('Permanent short links', '0', '1,500');
   });
 
   it('a pro subscriber sees the same cap-driven rows', () => {
     renderPlans({ plan: { ...FREE_PLAN, plan: 'pro', limits: LIMITS }, user: { name: 'Arun' } });
-    expect(cardRows('Pro plan')).toEqual(proFeatures(LIMITS));
-    expect(within(screen.getByRole('region', { name: 'Pro plan' })).getByRole('button', { name: 'Current plan' })).toBeDisabled();
+    expectRows(card('Pro plan'), proFeatures(LIMITS));
+    expect(within(card('Pro plan')).getByRole('button', { name: 'Current plan' })).toBeDisabled();
   });
 });
 
 describe('UpgradePrompt feature rows', () => {
   it('lists the handed-in pro caps minus the everything-in-free line', () => {
     render(<UpgradePrompt open cap={1000} limits={LIMITS} onClose={vi.fn()} onCompare={vi.fn()} onUpgrade={vi.fn()} />);
-    const items = [...document.querySelectorAll('.plan-feats li')].map((li) => li.textContent);
-    expect(items).toEqual(proFeatures(LIMITS).slice(1));
-    expect(screen.getByText('Save up to 12,345 hands')).toBeInTheDocument();
+    expectRows(screen.getByRole('dialog'), proFeatures(LIMITS).slice(1));
+    expect(screen.getByText('12,345 saved hands')).toBeInTheDocument();
   });
 
   it('falls back to the built-in caps with no limits prop', () => {
     render(<UpgradePrompt open cap={25} onClose={vi.fn()} onCompare={vi.fn()} onUpgrade={vi.fn()} />);
-    const items = [...document.querySelectorAll('.plan-feats li')].map((li) => li.textContent);
-    expect(items).toEqual(PRO_FEATURES.slice(1));
+    expectRows(screen.getByRole('dialog'), PRO_FEATURES.slice(1));
   });
 });
 
 describe('plans page caps come from /api/billing/status', () => {
-  it('renders the caps the server reports rather than the defaults', async () => {
+  it('updates the pricing cards and full comparison with server-supplied limits', async () => {
     mockFetch({ '/api/billing/status': status({ limits: LIMITS }) });
     render(<AuthProvider><App /></AuthProvider>);
-    await waitFor(() => expect(proBtn()).not.toBeNull());
-    fireEvent.click(proBtn());
-    expect(onPlansPage()).toBeInTheDocument();
-    expect(cardRows('Free plan')).toContain('9 saved ranges and 7 saved solves');
-    expect(cardRows('Free plan')).toContain('Save up to 1,000 hands');
-    expect(cardRows('Pro plan')).toContain('42 saved ranges and 43 saved solves');
-    expect(cardRows('Pro plan')).toContain('900 permanent short share links');
+    fireEvent.click(screen.getByRole('button', { name: 'Pricing' }));
+    expect(screen.getByRole('heading', { name: 'Plans & pricing' })).toBeInTheDocument();
+    expect(await screen.findByText('12,345 saved hands')).toBeInTheDocument();
+    expectRows(card('Free plan'), freeFeatures(LIMITS));
+    expectRows(card('Pro plan'), proFeatures(LIMITS));
+    const row = openComparison();
+    row('Saved ranges', '9', '42');
+    row('Saved solves', '7', '43');
+    row('Permanent short links', '2', '900');
   });
 
   it('keeps the built-in caps when the status carries none', async () => {
     mockFetch({ '/api/billing/status': status() });
     render(<AuthProvider><App /></AuthProvider>);
-    await waitFor(() => expect(proBtn()).not.toBeNull());
-    fireEvent.click(proBtn());
-    expect(cardRows('Free plan')).toEqual(freeFeatures(DEFAULT_LIMITS));
-    expect(cardRows('Pro plan')).toEqual(PRO_FEATURES);
+    fireEvent.click(await screen.findByRole('button', { name: 'Pricing' }));
+    expectRows(card('Free plan'), freeFeatures(DEFAULT_LIMITS));
+    expectRows(card('Pro plan'), PRO_FEATURES);
   });
 });

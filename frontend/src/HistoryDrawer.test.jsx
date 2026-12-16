@@ -46,11 +46,11 @@ describe('HistoryDrawer', () => {
   it('clear-all requires the inline confirm before calling onClear', () => {
     const { props } = renderDrawer({ history: [item()] });
     fireEvent.click(screen.getByText('Clear all'));
-    expect(screen.getByText('Clear unfavorited?')).toBeInTheDocument();
+    expect(screen.getByText('Clear all unfavorited hands?')).toBeInTheDocument();
     expect(props.onClear).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('Clear'));
     expect(props.onClear).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('Clear unfavorited?')).toBeNull();
+    expect(screen.queryByText('Clear all unfavorited hands?')).toBeNull();
   });
 
   it('cancel dismisses the confirm without clearing', () => {
@@ -58,7 +58,7 @@ describe('HistoryDrawer', () => {
     fireEvent.click(screen.getByText('Clear all'));
     fireEvent.click(screen.getByText('Cancel'));
     expect(props.onClear).not.toHaveBeenCalled();
-    expect(screen.queryByText('Clear unfavorited?')).toBeNull();
+    expect(screen.queryByText('Clear all unfavorited hands?')).toBeNull();
     expect(screen.getByText('Clear all')).toBeInTheDocument();
   });
 
@@ -69,12 +69,14 @@ describe('HistoryDrawer', () => {
     };
     const { rerender } = render(<HistoryDrawer {...props} />);
     fireEvent.click(tabFor('Starred'));
-    fireEvent.click(screen.getByText('Clear all'));
     expect(screen.queryByText('one')).toBeNull();
+    expect(screen.queryByText('Clear all')).toBeNull();
+    fireEvent.click(tabFor('All'));
+    fireEvent.click(screen.getByText('Clear all'));
     rerender(<HistoryDrawer {...props} open={false} />);
     rerender(<HistoryDrawer {...props} open={true} />);
     expect(screen.getByText('one')).toBeInTheDocument();
-    expect(screen.queryByText('Clear unfavorited?')).toBeNull();
+    expect(screen.queryByText('Clear all unfavorited hands?')).toBeNull();
     expect(tabFor('All').className).toContain('active');
   });
 

@@ -24,19 +24,21 @@ describe('UpgradePrompt', () => {
 
   it('names the cap in the copy and quotes the annual price', () => {
     renderPrompt({ cap: 25 });
-    expect(within(dialog()).getByText(/Free accounts keep the 25 most recent hands/)).toBeInTheDocument();
-    expect(screen.getByText('Pro is $3 a month, billed yearly. Cancel anytime.')).toBeInTheDocument();
+    expect(within(dialog()).getByText(/Free accounts keep up to 25 hands/)).toHaveTextContent(/favorites kept first/);
+    expect(within(dialog()).getByText('Pro is $36 a year ($3 a month). Cancel anytime.')).toBeInTheDocument();
   });
 
   it('takes the cap from props rather than hardcoding 25', () => {
     renderPrompt({ cap: 50 });
-    expect(within(dialog()).getByText(/keep the 50 most recent hands/)).toBeInTheDocument();
+    expect(within(dialog()).getByText(/keep up to 50 hands/)).toBeInTheDocument();
   });
 
   it('lists the pro features minus the everything-in-free line', () => {
     renderPrompt();
-    const items = dialog().querySelectorAll('.plan-feats li');
-    expect([...items].map((li) => li.textContent)).toEqual(PRO_FEATURES.slice(1));
+    const items = within(dialog()).getAllByRole('listitem');
+    const features = PRO_FEATURES.slice(1);
+    expect(items).toHaveLength(features.length);
+    features.forEach((label, i) => expect(within(items[i]).getByText(label)).toBeInTheDocument());
     expect(within(dialog()).queryByText('Everything in Free')).toBeNull();
   });
 

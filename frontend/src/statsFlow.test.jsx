@@ -81,6 +81,8 @@ async function importHands(nums, fileName) {
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
+  window.history.replaceState(null, '', '/calculator');
   FakeWorker.instances = [];
   vi.stubGlobal('Worker', FakeWorker);
   mockFetch();
@@ -205,7 +207,7 @@ describe('the stats page inside the app', () => {
     expect(await screen.findByText('No imported hands yet')).toBeInTheDocument();
   });
 
-  it('opens from the replayer account menu too, and the brand mark goes back to the calculator', async () => {
+  it('opens from the replayer account menu too, and the brand mark opens the homepage', async () => {
     signedInPro({ '/api/stats/hands': ok({ hands: [] }), '/api/searches': ok({ searches: [] }) });
     renderApp();
     await findChip();
@@ -214,7 +216,7 @@ describe('the stats page inside the app', () => {
     fireEvent.click(screen.getByText('Session stats'));
     expect(await screen.findByRole('heading', { name: 'Session stats' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'PokerLab' }));
-    expect(screen.getByText('Pot odds')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name:/Poker analysis/ })).toBeInTheDocument();
   });
 
   it('a biggest-pot row pulls the full hand and hands it to the replayer', async () => {
@@ -262,14 +264,14 @@ describe('the stats page inside the app', () => {
     expect(await screen.findByText('Session stats is a Pro feature')).toBeInTheDocument();
     expect(callsTo('/api/stats/hands')).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'See Pro' }));
-    expect(await screen.findByRole('heading', { name: 'Study for free. Keep everything with Pro.' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Plans & pricing' })).toBeInTheDocument();
   });
 
   it('the Pro plan list advertises session stats', async () => {
     mockFetch({ '/api/auth/session': ok({ user: nextUser() }), '/api/billing/status': ok({ plan: 'free', saveCap: 25, saved: 0, billingEnabled: true }) });
     renderApp();
     await findChip();
-    fireEvent.click(screen.getByRole('button', { name: /Pro/ }));
-    expect(await screen.findByText('Session stats from your imported hands')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Pricing' }));
+    expect(await screen.findByText('Session analytics', {selector:'li span'})).toBeInTheDocument();
   });
 });

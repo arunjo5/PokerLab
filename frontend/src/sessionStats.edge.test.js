@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { parsePokerNowLog, convertHandsFor } from './pokernowImport.js';
-import { analyzeHand, aggregate, inferHeroName, sessionLabel } from './sessionStats.js';
+import { analyzeHand, aggregate, cumulativeNet, inferHeroName, resultUnits, sessionLabel } from './sessionStats.js';
 
 const card = (s) => ({ v: s[0], s: s[1] });
 const heroHand = (log, id) => convertHandsFor(parsePokerNowLog(JSON.stringify(log)).rawHands, id)[0];
@@ -115,9 +115,22 @@ describe('aggregate edge cases', () => {
     expect(aggregate([row('a', { agg: 0, calls: 0 })]).af).toBeNull();
   });
 
-  it('flags cents when any hand was played in cents', () => {
-    expect(aggregate([row('a', { cents: false })]).cents).toBe(false);
-    expect(aggregate([row('a', { cents: false }), row('b', { cents: true })]).cents).toBe(true);
+  it('separates each cash currency and tournament chips, even within the same session', () => {
+    const rows = [
+      row('a', { cents: false, net: 5000 }),
+      row('b', { net: 120 }),
+      row('c', { currency: '€', net: -50 }),
+      row('d', { currency: '£', net: 190 }),
+      row('e', { currency: '¥', net: 800 }),
+      row('f', { net: -20 }),
+    ];
+    expect(resultUnits(rows)).toEqual(['$', '€', '£', '¥', 'chips']);
+    expect(aggregate(rows)).toMatchObject({ hands: 2, net: 100, bb100: 50, cents: true });
+    expect(aggregate(rows, 'chips')).toMatchObject({ hands: 1, net: 5000, cents: false });
+    expect(aggregate(rows, '€').biggest.lost.map(h => h.id)).toEqual(['c']);
+    expect(cumulativeNet(rows, '$').map(h => h.cum)).toEqual([120, 100]);
+    expect(cumulativeNet(rows, '£').map(h => h.cum)).toEqual([190]);
+    expect(cumulativeNet(rows, '¥').map(h => h.cum)).toEqual([800]);
   });
 
   it('caps each biggest list at five, dropping the smallest', () => {

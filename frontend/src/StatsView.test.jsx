@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { invalidateStatsHands } from './statsHands.js';
 import { StatsView } from './StatsView.jsx';
 import { parsePokerNowLog, convertHandsFor } from './pokernowImport.js';
 
@@ -355,5 +356,49 @@ describe('StatsView chrome', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Replayer' }));
     fireEvent.click(screen.getByRole('button', { name: 'Solver' }));
     expect(props.onNavigate.mock.calls).toEqual([['calc'], ['replayer'], ['solver']]);
+  });
+});
+
+describe('Result units and live imports', () => {
+  it('keeps the chart, wins and totals in the selected unit', async () => {
+    mockFetch({ '/api/stats/hands': ok({ hands: [
+      ...ROWS,
+      { ...ROWS[0], id: 'e1', stats: stat({ currency: '€', net: 411 }) },
+      { ...ROWS[1], id: 'c1', stats: stat({ cents: false, net: -5600 }) },
+    ] }) });
+    renderStats();
+    const unit = await screen.findByLabelText('Result unit');
+    expect(tileValue('Hands')).toBe('4');
+    expect(tileValue('Net result')).toBe('+$6.00');
+    const chart = screen.getByRole('img', { name: /Cumulative net result/ });
+    fireEvent.focus(chart);
+    fireEvent.keyDown(chart, { key: 'Home' });
+    expect(screen.getByRole('status')).toHaveTextContent('+$10.00 after 1 hand');
+    fireEvent.keyDown(chart, { key: 'ArrowRight' });
+    expect(screen.getByRole('status')).toHaveTextContent('+$5.00 after 2 hands');
+
+    fireEvent.change(unit, { target: { value: '€' } });
+    expect(tileValue('Hands')).toBe('1');
+    expect(tileValue('Net result')).toBe('+€4.11');
+    expect(bigList('Biggest wins')[0][2]).toBe('+€4.11');
+    expect(screen.queryByRole('img', { name: /Cumulative net result/ })).toBeNull();
+    fireEvent.change(unit, { target: { value: 'chips' } });
+    expect(tileValue('Hands')).toBe('1');
+    expect(tileValue('Net result')).toBe('−5,600');
+    expect(bigList('Biggest losses')[0][2]).toBe('−5,600');
+  });
+
+  it('imports from the empty state and refreshes without leaving this page', async () => {
+    let hands = [];
+    mockFetch({ '/api/stats/hands': () => ok({ hands }) });
+    const onImport = vi.fn();
+    renderStats({ onImport, header: <div>App navigation</div> });
+    fireEvent.click(await screen.findByRole('button', { name: 'Import hand history' }));
+    expect(onImport).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('App navigation')).toBeInTheDocument();
+    hands = ROWS;
+    act(() => { invalidateStatsHands(); });
+    await waitFor(() => expect(tileValue('Hands')).toBe('4'));
+    expect(callsTo('/api/stats/hands')).toHaveLength(2);
   });
 });
