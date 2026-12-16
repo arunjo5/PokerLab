@@ -66,8 +66,13 @@ export async function POST(request: NextRequest) {
       if (bad) return NextResponse.json({ error: bad }, { status: 400 })
     }
 
-    const { plan, saveCap } = await getPlan(who.userId)
-    // spread the timestamps so history keeps the order the hands were played in
+    const { plan, saveCap, hasCustomer } = await getPlan(who.userId)
+    // A downgrade must never let the next auto-save prune the entire Pro archive.
+    if (plan === 'free' && hasCustomer && await prisma.search.count({ where: { userId: who.userId } }) > saveCap) {
+      return NextResponse.json({ code: 'over_cap', error: 'History exceeds your plan. Export your hands and make space before saving.' }, { status: 409 })
+    }
+
+    // Spread timestamps so history keeps the order the hands were played in.
     const base = Date.now() - items.length
     const rows = items.map((it: Item, i: number) => ({
       userId: who.userId,
@@ -84,7 +89,9 @@ export async function POST(request: NextRequest) {
       lastAccessedAt: new Date(base + i),
     }))
 
-    const { count } = await prisma.search.createMany({ data: rows, skipDuplicates: true })
+    const inserted = await prisma.search.createManyAndReturn({
+      data: rows, skipDuplicates: true, select: { id: true },
+    })
 
     // prune past the cap (LRU): favorites first, then most-recently-used
     const stale = await prisma.search.findMany({
@@ -94,19 +101,19 @@ export async function POST(request: NextRequest) {
       select: { id: true },
     })
     if (stale.length) {
-      await prisma.search.deleteMany({ where: { id: { in: stale.map((s) => s.id) } } })
+      await prisma.search.deleteMany({ where: { userId: who.userId, id: { in: stale.map((s) => s.id) } } })
     }
     const used = await prisma.search.count({ where: { userId: who.userId } })
-    // the prune can evict what we just wrote (a history full of favorites, say),
-    // so report what survived rather than what was inserted
-    const kept = await prisma.search.count({
-      where: { userId: who.userId, createdAt: { gte: new Date(base) } },
-    })
+    // A new row can be pruned immediately. Use only the inserted IDs because
+    // adjacent imports and autosaves can share exactly the same timestamps.
+    const kept = inserted.length ? await prisma.search.count({
+      where: { userId: who.userId, id: { in: inserted.map(row => row.id) } },
+    }) : 0
 
     return NextResponse.json({
       saved: kept,
-      duplicates: items.length - count,
-      dropped: count - kept,
+      duplicates: items.length - inserted.length,
+      dropped: inserted.length - kept,
       limit: { plan, cap: saveCap, used, atCap: used >= saveCap },
     })
   } catch (error) {

@@ -1,8 +1,7 @@
-// CSP/security-header regression checks for frontend/vercel.json, the inline
+// CSP/security-header regression checks for frontend/vercel.json, the theme
 // script in index.html, and backend/vercel.json.
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
@@ -16,17 +15,16 @@ const headerMap = (vercel) => {
   return Object.fromEntries(rule.headers.map(({ key, value }) => [key, value]));
 };
 
-describe('frontend CSP inline-script hash', () => {
-  it('has exactly one inline script for the CSP hash to cover', () => {
-    const inlineTags = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>/g)];
-    expect(inlineTags).toHaveLength(1);
+describe('frontend CSP and pre-paint theme', () => {
+  it('loads the theme synchronously in the head without inline scripts', () => {
+    expect(html.match(/<script(?![^>]*\bsrc=)[^>]*>/g)).toBeNull();
+    expect(html.split('</head>')[0]).toContain('<script src="/theme.js"></script>');
+    expect(read('../public/theme.js')).toContain('holdem_theme_v1');
   });
 
-  it('script-src pins the sha256 of the inline theme script body', () => {
-    const body = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-    const hash = createHash('sha256').update(body, 'utf8').digest('base64');
+  it('allows only first-party script sources', () => {
     const csp = headerMap(feVercel)['Content-Security-Policy'];
-    expect(csp).toContain(`script-src 'self' 'sha256-${hash}'`);
+    expect(csp.split(';').map(rule => rule.trim())).toContain("script-src 'self'");
   });
 });
 

@@ -1,9 +1,75 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useLibrary } from './LibraryContext.jsx';
-import { PlayingCard, EmptyCardSlot, SuitGlyph, SUIT_RED, Chevron } from './Cards.jsx';
+import { PlayingCard, EmptyCardSlot, SuitGlyph, SUIT_RED, SUIT_NAME, Chevron } from './Cards.jsx';
 
 export const SUIT_ORDER = ['s', 'h', 'c', 'd'];
 export const VALUE_ORDER = ['A','K','Q','J','T','9','8','7','6','5','4','3','2'];
+
+// Keep keyboard actions inside the active picker and return focus to its trigger.
+export function PickerDialog({ label, onClose, children, className = 'picker', style }) {
+  const dialog = useRef(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    dialog.current.focus({ preventScroll: true });
+    return () => previous?.focus?.({ preventScroll: true });
+  }, []);
+  function handleKey(event) {
+    if (event.defaultPrevented) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onClose();
+    }
+    if (event.key !== 'Tab') return;
+    const controls = [...dialog.current.querySelectorAll('button, input, a[href], select, textarea, [tabindex]')]
+      .filter(el => !el.disabled && el.tabIndex >= 0);
+    const first = controls[0], last = controls.at(-1);
+    if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) {
+      event.preventDefault();
+      last?.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first?.focus();
+    }
+  }
+  return (
+    <div ref={dialog} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1} onKeyDown={handleKey} className={className} style={style}>
+      {children}
+    </div>
+  );
+}
+
+export function CardGrid({ usedCards, selected, onPick }) {
+  const usedSet = useMemo(() => new Set(usedCards.map(c => c.v + c.s)), [usedCards]);
+  const selSet = useMemo(() => new Set(selected.map(c => c.v + c.s)), [selected]);
+
+  return (
+    <div className="picker-grid">
+      {SUIT_ORDER.map(s => (
+        <div key={s} className="picker-row">
+          {VALUE_ORDER.map(v => {
+            const card = { v, s };
+            const id = v + s;
+            const isUsed = usedSet.has(id) && !selSet.has(id);
+            const isSelected = selSet.has(id);
+            return (
+              <button
+                key={id}
+                className={'pcard ' + (isUsed ? 'used ' : '') + (isSelected ? 'selected ' : '') + (SUIT_RED[s] ? 'red ' : 'ink ')}
+                disabled={isUsed}
+                aria-pressed={isSelected}
+                onClick={() => onPick(card)}
+                aria-label={(v === 'T' ? '10' : v) + ' of ' + SUIT_NAME[s]}
+              >
+                <span className={"pcard-rank" + (v === 'T' ? ' is-ten' : '')}>{v === 'T' ? '10' : v}</span>
+                <span className="pcard-suit"><SuitGlyph suit={s} size={19} color="currentColor" /></span>
+              </button>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function CardPicker({
   usedCards,
@@ -15,11 +81,8 @@ export function CardPicker({
   onConfirm,
   title = 'Pick 2 cards',
 }) {
-  const usedSet = useMemo(() => new Set(usedCards.map(c => c.v + c.s)), [usedCards]);
-  const selSet = useMemo(() => new Set(selected.map(c => c.v + c.s)), [selected]);
-
   return (
-    <div className="picker">
+    <PickerDialog label={title} onClose={onClose}>
       <div className="picker-head">
         <div>
           <div className="picker-title">{title}</div>
@@ -34,30 +97,7 @@ export function CardPicker({
         </div>
       </div>
 
-      <div className="picker-grid">
-        {SUIT_ORDER.map(s => (
-          <div key={s} className="picker-row">
-            {VALUE_ORDER.map(v => {
-              const card = { v, s };
-              const id = v + s;
-              const isUsed = usedSet.has(id) && !selSet.has(id);
-              const isSelected = selSet.has(id);
-              return (
-                <button
-                  key={id}
-                  className={'pcard ' + (isUsed ? 'used ' : '') + (isSelected ? 'selected ' : '') + (SUIT_RED[s] ? 'red ' : 'ink ')}
-                  disabled={isUsed}
-                  onClick={() => onPick(card)}
-                  aria-label={v + ' of ' + s}
-                >
-                  <span className={"pcard-rank" + (v === 'T' ? ' is-ten' : '')}>{v === 'T' ? '10' : v}</span>
-                  <span className="pcard-suit"><SuitGlyph suit={s} size={19} color="currentColor" /></span>
-                </button>
-              );
-            })}
-          </div>
-        ))}
-      </div>
+      <CardGrid usedCards={usedCards} selected={selected} onPick={onPick}/>
 
       <div className="picker-foot">
         <button className="btn btn-ghost" onClick={onClear}>Clear</button>
@@ -66,7 +106,7 @@ export function CardPicker({
           <button className="btn btn-primary" disabled={selected.length !== maxCards} onClick={onConfirm}>Confirm</button>
         </div>
       </div>
-    </div>
+    </PickerDialog>
   );
 }
 
@@ -255,8 +295,8 @@ function MyRangesMenu({ lib, onPick }) {
 
 export function RangePicker({ initial, onCancel, onSave }) {
   const [keys, setKeys] = useState(() => new Set(initial || []));
-  const [dragMode, setDragMode] = useState(null); // 'on' | 'off'
-  const dragging = useRef(false);
+  const drag = useRef(null);
+  const [focusIndex, setFocusIndex] = useState(0);
 
   function toggle(k, mode) {
     setKeys(prev => {
@@ -269,10 +309,32 @@ export function RangePicker({ initial, onCancel, onSave }) {
   }
 
   useEffect(() => {
-    const up = () => { dragging.current = false; setDragMode(null); };
+    const up = () => { drag.current = null; };
     window.addEventListener('mouseup', up);
     return () => window.removeEventListener('mouseup', up);
   }, []);
+
+  function startStroke(event, key, active) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const mode = active ? 'off' : 'on';
+    drag.current = { mode, last: key };
+    toggle(key, mode);
+  }
+
+  function paint(key) {
+    if (key && drag.current && drag.current.last !== key) {
+      drag.current.last = key;
+      toggle(key, drag.current.mode);
+    }
+  }
+
+  function moveFocus(event, index) {
+    const step = { ArrowUp: -13, ArrowDown: 13, ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    event.currentTarget.parentElement.children[index + step]?.focus();
+  }
 
   const total = 1326;
   const totalCombos = useMemo(() => combosFromKeys(keys), [keys]);
@@ -327,6 +389,7 @@ export function RangePicker({ initial, onCancel, onSave }) {
         <span className="range-slider-label">Top</span>
         <input
           type="range"
+          aria-label="Top percentage of hands"
           min="0"
           max="100"
           step="0.5"
@@ -337,7 +400,15 @@ export function RangePicker({ initial, onCancel, onSave }) {
         <span className="range-slider-val">{pct.toFixed(1)}%</span>
       </div>
 
-      <div className="rg-grid" onMouseLeave={() => { dragging.current = false; setDragMode(null); }}>
+      <div className="rg-grid" role="group" aria-label="Starting hands. Use arrow keys to move and space to toggle."
+        onMouseLeave={() => { drag.current = null; }}
+        onPointerUp={() => { drag.current = null; }}
+        onPointerCancel={() => { drag.current = null; }}
+        onPointerMove={event => {
+          if (!drag.current || event.pointerType === 'mouse') return;
+          const cell = document.elementFromPoint(event.clientX, event.clientY)?.closest('.rg-cell');
+          if (cell && event.currentTarget.contains(cell)) paint(cell.dataset.hand);
+        }}>
         {Array.from({ length: 13 }).map((_, r) => (
           Array.from({ length: 13 }).map((_, c) => {
             const k = rangeKey(r, c);
@@ -347,28 +418,28 @@ export function RangePicker({ initial, onCancel, onSave }) {
             const baseClass = 'rg-cell ' + (isPair ? 'pair' : isSuited ? 'suited' : 'offsuit');
             let style = {};
             if (active) {
-              if (isPair) style = { background: 'var(--gold)', color: '#1a1208', fontWeight: 600 };
-              else if (isSuited) style = { background: 'var(--blue)', color: '#fff', fontWeight: 500 };
+              if (isPair) style = { background: 'var(--gold-fill)', color: '#1a1208', fontWeight: 600 };
+              else if (isSuited) style = { background: 'var(--blue)', color: 'var(--bg)', fontWeight: 500 };
               else style = { background: 'var(--rg-offsuit-on)', color: '#1a1208', fontWeight: 500 };
             }
             return (
-              <div
+              <button
                 key={k}
+                type="button"
+                data-hand={k}
+                tabIndex={focusIndex === r * 13 + c ? 0 : -1}
+                onFocus={() => setFocusIndex(r * 13 + c)}
+                onKeyDown={event => moveFocus(event, r * 13 + c)}
+                aria-pressed={active}
                 className={baseClass}
                 style={style}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  dragging.current = true;
-                  const next = !active ? 'on' : 'off';
-                  setDragMode(next);
-                  toggle(k, next);
-                }}
-                onMouseEnter={() => {
-                  if (dragging.current && dragMode) toggle(k, dragMode);
-                }}
+                onMouseDown={event => startStroke(event, k, active)}
+                onMouseEnter={() => paint(k)}
+                onPointerDown={event => { if (event.pointerType !== 'mouse') startStroke(event, k, active); }}
+                onClick={event => { if (event.detail === 0) toggle(k); }}
               >
                 <span>{k}</span>
-              </div>
+              </button>
             );
           })
         ))}

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { loadStatsHands, cachedStatsHands } from './statsHands.js';
+import { loadStatsHands, cachedStatsHands, invalidateStatsHands } from './statsHands.js';
 import { parsePokerNowLog, convertHandsFor } from './pokernowImport.js';
 
 const ok = (data) => ({ ok: true, status: 200, json: async () => data });
@@ -176,4 +176,22 @@ describe('cachedStatsHands', () => {
     await loadStatsHands(second);
     expect(callsTo('/api/stats/hands')).toHaveLength(3);
   });
+});
+
+it('drops cached hands and refuses late responses after an import or deletion', async () => {
+  const key = nextKey();
+  mockFetch({ '/api/stats/hands': ok({ hands: [scored('cached')] }) });
+  await loadStatsHands(key);
+  expect(cachedStatsHands(key)[0].id).toBe('cached');
+
+  let finish;
+  mockFetch({ '/api/stats/hands': () => new Promise(resolve => { finish = resolve; }) });
+  const pending = loadStatsHands(key);
+  invalidateStatsHands();
+  expect(cachedStatsHands(key)).toBeNull();
+  mockFetch({ '/api/stats/hands': ok({ hands: [scored('updated')] }) });
+  await loadStatsHands(key);
+  finish(ok({ hands: [scored('stale')] }));
+  await pending;
+  expect(cachedStatsHands(key)[0].id).toBe('updated');
 });

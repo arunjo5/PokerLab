@@ -6,10 +6,10 @@ import { packV2, unpackV2 } from './shareCodec.js';
 const ACT_TYPES = ['fold', 'check', 'call', 'bet', 'raise'];
 const ACT_CODE = { fold: 0, check: 1, call: 2, bet: 3, raise: 4 };
 
-export function encodeReplay(hand) {
+export function encodeReplay(hand, { hideNames = false } = {}) {
   const s = hand.setup || {};
   const st = (s.seats || []).map((seat) => {
-    const t = [seat.name || '', seat.stack || 0];
+    const t = [hideNames ? '' : seat.name || '', seat.stack || 0];
     if (seat.cards && seat.cards.length === 2) {
       t.push(cardToId(seat.cards[0]), cardToId(seat.cards[1]));
     }
@@ -24,6 +24,7 @@ export function encodeReplay(hand) {
   if (s.ante) obj.an = s.ante;
   if (Array.isArray(s.antes)) obj.as = s.antes;
   if (s.cents) obj.ce = 1;
+  if (s.cents && s.currency) obj.cur = s.currency;
   if (hand.board2) obj.b2 = hand.board2.map(cardToId);
   if (hand.won) obj.wn = hand.won;
   if (hand.runResults) obj.rr = hand.runResults;
@@ -45,7 +46,9 @@ function expandReplayV2(o) {
     return act;
   });
   return {
-    setup: { sb: o.sb || 0, bb: o.bb || 0, ante: o.an || 0, cents: !!o.ce, seats, ...(Array.isArray(o.as) ? { antes: o.as } : {}) },
+    setup: { sb: o.sb || 0, bb: o.bb || 0, ante: o.an || 0, cents: !!o.ce, seats,
+      ...(['€', '£', '¥'].includes(o.cur) ? { currency: o.cur } : {}),
+      ...(Array.isArray(o.as) ? { antes: o.as } : {}) },
     actions,
     board: (o.bd || []).map(idToCard),
     board2: o.b2 ? o.b2.map(idToCard) : null,

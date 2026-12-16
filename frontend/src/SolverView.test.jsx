@@ -244,3 +244,47 @@ describe('solving sub-line + error banner structure', () => {
     expect(banner.textContent).toBe('boom');
   });
 });
+
+it('restores a sample spot with edits and can cancel a solve from the shared layout', () => {
+  const draftRef = { current: null };
+  const props = { header: <div>App navigation</div>, draftRef };
+  const { unmount } = render(<SolverView {...props} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Try sample spot' }));
+  expect(solveBtn()).toBeEnabled();
+  fireEvent.change(screen.getByLabelText('Pot size'), { target: { value: '70' } });
+  unmount();
+  draftRef.current = JSON.parse(JSON.stringify(draftRef.current));
+  render(<SolverView {...props} />);
+  expect(screen.getByText('App navigation')).toBeInTheDocument();
+  expect(screen.getByLabelText('Pot size')).toHaveValue(70);
+  expect(solveBtn()).toBeEnabled();
+  fireEvent.click(solveBtn());
+  const running = FakeWorker.instances.at(-1);
+  expect(running.posted[0].board).toHaveLength(5);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel solve' }));
+  expect(running.terminated).toBe(true);
+  expect(solveBtn()).toBeEnabled();
+  act(() => { running.onmessage({ data: { type: 'done', jobId: 1, result: fixtureResult() } }); });
+  expect(solveBtn()).toBeEnabled();
+});
+
+it('prevents dealing a board card already assigned to a player', () => {
+  render(<SolverView />);
+  setOopHandAhKh();
+  fireEvent.click(document.querySelector('.sv-board-row .board-strip-btn'));
+  expect(screen.getByRole('button', { name: 'A of hearts' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'A of clubs' })).toBeEnabled();
+});
+
+it('disables solving a zero pot or an empty set of bet sizes', () => {
+  render(<SolverView />);
+  fireEvent.click(screen.getByRole('button', { name: 'Try sample spot' }));
+  const pot = screen.getByLabelText('Pot size');
+  fireEvent.change(pot, { target: { value: '0' } });
+  expect(solveBtn()).toBeDisabled();
+  fireEvent.change(pot, { target: { value: '25' } });
+  expect(solveBtn()).toBeEnabled();
+  for (const remove of screen.getAllByRole('button', { name: 'Remove' })) fireEvent.click(remove);
+  expect(solveBtn()).toBeDisabled();
+  expect(screen.getByText('Choose at least one bet size.')).toBeInTheDocument();
+});

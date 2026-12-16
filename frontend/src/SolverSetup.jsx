@@ -2,12 +2,14 @@
 // both ranges/hands, pot, stack, and the discretised bet-size set, then Solve.
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { PlayingCard, EmptyCardSlot, SuitGlyph, CardChip, SUIT_RED, BoardStrip } from './Cards.jsx';
-import { RangePicker } from './Pickers.jsx';
+import { PickerDialog, RangePicker } from './Pickers.jsx';
 import { RangeThumbnail } from './solverBits.jsx';
 import { combosFromKeys, equityMatchup } from './solverEngine.js';
 import { Info } from './Info.jsx';
 import { Menu } from './Menu.jsx';
 import { PRIOR_WEIGHT } from './sessionStats.js';
+import { riverBoard, oopKeys, ipKeys, spot as exampleSpot } from './playgroundExample.js';
+import { Play } from 'lucide-react';
 
 // the villain's first river decisions the exploit mode can lock
 export const TENDENCIES = [
@@ -17,6 +19,7 @@ export const TENDENCIES = [
 ];
 
 const SUIT_ORDER_S = ['s', 'h', 'c', 'd'];
+const SUIT_NAMES = { s: 'spades', h: 'hearts', c: 'clubs', d: 'diamonds' };
 const VALUE_ORDER_S = ['A', 'K', 'Q', 'J', 'T', '9', '8', '7', '6', '5', '4', '3', '2'];
 
 // Deal a whole street at once (flop = 3 cards, turn/river = 1) instead of
@@ -33,7 +36,7 @@ function BoardDealModal({ street, need, used, onConfirm, onCancel }) {
   }
   return (
     <div className="picker-overlay" onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <div className="picker" style={{ width: 760 }}>
+      <PickerDialog label={'Deal ' + street} onClose={onCancel} style={{ width: 760 }}>
         <div className="picker-head">
           <div>
             <div className="picker-title">Deal {street}</div>
@@ -51,7 +54,7 @@ function BoardDealModal({ street, need, used, onConfirm, onCancel }) {
             <button className="btn btn-primary" disabled={cards.length !== need} onClick={() => onConfirm(cards)}>Deal {street}</button>
           </div>
         </div>
-      </div>
+      </PickerDialog>
     </div>
   );
 }
@@ -68,7 +71,7 @@ function HandCardGrid({ used, selected, onToggle }) {
             const isUsed = usedSet.has(id) && !selSet.has(id);
             const isSel = selSet.has(id);
             return (
-              <button key={id} disabled={isUsed}
+              <button key={id} disabled={isUsed} aria-label={(v === 'T' ? '10' : v) + ' of ' + SUIT_NAMES[s]} aria-pressed={isSel}
                 className={'pcard ' + (isUsed ? 'used ' : '') + (isSel ? 'selected ' : '') + (SUIT_RED[s] ? 'red ' : 'ink ')}
                 onClick={() => onToggle({ v, s })}>
                 <span className={'pcard-rank' + (v === 'T' ? ' is-ten' : '')}>{v === 'T' ? '10' : v}</span>
@@ -95,15 +98,15 @@ function SidePickerModal({ side, label, used, initialMode, onCancel, onSave }) {
   }
   return (
     <div className="picker-overlay" onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <div className="picker" style={{ width: mode === 'range' ? 820 : 760 }}>
+      <PickerDialog label={label} onClose={onCancel} style={{ width: mode === 'range' ? 820 : 760 }}>
         <div className="picker-head">
           <div>
             <div className="picker-title">{label}</div>
             <div className="picker-sub">{mode === 'hand' ? `${cards.length} / 2 cards selected` : 'Drag to paint cells · click to toggle'}</div>
           </div>
           <div className="picker-mode">
-            <button className={'picker-tab ' + (mode === 'hand' ? 'active' : '')} onClick={() => setMode('hand')}>Hand</button>
-            <button className={'picker-tab ' + (mode === 'range' ? 'active' : '')} onClick={() => setMode('range')}>Range</button>
+            <button aria-pressed={mode === 'hand'} className={'picker-tab ' + (mode === 'hand' ? 'active' : '')} onClick={() => setMode('hand')}>Hand</button>
+            <button aria-pressed={mode === 'range'} className={'picker-tab ' + (mode === 'range' ? 'active' : '')} onClick={() => setMode('range')}>Range</button>
           </div>
         </div>
         {mode === 'hand' ? (
@@ -123,7 +126,7 @@ function SidePickerModal({ side, label, used, initialMode, onCancel, onSave }) {
         ) : (
           <RangePicker initial={side.kind === 'range' ? side.keys : []} onCancel={onCancel} onSave={(keys) => onSave({ kind: 'range', keys })} />
         )}
-      </div>
+      </PickerDialog>
     </div>
   );
 }
@@ -179,7 +182,7 @@ function BetSizeChip({ size, onChange, onRemove }) {
   return (
     <span className="sv-size-chip">
       {editing ? (
-        <input ref={ref} className="sv-size-input" value={val} onChange={(e) => setVal(e.target.value)} onBlur={commit}
+        <input ref={ref} className="sv-size-input" aria-label="Bet size as a percentage of the pot" inputMode="numeric" value={val} onChange={(e) => setVal(e.target.value)} onBlur={commit}
           onKeyDown={(e) => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') setEditing(false); }} />
       ) : (
         <button className="sv-size-val" onClick={() => { setVal(String(size.pct)); setEditing(true); }}>{size.pct}%</button>
@@ -201,12 +204,12 @@ function BetSizeEditor({ spot, setSpot }) {
   const present = new Set(spot.betSizes.map((b) => b.pct));
   return (
     <div className="sv-field">
-      <div className="sv-field-label">Bet sizes <span className="sv-field-hint">% of pot · the discretised action set</span></div>
+      <div className="sv-field-label">Bet sizes <span className="sv-field-hint">Select a percentage to edit it</span></div>
       <div className="sv-size-chips">
         {spot.betSizes.slice().sort((a, b) => a.pct - b.pct).map((b) => (
           <BetSizeChip key={b.id} size={b} onChange={(p) => updateSize(b.id, p)} onRemove={() => removeSize(b.id)} />
         ))}
-        <button className={'sv-allin-chip' + (spot.allIn ? ' on' : '')} onClick={() => setSpot((s) => ({ ...s, allIn: !s.allIn }))}>All-in</button>
+        <button aria-pressed={spot.allIn} className={'sv-allin-chip' + (spot.allIn ? ' on' : '')} onClick={() => setSpot((s) => ({ ...s, allIn: !s.allIn }))}>All-in</button>
       </div>
       <div className="sv-preset-row">
         <span className="sv-preset-lbl">Add</span>
@@ -221,7 +224,7 @@ function NumField({ label, hint, value, onChange, suffix }) {
     <div className="sv-field sv-field-num">
       <div className="sv-field-label">{label}{hint && <span className="sv-field-hint">{hint}</span>}</div>
       <div className="sv-num-wrap">
-        <input className="sv-num-input" type="number" min="0" value={value}
+        <input className="sv-num-input" aria-label={label} type="number" min="0" value={value}
           onChange={(e) => onChange(e.target.value === '' ? '' : Math.max(0, parseFloat(e.target.value) || 0))} />
         {suffix && <span className="sv-num-suffix">{suffix}</span>}
       </div>
@@ -342,7 +345,7 @@ function VillainModel({ exploit, setExploit, pro, signedIn, opponents, openPlans
   const list = opponents.list || [];
   const live = src.kind === 'opponent' ? (src.obs || list.find((o) => o.name === src.name) || null) : null;
   // the snapshot is what gets solved; newer imports need a re-pick
-  const newer = src.kind === 'opponent' && src.obs ? list.find((o) => o.name === src.name && o.hands > src.obs.hands) : null;
+  const updated = src.kind === 'opponent' && src.obs ? list.find((o) => o.name === src.name && Object.keys(o).some(k => o[k] !== src.obs[k])) : null;
   const options = [{ value: 'custom', label: 'Custom rates' }, ...list.map((o) => ({ value: 'opp:' + o.name, label: o.name, count: plural(o.hands, 'hand', 'hands') }))];
   if (src.kind === 'opponent' && !list.some((o) => o.name === src.name)) options.push({ value: 'opp:' + src.name, label: src.name, count: 'saved' });
   function pick(v) {
@@ -372,7 +375,6 @@ function VillainModel({ exploit, setExploit, pro, signedIn, opponents, openPlans
       </div>
       {on && !pro && (
         <div className="share-pro-tease">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" /></svg>
           <span>Pro models the villain using real river tendencies from your imports and solves your best response.</span>
           <button type="button" className="link-btn" onClick={openPlans}>{signedIn ? 'Upgrade' : 'See Pro'}</button>
         </div>
@@ -385,7 +387,8 @@ function VillainModel({ exploit, setExploit, pro, signedIn, opponents, openPlans
             {opponents.loading && <span className="sv-field-hint">Loading your imports…</span>}
             {!opponents.loading && opponents.error && <span className="sv-field-hint">{opponents.error}</span>}
             {!opponents.loading && !opponents.error && opponents.loaded && list.length === 0 && <span className="sv-field-hint">Import hands to model real opponents.</span>}
-            {newer && <span className="sv-field-hint">{plural(newer.hands - src.obs.hands, 'newer hand', 'newer hands')} imported since. Pick {src.name} again to use them.</span>}
+            {updated && <span className="sv-field-hint">Imports changed. <button type="button" className="link-btn" onClick={() => pick('opp:' + src.name)}>Use latest stats</button></span>}
+            {src.obs && opponents.loaded && !opponents.error && !list.some(o => o.name === src.name) && <span className="sv-field-hint">Using saved stats. This opponent is no longer in your imports.</span>}
           </div>
           <div className="sv-tend-list">
             {TENDENCIES.map((t) => {
@@ -436,8 +439,18 @@ export function SetupView({ spot, setSpot, board, setBoard, oopSide, setOopSide,
   }
   const onDealBoard = () => setBoardDeal(true);
   const onClearBoardFrom = (i) => setBoard((prev) => prev.map((c, j) => (j >= i ? null : c)));
-  const ready = boardComplete && hasHolding(oopSide) && hasHolding(ipSide);
   const sizeCount = spot.betSizes.length + (spot.allIn ? 1 : 0);
+  const warning = !boardComplete ? 'Set all 5 board cards to solve.'
+    : !hasHolding(oopSide) || !hasHolding(ipSide) ? 'Set a hand or range for both players.'
+    : !(spot.pot > 0 && spot.stack > 0) ? 'Enter a positive pot and effective stack.'
+    : !sizeCount ? 'Choose at least one bet size.' : '';
+  const empty = !filled && !hasHolding(oopSide) && !hasHolding(ipSide);
+  function tryExample() {
+    setBoard(riverBoard);
+    setOopSide({ kind: 'range', keys: oopKeys });
+    setIpSide({ kind: 'range', keys: ipKeys });
+    setSpot(exampleSpot);
+  }
   function usedForSide(which) {
     const out = board.filter(Boolean);
     const other = which === 'OOP' ? ipSide : oopSide;
@@ -446,6 +459,10 @@ export function SetupView({ spot, setSpot, board, setBoard, oopSide, setOopSide,
   }
   return (
     <div className="sv-setup">
+      <div className="sv-setup-title">
+        <h1>{exploit?.mode === 'exploit' && pro ? 'Exploit solver' : 'GTO river solver'}</h1>
+        {empty && <button className="btn btn-ghost" onClick={tryExample}><Play size={14} aria-hidden="true" />Try sample spot</button>}
+      </div>
       <div className="sv-setup-grid">
         <div className="sv-setup-left">
           <div className="sv-section-label">Spot preview</div>
@@ -455,7 +472,7 @@ export function SetupView({ spot, setSpot, board, setBoard, oopSide, setOopSide,
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="12" cy="12" r="9" /><path d="M12 8h.01M11 12h1v4h1" />
             </svg>
-            <div><strong>Heads-up river spots only.</strong> This is not a general multi-street GTO solver.</div>
+            <div><strong>Heads-up river spots only.</strong> The solver compares both players’ strategies using the bet sizes you choose.</div>
           </div>
         </div>
         <div className="sv-setup-right">
@@ -463,7 +480,7 @@ export function SetupView({ spot, setSpot, board, setBoard, oopSide, setOopSide,
           <div className="sv-config-card">
             <div className="sv-field">
               <div className="sv-field-label sv-board-label">
-                <span>Board <span className="sv-field-hint">complete 5-card river</span></span>
+                <span>Board <span className="sv-field-hint">Deal all five cards</span></span>
                 <button className="sv-clear-board" onClick={() => setBoard([null, null, null, null, null])}>Clear all</button>
               </div>
               <div className="sv-board-row">
@@ -472,7 +489,7 @@ export function SetupView({ spot, setSpot, board, setBoard, oopSide, setOopSide,
             </div>
             <div className="sv-divider" />
             <div className="sv-field sv-players-field">
-              <div className="sv-field-label">Players <span className="sv-field-hint">each side can be a specific hand or a range</span></div>
+              <div className="sv-field-label">Players <span className="sv-field-hint">Choose a hand or range for each player</span></div>
               <SideRow side={oopSide} label="OOP" onEdit={(mode) => setSideEdit({ which: 'OOP', mode })} />
               <SideRow side={ipSide} label="IP" onEdit={(mode) => setSideEdit({ which: 'IP', mode })} />
             </div>
@@ -490,17 +507,17 @@ export function SetupView({ spot, setSpot, board, setBoard, oopSide, setOopSide,
             )}
             <div className="sv-solve-row">
               <div className="sv-tree-summary">Tree · <strong>{sizeCount}</strong> bet size{sizeCount === 1 ? '' : 's'} · SPR {spot.pot ? (spot.stack / spot.pot).toFixed(1) : '—'}</div>
-              <button className="btn btn-primary sv-solve-btn" disabled={!ready} onClick={onSolve}>
+              <button className="btn btn-primary sv-solve-btn" disabled={!!warning} onClick={onSolve}>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 3l14 9-14 9V3z" /></svg>
                 Solve
               </button>
             </div>
-            {!ready && <div className="sv-solve-warn">{!boardComplete ? 'Set all 5 board cards to solve.' : 'Set a hand or range for both players.'}</div>}
+            {warning && <div className="sv-solve-warn">{warning}</div>}
           </div>
         </div>
       </div>
       {boardDeal && (
-        <BoardDealModal street={streetLabel} need={dealNeed} used={board.filter(Boolean)}
+        <BoardDealModal street={streetLabel} need={dealNeed} used={[...board, ...(oopSide.cards || []), ...(ipSide.cards || [])].filter(Boolean)}
           onConfirm={dealBoard} onCancel={() => setBoardDeal(false)} />
       )}
       {sideEdit && (

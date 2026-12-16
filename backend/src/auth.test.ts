@@ -9,7 +9,7 @@ vi.mock('next-auth', () => ({
 vi.mock('next-auth/providers/credentials', () => ({ default: (cfg: any) => ({ id: 'credentials', ...cfg }) }))
 vi.mock('next-auth/providers/google', () => ({ default: (cfg: any) => ({ id: 'google', ...cfg }) }))
 vi.mock('@auth/prisma-adapter', () => ({ PrismaAdapter: () => ({}) }))
-vi.mock('@/lib/prisma', () => ({ prisma: { user: { findUnique: vi.fn() } } }))
+vi.mock('@/lib/prisma', () => ({ prisma: { user: { findUnique: vi.fn() }, verificationToken: { findUnique: vi.fn() } } }))
 // real bcrypt with a spy on compare so the dummy-hash path is observable
 vi.mock('bcryptjs', async (importOriginal) => {
   const real: any = await importOriginal()
@@ -62,11 +62,12 @@ describe('auth authorize()', () => {
     expect(await authorize({ username: 'u1', password: CRED.wrong })).toBeNull()
   })
 
-  it('correct password returns only id/name/email', async () => {
+  it('correct password supplies an internal session version and never the hash', async () => {
     const hash = bcrypt.hashSync(CRED.ok, 4)
     prisma.user.findUnique.mockResolvedValue({ id: 'u1', name: 'User One', email: 'u1', password: hash })
     const res = await authorize({ username: 'u1', password: CRED.ok })
-    expect(res).toEqual({ id: 'u1', name: 'User One', email: 'u1' })
+    expect(res).toEqual({ id: 'u1', name: 'User One', email: 'u1', credentialVersion: expect.any(String) })
+    expect(res.credentialVersion).not.toEqual(hash)
     expect('password' in res).toBe(false)
   })
 
@@ -106,6 +107,32 @@ describe('auth callbacks and session config', () => {
   it('jwt callback leaves sub unchanged without a user', async () => {
     const token = await config.callbacks.jwt({ token: { sub: 'u42' } })
     expect(token.sub).toBe('u42')
+  })
+
+  it('invalidates old password sessions on reset without revoking other accounts or Google sessions', async () => {
+    const { config, prisma, bcrypt } = await load()
+    const identity = { id: 'u1', name: 'Player', email: 'player' }
+    const login = async () => {
+      prisma.user.findUnique.mockResolvedValue({ ...identity, password: bcrypt.hashSync(CRED.ok, 4) })
+      const user = await config.providers[0].authorize({ username: identity.email, password: CRED.ok })
+      return config.callbacks.jwt({ token: { email: identity.email }, user })
+    }
+    const before = await login()
+    const legacy = { email: identity.email, sub: identity.id }
+    const query = prisma.verificationToken.findUnique
+    query.mockResolvedValue(null)
+    expect(await config.callbacks.jwt({ token: legacy })).toEqual(legacy)
+    const after = await login()
+    expect(after.credentialVersion).not.toBe(before.credentialVersion)
+    query.mockResolvedValue({ identifier: after.credentialVersion })
+    expect(await config.callbacks.jwt({ token: before })).toBeNull()
+    expect(await config.callbacks.jwt({ token: legacy })).toBeNull()
+    expect(await config.callbacks.jwt({ token: after })).toEqual(after)
+    expect(query).toHaveBeenLastCalledWith({ where: { token: 'password-session:u1' }, select: { identifier: true } })
+    query.mockClear()
+    const google = { email: 'player@example.com', sub: 'g1' }
+    expect(await config.callbacks.jwt({ token: google })).toEqual(google)
+    expect(query).not.toHaveBeenCalled()
   })
 
   it('session callback copies token.sub to session.user.id', async () => {

@@ -1,6 +1,6 @@
 // Parse a PokerNow JSON export into hands the replayer can play:
 //   { heroId, hands: [{ number, summary, replay:{ setup, actions, board } }] }
-// Replay amounts stay in cents; the summary formats them as dollars.
+// Cash stays in hundredths of its currency. Tournament chips stay in whole units.
 // pokernowCsv.js feeds the same raw hands from the text log.
 
 import { ReplayEngine } from './replayerEngine.js';
@@ -31,8 +31,8 @@ function toCard(str) {
   return { v: str[0], s: str[1] }; // 'Qc' -> {v:'Q',s:'c'}
 }
 
-function money(v, cents = true) {
-  return cents ? '$' + (v / 100) : String(v);
+function money(v, setup) {
+  return setup.cents ? (setup.currency || '$') + (v / 100) : String(v);
 }
 
 // Occupied seats in clockwise order starting at the button.
@@ -93,6 +93,7 @@ function convertHand(h, heroId) {
     ante: h.ante || 0,
     // cash amounts are in cents (the replayer divides by 100); tournament chips are whole
     cents: h.cents !== false,
+    ...(['€', '£', '¥'].includes(h.currency) ? { currency: h.currency } : {}),
     seats,
   };
   // a big-blind ante is posted by one seat, so it rides per seat
@@ -199,7 +200,7 @@ function convertHand(h, heroId) {
     valid = false;
   }
 
-  // summary for the picker list (dollars); the hero's seat index rides on the replay for stats
+  // summary for the picker list; the hero's seat index rides on the replay for stats
   const heroSeat = players.find((p) => p.id === heroId);
   const heroIdx = heroSeat ? physToIdx.get(heroSeat.seat) : null;
   const heroCards = heroSeat ? cardsBySeat.get(heroSeat.seat) || null : null;
@@ -215,11 +216,11 @@ function convertHand(h, heroId) {
     id: typeof h.id === 'string' && h.id ? h.id : null,
     valid,
     summary: {
-      stakes: `${money(setup.sb, setup.cents)}/${money(setup.bb, setup.cents)}`,
+      stakes: `${money(setup.sb, setup)}/${money(setup.bb, setup)}`,
       players: names,
       heroCards: heroCards || null,
       board: board.slice(),
-      potLabel: winTotal ? `${money(winTotal, setup.cents)} pot` : null,
+      potLabel: winTotal ? `${money(winTotal, setup)} pot` : null,
       runTwice: !!board2,
     },
     replay: { setup, actions, board, board2, won: wonBySeat, runResults, hero: heroIdx == null ? null : heroIdx },

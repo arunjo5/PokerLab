@@ -1,0 +1,57 @@
+import React from 'react';
+import { ArrowRight } from 'lucide-react';
+import { RouteLink } from './Site.jsx';
+
+const sections = {
+  help: ['Help center', [
+    ['Import a session', 'Sign in, choose Import in the navigation or Import hand history in your account menu, then select your file. Pick your player name, select hands by number or range, and confirm the import. Open Library to replay a hand.'],
+    ['PokerNow', 'Download the game log from your table as a CSV or JSON file. Keep the original player names and action order so PokerLab can reconstruct the hand.'],
+    ['PokerStars and GGPoker', 'Export English-language Texas Hold’em hand histories as plain text (.txt). Use the original hand history, including the header and summary. Tournament summaries alone don’t contain the action.'],
+    ['Check your import', 'A hand may be skipped if the file is incomplete or the chips don’t add up. PokerLab checks hand IDs for duplicates. If an upload fails, retry the failed hands from the import summary.'],
+    ['Calculate equity', 'Select any two seats and choose hole cards or ranges. Deal the flop, turn and river to update equity. For pot odds, enter the pot before the opponent’s bet and how much you need to call.'],
+    ['Study the river', 'In Solver, set five board cards, both players’ holdings, the pot and effective stack. Select the bet sizes you want to study. Results apply to that heads-up river and the selected sizes. The exploit solver models the opponent’s first river decision.'],
+    ['Recover your account', 'For username accounts, generate a one-time code in Account settings before you need it. Use Forgot password at sign-in with that code. If you signed up through Google, use Continue with Google.'],
+    ['Manage billing', 'Open Account settings, then Manage subscription. Stripe handles payment details and cancellation. Export your hand history before changing plans.'],
+  ]],
+  about: ['About PokerLab', [
+    ['Built for hand review', 'PokerLab brings equity calculations, hand histories and heads-up river analysis into one workspace. Start with a hand you remember or import a session from PokerNow, PokerStars or GGPoker.'],
+    ['How the tools work', 'The calculator runs Monte Carlo simulations in your browser. The solver uses counterfactual regret minimization to estimate strategies for the river. Pro adds session analytics and lets you model opponent tendencies using the hands you import.'],
+    ['Limits of the analysis', 'Results depend on the ranges, bet sizes and observations you provide. Small samples carry more uncertainty. PokerLab is designed for study away from the table.'],
+  ]],
+  updates: ['What’s new', [
+    ['Sample sessions', 'Try the exploit solver, compare sessions and replay hands without signing in.'],
+    ['A shared workspace', 'Each tool has its own address. Switch between tools, pricing and your hand library while keeping your current setup.'],
+    ['More control over your hands', 'Export saved hands, preview shared cards, and hide player names before sharing. Analytics separates cash results from tournament chips.'],
+  ]],
+  contact: ['Contact', [
+    ['Using the tools', 'The help center covers supported file formats, importing hands, interpreting results and managing your subscription.'],
+    ['Report a problem', 'Include the tool, browser, device and steps to reproduce the issue. For a public report, remove all player names, hand histories, share links, account details and billing information.'],
+  ]],
+  privacy: ['Privacy', [
+    ['Browser and account data', 'The calculator and solver run in your browser. This device remembers your theme, calculator seat names and basic account preferences. Temporary setup data can stay in the tab while you sign in or manage billing.'],
+    ['Saved hands', 'When signed in, completed calculator scenarios can save automatically. PokerLab stores saved hands, imports, ranges, solves and links in your account. Imported hands may include player names, actions, stacks and known cards. Import only data you have permission to use.'],
+    ['Sharing', 'Anyone who has a link can view its contents. Hiding names removes them from the shared version. A standard link carries its own hand data and cannot be revoked. You can delete a Pro short link from the Links tab. Copies already made can remain available.'],
+    ['Service providers', 'PokerLab uses Vercel for hosting, Neon for database storage and Upstash for rate limiting. Google handles optional Google sign-in. Stripe processes subscription payments. PokerLab stores subscription status and Stripe identifiers.'],
+    ['Your controls', 'Use Library to review and delete saved hands or links. Account settings lets you export hands. Older hands may be replaced when the plan limit is reached. Clearing browser site data removes local preferences.'],
+  ]],
+  terms: ['Terms of use', [
+    ['Study use', 'PokerLab provides off-table educational tools for Texas Hold’em. Use them in line with the rules of your poker room. Results are estimates and do not guarantee any outcome.'],
+    ['Your account', 'Keep your login and recovery code private. Use only hand histories and other content you have permission to upload or share. You are responsible for the links you distribute.'],
+    ['Subscriptions', 'Pro renews at the interval selected at checkout until canceled. You can manage your subscription through Stripe from Account settings. Check the billing page for your current period and cancellation details.'],
+    ['Storage', 'Plan limits apply to saved hands, ranges, solves and short links. At the hand limit, new hands can replace older ones, with favorites taking priority. Keep a separate copy of your original hand histories.'],
+  ]],
+};
+
+export function Information({ view, navigate }) {
+  const [title, topics] = sections[view] || ['Page not found', []];
+  const mail = import.meta.env.VITE_SUPPORT_EMAIL;
+  return <main className="reading">
+    <h1>{title}</h1>
+    {topics.map(([heading, text]) => <section key={heading}><h2>{heading}</h2><p>{text}</p></section>)}
+    <div className="action-row">
+      {view === 'contact' && <a className="action primary" href={mail ? 'mailto:' + mail : 'https://github.com/arunjo5/PokerLab/issues'}>{mail ? 'Email support' : 'Public issue tracker'} <ArrowRight size={16}/></a>}
+      {topics.length ? <RouteLink className="action" to={view === 'help' ? 'contact' : 'help'} navigate={navigate}>{view === 'help' ? 'Contact' : 'Help center'}</RouteLink> :
+        <RouteLink className="action" to="home" navigate={navigate}>Go to PokerLab</RouteLink>}
+    </div>
+  </main>;
+}

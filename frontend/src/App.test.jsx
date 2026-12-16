@@ -115,7 +115,7 @@ const findChip = () => screen.findByRole('button', { name: /Arun/ });
 
 function dealFlop() {
   fireEvent.click(document.querySelectorAll('.board .board-strip-btn')[0]);
-  ['A of s', 'K of d', 'Q of h'].forEach((l) => fireEvent.click(screen.getByLabelText(l)));
+  ['A of spades', 'K of diamonds', 'Q of hearts'].forEach((l) => fireEvent.click(screen.getByLabelText(l)));
   fireEvent.click(document.querySelector('.picker-foot .btn-primary'));
 }
 
@@ -152,6 +152,8 @@ const enterHand = (input, v) => {
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
+  window.history.replaceState(null, '', '/calculator');
   FakeWorker.instances = [];
   vi.stubGlobal('Worker', FakeWorker);
   mockFetch();
@@ -210,7 +212,7 @@ describe('ResultsPanel pot odds / MDF', () => {
   it('MDF toggle swaps the heading and input labels both ways', () => {
     renderApp();
     expect(screen.getByRole('heading', { name: 'Pot Odds' })).toBeInTheDocument();
-    expect(screen.getByText('Pot')).toBeInTheDocument();
+    expect(screen.getByText('Pot (before bet)')).toBeInTheDocument();
     expect(screen.getByText('To call')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'MDF' }));
     expect(screen.getByRole('heading', { name: 'MDF' })).toBeInTheDocument();
@@ -507,9 +509,9 @@ describe('view switching and toolbar gating', () => {
     renderApp();
     fireEvent.click(screen.getByRole('button', { name: 'Solver' }));
     expect(screen.getByText('Spot configuration')).toBeInTheDocument();
-    expect(document.querySelector('.sv-mode-badge').textContent).toContain('Solver');
-    expect(screen.queryByRole('button', { name: 'Replayer' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Solver' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'GTO river solver' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Equity calculator' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Solver' })).toHaveAttribute('aria-current', 'page');
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(screen.getByRole('button', { name: 'Replayer' })).toBeInTheDocument();
   });
@@ -526,7 +528,7 @@ describe('view switching and toolbar gating', () => {
     fireEvent.change(potInputs().pot, { target: { value: '9' } });
     fireEvent.click(screen.getByRole('button', { name: 'Replayer' }));
     expect(callsTo('/api/searches', 'POST')).toHaveLength(1);
-    expect(screen.getByText('Hand Replayer')).toBeInTheDocument();
+    expect(screen.getByText('New hand')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull();
     fireEvent.click(document.querySelector('.replayer-back'));
     expect(screen.getByRole('button', { name: 'Clear all' })).toBeInTheDocument();
@@ -552,13 +554,13 @@ describe('view switching and toolbar gating', () => {
 
   it('the solver theme toggle flips the documentElement light class like the calc one', () => {
     renderApp();
-    expect(document.documentElement.classList.contains('light')).toBe(true);
+    expect(document.documentElement.classList.contains('light')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Solver' }));
     fireEvent.click(screen.getByLabelText('Toggle theme'));
-    expect(document.documentElement.classList.contains('light')).toBe(false);
+    expect(document.documentElement.classList.contains('light')).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     fireEvent.click(screen.getByLabelText('Toggle theme'));
-    expect(document.documentElement.classList.contains('light')).toBe(true);
+    expect(document.documentElement.classList.contains('light')).toBe(false);
   });
 
   it('the calc theme toggle is an svg icon in both states, never a text glyph', () => {
@@ -566,7 +568,7 @@ describe('view switching and toolbar gating', () => {
     const btn = screen.getByLabelText('Toggle theme');
     expect(btn.querySelector('svg')).toBeInTheDocument();
     expect(btn.textContent).toBe('');
-    fireEvent.click(btn); // light -> dark
+    fireEvent.click(btn); // dark -> light
     expect(btn.querySelector('svg')).toBeInTheDocument();
     expect(btn.textContent).toBe('');
   });
@@ -580,9 +582,9 @@ describe('context-aware account menu', () => {
     renderApp();
     await findChip();
     fireEvent.click(screen.getByRole('button', { name: 'Replayer' }));
-    expect(screen.getByText('Hand Replayer')).toBeInTheDocument();
+    expect(screen.getByText('New hand')).toBeInTheDocument();
     const menu = await openChipMenu();
-    expect(menu.querySelectorAll('.user-menu-item')).toHaveLength(5);
+    expect(menu.querySelectorAll('.user-menu-item')).toHaveLength(6);
     expect(within(menu).getByText('Import hand history')).toBeInTheDocument();
     expect(within(menu).getByText('Hand history')).toBeInTheDocument();
     expect(within(menu).getByText('Session stats')).toBeInTheDocument();
@@ -591,17 +593,17 @@ describe('context-aware account menu', () => {
     expect(within(menu).queryByText('Share')).toBeNull();
   });
 
-  it('the solver menu shows Sign out only', async () => {
+  it('the solver menu includes account and library actions', async () => {
     mockFetch({ '/api/auth/session': ok({ user: USER }) });
     renderApp();
     await findChip();
     fireEvent.click(screen.getByRole('button', { name: 'Solver' }));
     expect(screen.getByText('Spot configuration')).toBeInTheDocument();
     const menu = await openChipMenu();
-    expect(menu.querySelectorAll('.user-menu-item')).toHaveLength(1);
+    expect(menu.querySelectorAll('.user-menu-item')).toHaveLength(6);
     expect(within(menu).getByText('Sign out')).toBeInTheDocument();
-    expect(within(menu).queryByText('Import hand history')).toBeNull();
-    expect(within(menu).queryByText('Hand history')).toBeNull();
+    expect(within(menu).getByText('Import hand history')).toBeInTheDocument();
+    expect(within(menu).getByText('Hand history')).toBeInTheDocument();
     expect(within(menu).queryByText('Share')).toBeNull();
   });
 });
@@ -656,7 +658,7 @@ describe('account slot while the session loads', () => {
     localStorage.setItem('pokerlab_signed_in_v1', '1');
     const release = heldSession(USER);
     renderApp();
-    expect(document.querySelector('.topbar-account .user-chip-pending')).not.toBeNull();
+    expect(document.querySelector('.nav-end .user-chip-pending')).not.toBeNull();
     expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
     await release();
     expect(await findChip()).toBeInTheDocument();
@@ -689,10 +691,10 @@ describe('account slot while the session loads', () => {
     heldSession(USER);
     renderApp();
     fireEvent.click(screen.getByRole('button', { name: 'Replayer' }));
-    expect(document.querySelector('.replayer-header-account .user-chip-pending')).not.toBeNull();
+    expect(document.querySelector('.nav-end .user-chip-pending')).not.toBeNull();
     fireEvent.click(document.querySelector('.replayer-back'));
     fireEvent.click(screen.getByRole('button', { name: 'Solver' }));
-    expect(document.querySelector('.sv-header-right .user-chip-pending')).not.toBeNull();
+    expect(document.querySelector('.nav-end .user-chip-pending')).not.toBeNull();
   });
 });
 
@@ -741,7 +743,7 @@ describe('calculator table fit', () => {
     layout({ wrap: 383, height: 500 });
     renderApp();
     expect(document.querySelector('.stage').className).toContain('compact');
-    expect(stageSize()).toEqual([375, 687]); // 375 / 500 of the 500x916 stage
+    expect(stageSize()).toEqual([375, 531]); // 375 / 500 of the 500x708 stage
   });
 });
 
@@ -761,14 +763,15 @@ describe('UserChip', () => {
     expect(img).toHaveAttribute('src', 'http://x/a.png');
   });
 
-  it('opens a menu with the account header and the six items', async () => {
+  it('opens a menu with the account header and the seven items', async () => {
     mockFetch({ '/api/auth/session': ok({ user: USER }) });
     renderApp();
     fireEvent.click(await findChip());
     const menu = document.querySelector('.user-menu');
     expect(within(menu).getByText('Arun')).toBeInTheDocument();
     expect(within(menu).getByText('a@b.c')).toBeInTheDocument();
-    expect(menu.querySelectorAll('.user-menu-item')).toHaveLength(6);
+    expect(menu.querySelectorAll('.user-menu-item')).toHaveLength(7);
+    expect(within(menu).getByText('Account settings')).toBeInTheDocument();
     expect(within(menu).getByText('Import hand history')).toBeInTheDocument();
     expect(within(menu).getByText('Hand history')).toBeInTheDocument();
     expect(within(menu).getByText('Session stats')).toBeInTheDocument();
@@ -824,6 +827,7 @@ describe('UserChip', () => {
     renderApp();
     fireEvent.click(await findChip());
     fireEvent.click(screen.getByText('Sign out'));
+    await screen.findByRole('heading', { name: /Poker analysis/ });
     expect(await screen.findByRole('button', { name: /sign in/i })).toBeInTheDocument();
     expect(callsTo('/api/auth/signout', 'POST')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: /Arun/ })).toBeNull();
@@ -870,4 +874,131 @@ describe('URL hash auto-load', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
     expect(callsTo('/api/searches', 'POST')).toHaveLength(0);
   });
+});
+
+describe('release navigation and unsaved work', () => {
+  it('opens the public homepage and keeps the sample calculator spot while browsing plans', async () => {
+    window.history.replaceState(null, '', '/');
+    renderApp();
+    expect(screen.getByRole('heading', { name: /Poker analysis/ })).toBeInTheDocument();
+    const demo = await screen.findByRole('tablist', { name: 'Sample hands' });
+    expect(within(demo).getAllByRole('tab')).toHaveLength(3);
+    fireEvent.click(screen.getByRole('link', { name: 'Open calculator' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Try sample hand' }));
+    expect(window.location.pathname).toBe('/calculator');
+    fireEvent.click(screen.getByRole('button', { name: 'Pricing' }));
+    expect(window.location.pathname).toBe('/pricing');
+    fireEvent.click(screen.getByRole('button', { name: 'Calculator' }));
+    expect(potInputs().pot).toHaveValue(100);
+    expect(potInputs().call).toHaveValue(50);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(potInputs().pot).toHaveValue(null);
+    expect(potInputs().call).toHaveValue(null);
+    expect(callsTo('/api/searches', 'POST')).toHaveLength(0);
+  });
+
+  it('opens the featured flop without auto-saving it or replacing an edited hand on return', async () => {
+    window.history.replaceState(null, '', '/');
+    mockFetch({ '/api/auth/session': ok({ user: USER }) });
+    renderApp();
+    await findChip();
+    const table = screen.getByRole('img', { name: /Pocket aces.*king-queen/i });
+    expect(within(table).getByText('66.2%')).toBeInTheDocument();
+    expect(within(table).getByText('33.8%')).toBeInTheDocument();
+    expect(within(table).queryByRole('button')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try sample hand' }));
+    expect(window.location.pathname).toBe('/calculator');
+    const worker = await liveWorker();
+    const { players, board } = worker.posted[0];
+    const code = ({ v, s }) => v + s;
+    expect(players[0].hand.map(code)).toEqual(['As', 'Ah']);
+    expect(players[4].hand.map(code)).toEqual(['Kc', 'Qc']);
+    expect(board.map(code)).toEqual(['Ac', 'Jc', '4d']);
+    pushBatch(worker);
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    expect(callsTo('/api/searches', 'POST')).toHaveLength(0);
+    setPotCall('72', '24');
+    fireEvent.click(screen.getByRole('button', { name: 'PokerLab' }));
+    expect(screen.queryByRole('button', { name: 'Try sample hand' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Explore Pro' })).toHaveAttribute('href', '#demo');
+    fireEvent.click(screen.getByRole('link', { name: 'Open calculator' }));
+    expect(potInputs().pot).toHaveValue(72);
+    expect(potInputs().call).toHaveValue(24);
+  });
+
+  it('retains a custom solver pot through pricing, including a browser back navigation', async () => {
+    window.history.replaceState(null, '', '/solver');
+    renderApp();
+    const pot = screen.getByLabelText('Pot size');
+    fireEvent.change(pot, { target: { value: '27' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Pricing' }));
+    expect(document.title).toContain('Plans & pricing');
+    window.history.back();
+    expect(await screen.findByLabelText('Pot size')).toHaveValue(27);
+    expect(document.title).toContain('GTO river solver');
+  });
+
+  it('restores a guest draft on the pricing page and commits the edited hand after sign-in', async () => {
+    const beforeRedirect = renderApp();
+    await screen.findByRole('button', { name: 'Sign in' });
+    fireEvent.click(screen.getByRole('button', { name: 'Try sample hand' }));
+    setPotCall('84', '28');
+    fireEvent.click(screen.getByRole('button', { name: 'Pricing' }));
+    window.dispatchEvent(new Event('pokerlab:redirect'));
+    const draft = sessionStorage.getItem('pokerlab_redirect_v1');
+    expect(draft).toBeTruthy();
+    beforeRedirect.unmount();
+    // The OAuth callback starts the app again on its root URL.
+    window.history.replaceState(null, '', '/');
+    mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/searches': ok({ searches: [] }) });
+    const next = renderApp();
+    await waitFor(() => expect(window.location.pathname).toBe('/pricing'));
+    expect(sessionStorage.getItem('pokerlab_redirect_v1')).toBeNull();
+    const page = within(next.container);
+    fireEvent.click(page.getByRole('button', { name: 'Calculator' }));
+    expect(page.getByLabelText('Pot (before bet)')).toHaveValue(84);
+    pushBatch(await liveWorker());
+    fireEvent.click(page.getByRole('button', { name: 'Clear all' }));
+    expect(callsTo('/api/searches', 'POST')).toHaveLength(1);
+  });
+
+  it('does not save an empty favorite or duplicate one if the tab is hidden during the request', async () => {
+    let finish;
+    const pending = new Promise(resolve => { finish = resolve; });
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/searches': (_, options) => options.method === 'POST' ? pending : ok({ searches: [] }),
+    });
+    renderApp();
+    await findChip();
+    expect(screen.getByRole('button', { name: 'Favorite' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Try sample hand' }));
+    setPotCall('90','25');
+    pushBatch(await liveWorker());
+    fireEvent.click(screen.getByRole('button', { name: 'Favorite' }));
+    const dialog = screen.getByRole('dialog', { name: 'Save hand' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Favorite' }));
+    const beacon = vi.fn();
+    vi.stubGlobal('navigator', { sendBeacon: beacon });
+    window.dispatchEvent(new Event('pagehide'));
+    expect(beacon).not.toHaveBeenCalled();
+    await act(async () => finish(ok({ search: { id: 'favorite' } })));
+    expect(screen.getByRole('button', { name: 'Favorited' })).toBeDisabled();
+    expect(callsTo('/api/searches', 'POST')).toHaveLength(1);
+  });
+});
+
+it('labels all four suits in the calculator hand picker and asks for a second player', async () => {
+  renderApp();
+  fireEvent.click(screen.getByRole('button', { name: 'Deal cards to Player 1' }));
+  const picker = within(screen.getByRole('dialog', { name: 'Player 1' }));
+  expect(picker.getAllByRole('button', { name: /^A of / })).toHaveLength(4);
+  const ace = picker.getByRole('button', { name: 'A of spades' });
+  fireEvent.click(ace);
+  expect(ace).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(picker.getByRole('button', { name: '10 of hearts' }));
+  fireEvent.click(picker.getByRole('button', { name: 'Confirm hand' }));
+  expect(screen.getByText('Add an opponent to compare equity.')).toBeInTheDocument();
+  expect(screen.queryByText('100.0%')).toBeNull();
+  await screen.findByRole('button', { name: 'Sign in' });
 });

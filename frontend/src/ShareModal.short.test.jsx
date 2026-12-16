@@ -1,5 +1,8 @@
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { encodeReplay, decodeReplay } from './replayShare.js';
+import { encodeScenario, decodeScenario } from './scenario.js';
+import { exampleReplay } from './playgroundExample.js';
 import { ShareModal } from './ShareModal.jsx';
 
 const SCENARIO_URL = 'http://x/#s=abc';
@@ -46,7 +49,7 @@ describe('ShareModal short link — pro', () => {
   it('offers the permanent-link section with a Create button', () => {
     renderModal();
     expect(screen.getByText('Permanent short link')).toBeInTheDocument();
-    expect(screen.getByText('A short link that never breaks, listed under your account.')).toBeInTheDocument();
+    expect(screen.getByText('Save a shorter link to your library.')).toBeInTheDocument();
     expect(createBtn()).toBeEnabled();
     expect(document.querySelector('.share-pro-tease')).toBeNull();
   });
@@ -192,7 +195,7 @@ describe('ShareModal short link — free', () => {
   it('teases Pro with an Upgrade button when signed in', () => {
     const { props } = renderModal({ short: shortProps({ pro: false }) });
     expect(document.querySelector('.share-pro-tease')).toBeInTheDocument();
-    expect(screen.getByText('Pro members get a permanent short link that never breaks.')).toBeInTheDocument();
+    expect(screen.getByText('Save and manage permanent short links with Pro.')).toBeInTheDocument();
     const btn = screen.getByRole('button', { name: 'Upgrade' });
     expect(btn).toHaveClass('link-btn');
     fireEvent.click(btn);
@@ -217,4 +220,62 @@ describe('ShareModal short link — free', () => {
     expect(screen.getByDisplayValue(SCENARIO_URL)).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('button', { name: /copy link/i })).toBeInTheDocument());
   });
+});
+
+describe('Link privacy', () => {
+  it('hides names by default in both replay links and keeps known cards, stakes and actions', async () => {
+    const hand = { ...exampleReplay, setup: { ...exampleReplay.setup, cents: true, currency: '€' } };
+    const url = 'http://x/#r=' + encodeReplay(hand);
+    const { props } = renderModal({ url });
+    const toggle = screen.getByRole('checkbox', { name: /Hide player names/ });
+    const link = () => screen.getByLabelText('Share link').value;
+    expect(toggle).toBeChecked();
+    expect(screen.getByText('4 known hole cards')).toBeInTheDocument();
+    const hidden = decodeReplay(link().split('#r=')[1]);
+    expect(hidden.setup.seats.map(s => s.name)).toEqual(['', '']);
+    expect(hidden.setup.seats.map(s => s.cards)).toEqual(hand.setup.seats.map(s => s.cards));
+    expect(hidden.setup.currency).toBe('€');
+    expect(hidden.actions).toEqual(hand.actions);
+    expect(hidden.board).toEqual(hand.board);
+    await clickCreate();
+    expect(props.short.create).toHaveBeenCalledWith('replay', link().split('#r=')[1]);
+    expect(screen.getByDisplayValue(SHORT_URL)).toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(screen.queryByDisplayValue(SHORT_URL)).toBeNull();
+    expect(link()).toBe(url);
+    await clickCreate();
+    expect(props.short.create).toHaveBeenLastCalledWith('replay', encodeReplay(hand));
+  });
+
+  it('removes calculator names without changing ranges or pot odds and resets privacy on reopening', () => {
+    const data = {
+      players: [{ kind: 'hand', hand: exampleReplay.setup.seats[0].cards }, { kind: 'range', range: ['AA'] }],
+      board: exampleReplay.board, playerNames: ['Alice', 'Bob'], pot: '27', callAmt: '12',
+    };
+    const url = 'http://x/#s=' + encodeScenario(data);
+    const { props, rerender } = renderModal({ url });
+    const payload = () => screen.getByLabelText('Share link').value.split('#s=')[1];
+    const hidden = decodeScenario(payload());
+    expect(hidden.playerNames.some(Boolean)).toBe(false);
+    expect(hidden.players.slice(0, 2)).toEqual(data.players);
+    expect(hidden).toMatchObject({ board: data.board, pot: '27', callAmt: '12' });
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(decodeScenario(payload()).playerNames.slice(0, 2)).toEqual(data.playerNames);
+    rerender(<ShareModal {...props} open={false} />);
+    rerender(<ShareModal {...props} />);
+    expect(screen.getByRole('checkbox')).toBeChecked();
+    expect(decodeScenario(payload()).playerNames.some(Boolean)).toBe(false);
+  });
+});
+
+it('keeps Tab inside the link dialog and supports Escape', () => {
+  const { props } = renderModal();
+  const dialog = screen.getByRole('dialog');
+  expect(dialog).toHaveFocus();
+  fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+  expect(createBtn()).toHaveFocus();
+  fireEvent.keyDown(createBtn(), { key: 'Tab' });
+  expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus();
+  fireEvent.keyDown(dialog, { key: 'Escape' });
+  expect(props.onClose).toHaveBeenCalledTimes(1);
 });

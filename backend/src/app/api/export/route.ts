@@ -1,0 +1,37 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { prisma } from '@/lib/prisma'
+import { userGate } from '@/lib/gate'
+
+const PAGE_SIZE = 100
+const MAX_BYTES = 3_500_000
+const headers = { 'Cache-Control': 'private, no-store' }
+
+export async function GET(request: NextRequest) {
+  try {
+    const gate = await userGate(request, 'read')
+    if (gate.error) return gate.error
+    const cursor = request.nextUrl.searchParams.get('cursor')
+    if (cursor && (cursor.length > 100 || cursor.includes('\0'))) {
+      return NextResponse.json({ error: 'Invalid cursor' }, { status: 400, headers })
+    }
+    // An ID boundary works even if the last hand of the previous page was
+    // deleted during export. An arbitrary cursor never changes the owner.
+    const rows = await prisma.search.findMany({
+      where: { userId: gate.userId, ...(cursor ? { id: { gt: cursor } } : {}) },
+      omit: { userId: true },
+      take: PAGE_SIZE + 1,
+      orderBy: { id: 'asc' },
+    })
+    const hands = []
+    let bytes = 0
+    for (const row of rows.slice(0, PAGE_SIZE)) {
+      bytes += Buffer.byteLength(JSON.stringify(row))
+      if (bytes > MAX_BYTES && hands.length) break
+      hands.push(row)
+    }
+    const nextCursor = hands.length < rows.length ? hands[hands.length - 1].id : null
+    return NextResponse.json({ hands, nextCursor }, { headers })
+  } catch {
+    return NextResponse.json({ error: 'Could not export hand history' }, { status: 500, headers })
+  }
+}

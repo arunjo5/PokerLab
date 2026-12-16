@@ -29,7 +29,7 @@ function GridCell({ r, c, g, node, layout, focusAction, selected, onSelect }) {
     inner = <div className="sv-cell-tint" style={{ background: actionColor(fa), opacity: 0.06 + 0.94 * f }} />;
   }
   return (
-    <button className={'sv-cell ' + kind + (selected ? ' selected' : '') + (layout !== 'strategy' ? ' solid' : '')} onClick={() => onSelect(key)}>
+    <button aria-pressed={selected} className={'sv-cell ' + kind + (selected ? ' selected' : '') + (layout !== 'strategy' ? ' solid' : '')} onClick={() => onSelect(key)}>
       {inner}
       <span className={'sv-cell-label' + (layout === 'strategy' ? ' over' : '')}>{key}</span>
     </button>
@@ -228,10 +228,6 @@ export function ResultsView({ spot, board, oopSide, ipSide, oopKeys, ipKeys, res
             <div className="sv-stat-label">Exploitability</div>
             <div className="sv-stat-value accent">{meta.exploitPctPot.toFixed(2)}<span className="sv-stat-unit">% pot</span></div>
             <div className="sv-exploit-conv">
-              <span className="sv-conv-check">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6L9 17l-5-5" /></svg>
-                converged
-              </span>
               <Sparkline trace={trace} />
               <span className="sv-conv-iter">{meta.iterations} iters</span>
             </div>
@@ -262,7 +258,7 @@ export function ResultsView({ spot, board, oopSide, ipSide, oopKeys, ipKeys, res
         <span className="sv-nodebar-label">Decision node</span>
         <div className="sv-node-tabs">
           {nodes.map((n) => (
-            <button key={n.id} className={'sv-node-tab' + (n.id === nodeId ? ' active' : '')} onClick={() => setNodeId(n.id)}>
+            <button key={n.id} aria-pressed={n.id === nodeId} className={'sv-node-tab' + (n.id === nodeId ? ' active' : '')} onClick={() => setNodeId(n.id)}>
               <span className={'sv-pos-badge ' + (n.actor === 'OOP' ? 'oop' : 'ip')}>{n.actor}</span>
               {n.label.replace(/^(OOP|IP)\s*—\s*/, '')}
               {ex && ex.locked[n.id] && <LockGlyph />}
@@ -276,7 +272,7 @@ export function ResultsView({ spot, board, oopSide, ipSide, oopKeys, ipKeys, res
           <div className="sv-grid-toolbar">
             <div className="sv-layout-switch">
               {[['strategy', 'Strategy'], ['dominant', 'Dominant'], ['heat', 'Heat']].map(([id, lbl]) => (
-                <button key={id} className={'sv-layout-btn' + (layout === id ? ' active' : '')} onClick={() => setLayout(id)}>{lbl}</button>
+                <button key={id} aria-pressed={id === layout} className={'sv-layout-btn' + (layout === id ? ' active' : '')} onClick={() => setLayout(id)}>{lbl}</button>
               ))}
             </div>
             {ex && (
@@ -291,7 +287,7 @@ export function ResultsView({ spot, board, oopSide, ipSide, oopKeys, ipKeys, res
                 <span className="sv-heat-lbl">Action</span>
                 <div className="sv-heat-opts">
                   {node.actions.map((a) => (
-                    <button key={a.id} className={'sv-heat-opt' + (activeFocus === a.id ? ' active' : '')} onClick={() => setFocusAction(a.id)}
+                    <button key={a.id} aria-pressed={activeFocus === a.id} className={'sv-heat-opt' + (activeFocus === a.id ? ' active' : '')} onClick={() => setFocusAction(a.id)}
                       style={activeFocus === a.id ? { background: actionColor(a), borderColor: actionColor(a), color: chipInk(actionColor(a)) } : {}}>{a.label}</button>
                   ))}
                 </div>

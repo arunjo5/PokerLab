@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 
+import { recoveryRequest } from './Account.jsx';
+
 const AuthContext = createContext(null);
 
 // mirrors PLAN_LIMITS on the backend until /api/billing/status answers
@@ -57,6 +59,7 @@ export function AuthProvider({ children }) {
   const [plan, setPlan] = useState(() => readPlanCache() || EMPTY_PLAN);
   // 'month' | 'year' while the sign-in modal is a step on the way to checkout
   const [checkoutIntent, setCheckoutIntent] = useState(null);
+  const [checkoutError, setCheckoutError] = useState(null);
   // bumps when something deep in the tree wants the plans page
   const [plansNonce, setPlansNonce] = useState(0);
   const openPlans = useCallback(() => setPlansNonce(n => n + 1), []);
@@ -99,6 +102,7 @@ export function AuthProvider({ children }) {
   useEffect(() => { refreshPlan(); }, [userKey, refreshPlan]);
 
   const beginCheckout = useCallback(async (interval) => {
+    setCheckoutError(null);
     try {
       const r = await fetch('/api/billing/checkout', {
         method: 'POST',
@@ -108,6 +112,7 @@ export function AuthProvider({ children }) {
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok || !data.url) return { ok: false, error: data.error || `Checkout failed (${r.status})` };
+      window.dispatchEvent(new Event('pokerlab:redirect'));
       window.location.assign(data.url);
       return { ok: true };
     } catch {
@@ -127,6 +132,11 @@ export function AuthProvider({ children }) {
     return beginCheckout(interval);
   }, [user, beginCheckout]);
 
+  const resumeCheckout = useCallback(async interval => {
+    const result = await beginCheckout(interval);
+    if (!result.ok) setCheckoutError(result.error);
+  }, [beginCheckout]);
+
   // back from google with a checkout waiting
   useEffect(() => {
     if (!user) return;
@@ -135,14 +145,15 @@ export function AuthProvider({ children }) {
       intent = sessionStorage.getItem(CHECKOUT_KEY);
       if (intent) sessionStorage.removeItem(CHECKOUT_KEY);
     } catch { /* storage blocked */ }
-    if (intent === 'month' || intent === 'year') beginCheckout(intent);
-  }, [userKey, user, beginCheckout]);
+    if (intent === 'month' || intent === 'year') resumeCheckout(intent);
+  }, [userKey, user, resumeCheckout]);
 
   const openPortal = useCallback(async () => {
     try {
       const r = await fetch('/api/billing/portal', { method: 'POST', credentials: 'include' });
       const data = await r.json().catch(() => ({}));
       if (!r.ok || !data.url) return { ok: false, error: data.error || `Could not open billing (${r.status})` };
+      window.dispatchEvent(new Event('pokerlab:redirect'));
       window.location.assign(data.url);
       return { ok: true };
     } catch {
@@ -174,10 +185,16 @@ export function AuthProvider({ children }) {
   // OAuth: a full-page POST so the browser follows the provider redirect chain
   // and the session cookie lands on this (frontend) origin via the /api proxy.
   async function oauthSignIn(provider) {
-    if (checkoutIntent) {
+    setModalError(null);
+    let csrf;
+    try { csrf = await getCsrfToken(); } catch { /* report the failed request below */ }
+    if (!csrf) {
+      setModalError('Could not start sign-in. Please try again.');
+      return;
+    }
+    if (provider !== 'local' && checkoutIntent) {
       try { sessionStorage.setItem(CHECKOUT_KEY, checkoutIntent); } catch { /* storage blocked */ }
     }
-    const csrf = await getCsrfToken();
     const form = document.createElement('form');
     form.method = 'POST';
     form.action = `/api/auth/signin/${provider}`;
@@ -189,6 +206,7 @@ export function AuthProvider({ children }) {
     field('csrfToken', csrf);
     field('callbackUrl', window.location.origin);
     document.body.appendChild(form);
+    if (provider !== 'local') window.dispatchEvent(new Event('pokerlab:redirect'));
     form.submit();
   }
 
@@ -235,7 +253,7 @@ export function AuthProvider({ children }) {
       setModalOpen(false);
       if (checkoutIntent) {
         setCheckoutIntent(null);
-        beginCheckout(checkoutIntent);
+        resumeCheckout(checkoutIntent);
       }
     } catch (e) {
       setModalError(e.message || 'Something went wrong');
@@ -245,6 +263,7 @@ export function AuthProvider({ children }) {
   }
 
   async function signOut() {
+    setCheckoutError(null);
     try {
       const csrf = await getCsrfToken();
       const body = new URLSearchParams({
@@ -273,12 +292,18 @@ export function AuthProvider({ children }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, wasSignedIn, signIn, signOut, refresh, plan, refreshPlan, startCheckout, openPortal, openPlans, plansNonce }}>
+    <AuthContext.Provider value={{ user, loading, wasSignedIn, modalOpen, signIn, signOut, refresh, plan, refreshPlan, startCheckout, openPortal, openPlans, plansNonce }}>
       {children}
+      {user && checkoutError && <div className="import-report" role="alert">
+        <span>Could not open checkout. {checkoutError}</span>
+        <button className="link-btn" onClick={() => { setCheckoutError(null); openPlans(); }}>View pricing</button>
+        <button className="modal-x" aria-label="Dismiss" onClick={() => setCheckoutError(null)}>×</button>
+      </div>}
       <AuthModal
         open={modalOpen}
         busy={modalBusy}
         error={modalError}
+        onError={setModalError}
         oauth={oauth}
         initialMode={modalMode}
         intent={checkoutIntent}
@@ -301,15 +326,44 @@ function GoogleIcon() {
   );
 }
 
-function AuthModal({ open, busy, error, oauth = [], initialMode = 'signin', intent = null, onOauth, onClose, onSubmit }) {
+function AuthModal({ open, busy, error, onError, oauth = [], initialMode = 'signin', intent = null, onOauth, onClose, onSubmit }) {
   const [mode, setMode] = useState(initialMode);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
+  const [recovery, setRecovery] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [changed, setChanged] = useState(false);
+  function changeMode(next) {
+    onError(null);
+    setChanged(false);
+    if (mode === 'reset' || next === 'reset') {
+      setPassword('');
+      setRecovery('');
+    }
+    setMode(next);
+  }
+  async function resetPassword(e) {
+    e.preventDefault();
+    setResetBusy(true);
+    onError(null);
+    try {
+      await recoveryRequest({ action: 'reset', username, code: recovery, password });
+      changeMode('signin');
+      setChanged(true);
+    } catch (err) { onError(err.message); }
+    finally { setResetBusy(false); }
+  }
+  useEffect(() => {
+    if (!open || busy || resetBusy) return;
+    const close = e => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [open, busy, onClose, resetBusy]);
 
   useEffect(() => {
     if (open) {
-      setMode(initialMode);
+      setMode(initialMode); setChanged(false); setRecovery('');
       setUsername('');
       setPassword('');
       setName('');
@@ -317,10 +371,25 @@ function AuthModal({ open, busy, error, oauth = [], initialMode = 'signin', inte
   }, [open, initialMode]);
 
   if (!open) return null;
+  if (mode === 'reset') return <div className="picker-overlay">
+    <div className="share-modal" role="dialog" aria-label="Reset password" aria-modal="true">
+      <div className="share-head"><div><div className="auth-title">Reset password</div>
+        <div className="auth-sub">Enter the one-time code you generated in Account settings. For a Google account, sign in through Google.</div></div>
+        <button className="modal-x" disabled={resetBusy} onClick={onClose} aria-label="Close">×</button></div>
+      <form className="share-body" onSubmit={resetPassword}>
+        <input className="share-link" required placeholder="Username" aria-label="Username" autoComplete="username" value={username} onChange={e => setUsername(e.target.value)}/>
+        <input className="share-link" required placeholder="Recovery code" aria-label="Recovery code" autoComplete="one-time-code" value={recovery} onChange={e => setRecovery(e.target.value)}/>
+        <input className="share-link" type="password" required minLength={8} autoComplete="new-password" placeholder="New password (8+ characters)" aria-label="New password" value={password} onChange={e => setPassword(e.target.value)}/>
+        {error && <p role="alert">{error}</p>}
+        <button className="btn btn-primary" disabled={resetBusy}>Reset password</button>
+        <button className="btn btn-ghost" type="button" disabled={resetBusy} onClick={() => changeMode('signin')}>Back to sign in</button>
+      </form>
+    </div>
+  </div>;
 
   return (
     <div className="picker-overlay" onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
-      <div className="share-modal" role="dialog" aria-label={mode === 'signup' ? 'Create account' : 'Sign in'}>
+      <div className="share-modal" role="dialog" aria-modal="true" aria-label={mode === 'signup' ? 'Create account' : 'Sign in'}>
         <div className="share-head">
           <div>
             <div className="auth-title">
@@ -338,9 +407,15 @@ function AuthModal({ open, busy, error, oauth = [], initialMode = 'signin', inte
         </div>
         <form
           className="share-body"
-          onSubmit={(e) => { e.preventDefault(); onSubmit({ username: username.trim().toLowerCase(), password, name: name.trim(), mode }); }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            setChanged(false);
+            onSubmit({ username: username.trim().toLowerCase(), password, name: name.trim(), mode });
+          }}
           style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
         >
+          {changed && <div role="status">Password changed. Sign in with your new password.</div>}
+          {import.meta.env.DEV && oauth.includes('local') && <button type="button" className="btn btn-primary" onClick={() => onOauth('local')}>Continue as Local Pro</button>}
           {oauth.includes('google') && (
             <>
               <button type="button" className="btn auth-oauth-btn" onClick={() => onOauth('google')} disabled={busy}>
@@ -388,8 +463,10 @@ function AuthModal({ open, busy, error, oauth = [], initialMode = 'signin', inte
               autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
             />
           </label>
+          {mode === 'signin' && <button className="link-btn forgot" type="button" disabled={busy} onClick={() => changeMode('reset')}>Forgot password?</button>}
+          {mode === 'signup' && <div className="auth-sub">Use at least 8 characters. After signing in, create a recovery code in Account settings.</div>}
           {error && (
-            <div style={{ color: 'var(--red, #d8463e)', fontSize: 12, padding: '4px 0' }}>{error}</div>
+            <div role="alert" style={{ color: 'var(--red, #d8463e)', fontSize: 12, padding: '4px 0' }}>{error}</div>
           )}
           <button type="submit" className="btn btn-primary" disabled={busy} style={{ marginTop: 4 }}>
             {busy ? '…' : mode === 'signup' ? 'Create account' : 'Sign in'}
@@ -397,12 +474,13 @@ function AuthModal({ open, busy, error, oauth = [], initialMode = 'signin', inte
           <button
             type="button"
             className="btn btn-ghost"
-            onClick={() => setMode(mode === 'signup' ? 'signin' : 'signup')}
+            onClick={() => changeMode(mode === 'signup' ? 'signin' : 'signup')}
             disabled={busy}
             style={{ fontSize: 12 }}
           >
             {mode === 'signup' ? 'Have an account? Sign in' : 'Need an account? Create one'}
           </button>
+          <div className="auth-policy"><a href="/privacy" target="_blank" rel="noreferrer">Privacy</a> · <a href="/terms" target="_blank" rel="noreferrer">Terms of use</a></div>
         </form>
       </div>
     </div>

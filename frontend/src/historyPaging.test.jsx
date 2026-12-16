@@ -116,6 +116,8 @@ async function openDrawer() {
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
+  window.history.replaceState(null, '', '/calculator');
   FakeWorker.instances = [];
   vi.stubGlobal('Worker', FakeWorker);
   mockFetch();
@@ -438,5 +440,32 @@ describe('toHistoryItem preview fields', () => {
     expect(screen.getByText(/7 actions · click to replay/)).toBeInTheDocument();
     expect(screen.getByText(/3 actions · click to replay/)).toBeInTheDocument();
     expect(screen.getAllByText('3-way')).toHaveLength(2);
+  });
+});
+
+describe('full library search', () => {
+  it('shows the total and searches across page boundaries without offering a bulk delete on filtered results', async () => {
+    window.history.replaceState(null, '', '/library');
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/billing/status': ok({ plan: 'pro', saveCap: 5000, saved: 2, billingEnabled: true }),
+      '/api/searches': listApi({
+        first: page([histRow('one', { name: 'first' })], 'cursor1'),
+        byCursor: { cursor1: page([histRow('two', { name: 'older hand', playerNames: ['Hero', 'Morgan'] })]) },
+      }),
+    });
+    renderApp();
+    await screen.findByText('first');
+    expect(screen.getByText('2 of 5,000 hands saved')).toBeInTheDocument();
+    const search = screen.getByRole('searchbox');
+    fireEvent.change(search, { target: { value: 'morgan' } });
+    expect(await screen.findByText('older hand')).toBeInTheDocument();
+    expect(listGets().at(-1)).toEqual({ cursor: 'cursor1', limit: '200' });
+    expect(screen.queryByText('first')).toBeNull();
+    expect(screen.queryByText('Clear all')).toBeNull();
+    fireEvent.change(search, { target: { value: 'AsAh' } });
+    expect(screen.getByText('first')).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: 'no such name' } });
+    expect(screen.getByText('No matching hands.')).toBeInTheDocument();
   });
 });

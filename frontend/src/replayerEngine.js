@@ -203,7 +203,7 @@ function streetComplete(st) {
   return st.nextSeat == null;
 }
 
-function advanceStreet(st, board) {
+function advanceStreet(st, _board) {
   st.street += 1;
   st.boardDealt = STREET_BOARD[st.street] != null ? STREET_BOARD[st.street] : st.boardDealt;
   for (let i = 0; i < st.N; i++) { st.streetContrib[i] = 0; st.acted[i] = false; }

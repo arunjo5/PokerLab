@@ -1,10 +1,28 @@
 // every imported hand for the stats page and the solver's opponent profiles.
 // rows the server sends with a replay still need analysing (missing or older
 // stats); the result is written back. cached per signed-in user.
+import { useSyncExternalStore } from 'react';
 import { apiCall, jsonBody } from './api.js';
 import { analyzeHand, inferHeroName, heroSeatByName } from './sessionStats.js';
 
-const cache = { key: null, items: null };
+const cache = { key: null, items: null, revision: 0 };
+const listeners = new Set();
+function subscribe(listener) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+// Imports, pruning and deletions can change both the chart and the opponent list.
+export function invalidateStatsHands() {
+  cache.key = null;
+  cache.items = null;
+  cache.revision++;
+  listeners.forEach(listener => listener());
+}
+
+export function useStatsRevision() {
+  return useSyncExternalStore(subscribe, () => cache.revision);
+}
 const plural = (n, one, many) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
 export function cachedStatsHands(key) {
@@ -12,10 +30,12 @@ export function cachedStatsHands(key) {
 }
 
 export async function loadStatsHands(key, onProgress = () => {}) {
+  const revision = cache.revision;
   const items = [];
   let cursor = null;
   do {
     const res = await apiCall(`/api/stats/hands?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+    if (revision !== cache.revision) return [];
     if (!res.ok) throw Object.assign(new Error(res.error || 'Could not load hands'), { code: res.code });
     for (const h of res.hands || []) items.push(h);
     cursor = res.nextCursor || null;
@@ -34,9 +54,10 @@ export async function loadStatsHands(key, onProgress = () => {}) {
       delete it.replay;
     }
     for (let i = 0; i < computed.length; i += 100) {
+      if (revision !== cache.revision) return [];
       await apiCall('/api/stats/backfill', { method: 'POST', ...jsonBody({ items: computed.slice(i, i + 100) }) });
     }
   }
-  cache.key = key; cache.items = items;
+  if (revision === cache.revision) { cache.key = key; cache.items = items; }
   return items;
 }

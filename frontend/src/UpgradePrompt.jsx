@@ -10,13 +10,13 @@ export function UpgradePrompt({ open, cap, limits, busy, onClose, onCompare, onU
         <div className="share-head">
           <div>
             <div className="auth-title">Your hand history is full</div>
-            <div className="auth-sub">Free accounts keep the {cap} most recent hands. Older ones get replaced as you save new ones.</div>
+            <div className="auth-sub">Free accounts keep up to {cap} hands. New hands can replace older ones, with favorites kept first.</div>
           </div>
           <button className="modal-x" onClick={onClose} aria-label="Close">×</button>
         </div>
         <div className="share-body">
           <FeatureList items={proFeatures(limits).slice(1)} />
-          <div className="upgrade-price">Pro is $3 a month, billed yearly. Cancel anytime.</div>
+          <div className="upgrade-price">Pro is $36 a year ($3 a month). Cancel anytime.</div>
           <div className="upgrade-foot">
             <button className="link-btn" onClick={onCompare}>Compare plans</button>
             <button className="btn btn-ghost" onClick={onClose}>Not now</button>

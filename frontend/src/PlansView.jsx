@@ -1,149 +1,121 @@
 import React, { useState } from 'react';
-
+import { ArrowRight, Check, ChevronDown, CirclePlay, Layers, Spade } from 'lucide-react';
 import { DEFAULT_LIMITS } from './AuthContext.jsx';
+import { RouteLink, SiteHeader } from './Site.jsx';
+import { Info } from './Info.jsx';
 
-const PRICES = {
-  year: { amount: 3, note: 'Billed $36 a year.' },
-  month: { amount: 4, note: 'Billed month to month.' },
-};
-
-const fmt = (n) => n.toLocaleString('en-US');
-
-// feature rows come from the plan caps so the page always shows the real numbers
-export function freeFeatures(limits = DEFAULT_LIMITS) {
-  const l = limits.free;
-  return [
-    'Equity calculator, ranges, pot odds & MDF',
-    'Heads-up river solver',
-    'Hand replayer with PokerNow, PokerStars & GGPoker import',
-    `Save up to ${fmt(l.saveCap)} hands`,
-    `${l.ranges} saved ranges and ${l.solves} saved solves`,
-    'Share links',
-  ];
-}
-export function proFeatures(limits = DEFAULT_LIMITS) {
-  const l = limits.pro;
-  return [
-    'Everything in Free',
-    `Save up to ${fmt(l.saveCap)} hands`,
-    `${l.ranges} saved ranges and ${l.solves} saved solves`,
-    `${l.shareLinks} permanent short share links`,
-    'Session stats from your imported hands',
-    'Exploit solver against real opponent tendencies',
-    'Support PokerLab’s development',
-  ];
-}
+const fmt = n => n.toLocaleString('en-US');
+const caps = l => fmt(l.saveCap) + ' saved hands';
+export const freeFeatures = (limits = DEFAULT_LIMITS) => [
+  'Equity calculator', 'Pot odds & MDF', 'Hand replayer & imports', 'GTO river solver', caps(limits.free),
+];
+export const proFeatures = (limits = DEFAULT_LIMITS) => [
+  'Everything in Free', 'Exploit solver', 'Session analytics', caps(limits.pro), 'Permanent short links',
+];
 export const PRO_FEATURES = proFeatures();
 
 export function FeatureList({ items }) {
-  return (
-    <ul className="plan-feats">
-      {items.map((t) => (
-        <li key={t}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6L9 17l-5-5" /></svg>
-          {t}
-        </li>
-      ))}
-    </ul>
-  );
+  return <ul className="plan-feats">{items.map(text => (
+    <li key={text}><Check size={16} aria-hidden="true"/><span>{text}</span>
+      {text === 'Exploit solver' && <Info label="Exploit solver" text="Model an opponent’s river tendencies using imported hands or custom frequencies. Compare your response with GTO."/>}
+    </li>
+  ))}</ul>;
 }
 
-export function PlansView({ onExit, onNavigate, themeToggle, userMenu, user, plan, onGetPro, onCreateAccount, onManage }) {
-  const [interval, setInterval] = useState('year');
+function Comparison({ limits: { free, pro } }) {
+  const rows = [
+    ['Equity calculator, pot odds & MDF', 'Included', 'Included'],
+    ['Replayer & GTO river solver', 'Included', 'Included'],
+    ['Exploit solver', '—', 'Included'],
+    ['Session analytics', '—', 'Included'],
+    ['Hands per import', fmt(Math.min(300, free.saveCap)), fmt(Math.min(300, pro.saveCap))],
+    ['Saved hands', fmt(free.saveCap), fmt(pro.saveCap)],
+    ['Saved ranges', fmt(free.ranges), fmt(pro.ranges)],
+    ['Saved solves', fmt(free.solves), fmt(pro.solves)],
+    ['Standard share links', 'Included', 'Included'],
+    ['Permanent short links', fmt(free.shareLinks), fmt(pro.shareLinks)],
+  ];
+  return <details className="comparison"><summary>Compare all features <ChevronDown size={18}/></summary>
+    <table><thead><tr><th>Feature</th><th>Free</th><th>Pro</th></tr></thead>
+      <tbody>{rows.map(([feature, a, b]) => <tr key={feature}><th scope="row">{feature}</th><td>{a}</td><td>{b}</td></tr>)}</tbody>
+    </table>
+  </details>;
+}
+
+export function PlansView({ header, onExit, onNavigate, themeToggle, userMenu, user, plan, onGetPro, onCreateAccount, onManage, interval: selected, onInterval }) {
+  const [local, setLocal] = useState(plan.interval || 'year');
+  const interval = selected || local;
+  const annual = interval === 'year';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const isPro = plan.plan === 'pro';
-  const price = PRICES[interval];
   const limits = plan.limits || DEFAULT_LIMITS;
-
   async function run(fn) {
     setBusy(true);
     setError(null);
-    const res = await fn();
-    if (res && res.error) setError(res.error);
-    setBusy(false);
+    try {
+      const res = await fn();
+      if (res?.error) setError(res.error);
+    } catch { setError('Could not open billing. Please try again.'); }
+    finally { setBusy(false); }
   }
-
-  return (
-    <div className="app plans-page">
-      <div className="topbar">
-        <div className="brand">
-          <button className="brand-mark brand-link" onClick={onExit}><span className="accent">Poker</span>Lab</button>
-        </div>
-        <div className="toolbar">
-          <button className="btn btn-ghost" onClick={() => onNavigate('calc')}>Calculator</button>
-          <button className="btn btn-ghost btn-replayer" onClick={() => onNavigate('replayer')}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><polygon points="5 3 19 12 5 21 5 3" /></svg>
-            Replayer
-          </button>
-          <button className="btn btn-ghost btn-solver" onClick={() => onNavigate('solver')}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 3v18h18" /><path d="M7 14l3-4 3 2 4-6" /></svg>
-            Solver
-          </button>
-        </div>
-        <div className="topbar-account">
-          {themeToggle}
-          {userMenu}
-        </div>
+  const questions = [
+    ['What can I try without an account?', 'Use the equity calculator, build a replay or solve a heads-up river. You can also try the Pro tools with sample hands.'],
+    ['Which hand histories can I import?', 'Import PokerNow JSON or CSV logs and English PokerStars or GGPoker text histories. Sign in to save your imported hands.'],
+    ['How does the exploit solver work?', 'It uses an opponent’s first river decisions to model their play. With fewer observations, estimates stay closer to GTO. You can also set your own frequencies and compare the upside with the risk if your opponent adjusts.'],
+    ['What happens when I reach my hand limit?', 'New hands can replace older hands. Favorites are kept first, then recently opened hands. Download a copy from Account settings before adding more hands.'],
+    ['How do I cancel?', 'Open Account settings and choose Manage subscription to see your billing details and cancel through Stripe. Your account will return to Free when your paid access ends.'],
+    ['Will I lose my hands if I downgrade?', 'If your history exceeds the Free limit after a downgrade, it stays available to view and export. New saves pause until you make space or upgrade.'],
+  ];
+  return <>
+    {header || <SiteHeader view="plans" navigate={v => v === 'home' ? onExit() : onNavigate(v)} themeToggle={themeToggle} userMenu={userMenu} isPro={isPro} user={user}/>}
+    <main className="plans">
+      <h1>Plans & pricing</h1>
+      <div className="plans-toggle" role="tablist" aria-label="Billing period">
+        {['month', 'year'].map(value => <button key={value} role="tab" aria-selected={interval === value} disabled={busy}
+          onClick={() => { (onInterval || setLocal)(value); setError(null); }}
+          onKeyDown={e => {
+            if (['ArrowLeft','ArrowRight'].includes(e.key)) {
+              e.preventDefault();
+              const tab = e.currentTarget.nextElementSibling || e.currentTarget.previousElementSibling;
+              tab.focus(); tab.click();
+            }
+          }}>
+          {value === 'month' ? 'Monthly' : <>Annual <span className="plans-save">Save 25%</span></>}
+        </button>)}
       </div>
-
-      <div className="plans">
-        <h1 className="plans-title">Study for free. Keep everything with Pro.</h1>
-
-        <div className="plans-toggle" role="tablist" aria-label="Billing period">
-          <button role="tab" aria-selected={interval === 'month'} className={interval === 'month' ? 'active' : ''} onClick={() => setInterval('month')}>Monthly</button>
-          <button role="tab" aria-selected={interval === 'year'} className={interval === 'year' ? 'active' : ''} onClick={() => setInterval('year')}>
-            Annual <span className="plans-save">3 months free</span>
-          </button>
-        </div>
-
-        <div className="plans-grid">
-          <section className="plan-card" aria-label="Free plan">
-            <div className="plan-head">
-              <div className="plan-tier">Free</div>
-              <div className="plan-price"><span className="plan-amount">$0</span></div>
-              <div className="plan-note">Everything you need to study a spot.</div>
-            </div>
-            <div className="plan-rule" />
-            <FeatureList items={freeFeatures(limits)} />
-            <div className="plan-cta">
-              {!user ? (
-                <button className="btn" onClick={onCreateAccount}>Create a free account</button>
-              ) : (
-                <button className="btn" disabled>{isPro ? 'Included in Pro' : 'Current plan'}</button>
-              )}
-            </div>
-          </section>
-
-          <section className="plan-card pro" aria-label="Pro plan">
-            <div className="plan-head">
-              <div className="plan-tier">Pro</div>
-              <div className="plan-price"><span className="plan-amount">${price.amount}</span><span className="plan-unit">/ month</span></div>
-              <div className="plan-note">{price.note}</div>
-            </div>
-            <div className="plan-rule" />
-            <FeatureList items={proFeatures(limits)} />
-            <div className="plan-cta">
-              {isPro ? (
-                <>
-                  <button className="btn" disabled>Current plan</button>
-                  <button className="btn btn-ghost" onClick={() => run(onManage)} disabled={busy}>Manage subscription</button>
-                </>
-              ) : (
-                <>
-                  <button className="btn btn-primary" onClick={() => run(() => onGetPro(interval))} disabled={busy}>
-                    {busy ? 'Opening checkout…' : 'Get Pro'}
-                  </button>
-                  {!user && <div className="plan-hint">You’ll sign in first, then go straight to checkout.</div>}
-                </>
-              )}
-            </div>
-          </section>
-        </div>
-
-        {error && <div className="plans-error" role="alert">{error}</div>}
-        <div className="plans-foot">Cancel anytime.</div>
+      <div className="plans-grid">
+        <section className="plan-card" aria-label="Free plan">
+          <h2><Layers size={21}/> Free</h2>
+          <div className="plan-price"><span className="plan-amount">$0</span></div>
+          <div className="plan-note">Free forever</div>
+          <FeatureList items={freeFeatures(limits)}/>
+          {!user ? <button className="action" onClick={onCreateAccount}>Create a free account</button> :
+            <button className="action" disabled>{isPro ? 'Included in Pro' : 'Current plan'}</button>}
+        </section>
+        <section className="plan-card pro" aria-label="Pro plan">
+          <h2><Spade size={22} fill="currentColor"/> Pro</h2>
+          <div className="plan-price"><span className="plan-amount">{annual ? '$3' : '$4'}</span><span className="plan-unit">/ month</span></div>
+          <div className="plan-note">{annual ? 'Billed $36 a year.' : 'Billed month to month.'}</div>
+          <FeatureList items={proFeatures(limits)}/>
+          {isPro ? <>
+            <button className="action" disabled>Current plan</button>
+            {!user?.isFixture && <button className="manage-plan" onClick={() => run(onManage)} disabled={busy}>Manage subscription</button>}
+          </> : <button className="action primary" disabled={busy} onClick={() => run(() => onGetPro(interval))}>
+            {busy ? 'Opening checkout…' : <>Get Pro <ArrowRight size={17}/></>}
+          </button>}
+        </section>
       </div>
-    </div>
-  );
+      {error && <div className="plans-error" role="alert">{error}</div>}
+      <div className="plans-foot">{!user && <span>You’ll sign in first, then go straight to checkout.</span>} <span>Cancel anytime.</span></div>
+      <Comparison limits={limits}/>
+      <RouteLink className="demo-link" to="demo" navigate={onNavigate}>
+        <CirclePlay size={28}/><span><strong>Try Pro with sample hands</strong>Explore session analytics and the exploit solver.</span><ArrowRight size={19}/>
+      </RouteLink>
+      <div className="questions">
+        <h2>Frequently asked questions</h2>
+        {questions.map(([title, body]) => <details key={title}><summary>{title}<ChevronDown size={18}/></summary><p>{body}</p></details>)}
+      </div>
+    </main>
+  </>;
 }

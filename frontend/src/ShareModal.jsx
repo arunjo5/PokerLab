@@ -1,13 +1,33 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { splitShareUrl } from './shareLinks.js';
+import { decodeReplay, encodeReplay } from './replayShare.js';
+import { decodeScenario, encodeScenario } from './scenario.js';
+import { PlayingCard } from './Cards.jsx';
+import { PickerDialog } from './Pickers.jsx';
 import { useFlash } from './hooks.js';
+
+// Derive the preview and anonymous payload from the actual link. The original
+// hand, local seat names and saved history stay untouched.
+function previewOf(url) {
+  const parts = splitShareUrl(url);
+  if (!parts) return null;
+  const replay = parts.kind === 'replay';
+  const data = replay ? decodeReplay(parts.payload) : decodeScenario(parts.payload);
+  if (!data) return null;
+  const seats = replay ? data.setup.seats : data.players.filter(Boolean);
+  const hasNames = replay ? seats.some(s => s.name) : data.playerNames.some(Boolean);
+  const known = seats.filter(s => (replay ? s.cards : s.hand)?.length === 2).length;
+  const encode = replay ? encodeReplay : encodeScenario;
+  const anonymous = hasNames ? url.slice(0, url.indexOf('#') + 3) + encode(data, { hideNames: true }) : url;
+  return { replay, hasNames, known, anonymous, count: seats.length, boards: [data.board, data.board2].filter(b => b?.length) };
+}
 
 async function copyText(text, inputEl) {
   if (navigator.clipboard?.writeText) {
     await navigator.clipboard.writeText(text);
   } else {
     inputEl?.select();
-    document.execCommand('copy');
+    if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
   }
 }
 
@@ -17,40 +37,42 @@ async function copyText(text, inputEl) {
  * `short` (optional): { pro, signedIn, create(kind, payload), onUpgrade } adds the Pro section.
  */
 export function ShareModal({ open, onClose, url, short = null }) {
+  if (!open) return null;
+  // Closing or changing hands clears all selections and pending short links.
+  return <ShareContent key={url} onClose={onClose} originalUrl={url} short={short} />;
+}
+
+function ShareContent({ onClose, originalUrl, short }) {
+  const preview = useMemo(() => previewOf(originalUrl), [originalUrl]);
+  const [hideNames, setHideNames] = useState(true);
+  const url = hideNames && preview ? preview.anonymous : originalUrl;
   const [copied, flashCopied, setCopied] = useFlash(1800, false);
   const [shortUrl, setShortUrl] = useState('');
   const [shortBusy, setShortBusy] = useState(false);
   const [shortError, setShortError] = useState(null);
   const [copiedShort, flashCopiedShort, setCopiedShort] = useFlash(1800, false);
+  const [copyError, setCopyError] = useState(false);
   const inputRef = useRef(null);
   const shortRef = useRef(null);
 
-  useEffect(() => {
-    if (!open) return;
+  function changePrivacy(e) {
+    setHideNames(e.target.checked);
     setCopied(false);
     setShortUrl('');
-    setShortBusy(false);
     setShortError(null);
     setCopiedShort(false);
-    setTimeout(() => inputRef.current?.select(), 60);
-  }, [open, url, setCopied, setCopiedShort]);
-
-  if (!open) return null;
-
-  async function copy() {
-    try {
-      await copyText(url, inputRef.current);
-      flashCopied(true);
-    } catch {
-      // ignore — user can copy manually from the field
-    }
+    setCopyError(false);
   }
 
-  async function copyShort() {
+  async function copyLink(value, input, flash) {
+    setCopyError(false);
     try {
-      await copyText(shortUrl, shortRef.current);
-      flashCopiedShort(true);
-    } catch { /* same */ }
+      await copyText(value, input.current);
+      if (input.current?.value === value) flash(true);
+    } catch {
+      input.current?.select();
+      setCopyError(true);
+    }
   }
 
   async function createShort() {
@@ -58,37 +80,65 @@ export function ShareModal({ open, onClose, url, short = null }) {
     if (!parts) { setShortError('Nothing to shorten yet.'); return; }
     setShortBusy(true);
     setShortError(null);
-    const res = await short.create(parts.kind, parts.payload);
-    setShortBusy(false);
-    if (res && res.ok && res.url) setShortUrl(res.url);
-    else setShortError((res && res.error) || 'Could not create the link.');
+    try {
+      const res = await short.create(parts.kind, parts.payload);
+      if (res && res.ok && res.url) setShortUrl(res.url);
+      else setShortError((res && res.error) || 'Could not create the link.');
+    } catch {
+      setShortError('Could not create the link.');
+    } finally {
+      setShortBusy(false);
+    }
   }
 
   return (
     <div className="picker-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="share-modal" role="dialog" aria-label="Share scenario">
+      <PickerDialog className="share-modal share-preview-dialog" label="Share scenario" onClose={onClose}>
         <div className="share-head">
           <div>
-            <div className="auth-title">Share scenario</div>
+            <div className="auth-title">{preview?.replay ? 'Share replay' : 'Share scenario'}</div>
             <div className="auth-sub">
-              Friends opening this link will see the exact same setup —
-              seats, ranges, board, pot odds and all.
+              Anyone with this link can see {preview?.replay ? 'all actions and known hole cards' : 'the board, ranges, pot odds and known hole cards'}.
             </div>
           </div>
           <button className="modal-x" onClick={onClose} aria-label="Close">×</button>
         </div>
         <div className="share-body">
+          {preview && (
+            <div className="share-preview">
+              <div className="share-preview-summary">
+                <div>
+                  <strong>{preview.count} {preview.count === 1 ? 'player' : 'players'}</strong>
+                  <div>{preview.known * 2} known hole cards</div>
+                </div>
+                <div>
+                  {preview.boards.map((board, index) => (
+                    <div className="share-preview-board" key={index}>
+                      {board.map((card, i) => <PlayingCard key={i} card={card} size="xs" />)}
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {preview.hasNames && (
+                <label className="share-privacy">
+                  <input type="checkbox" checked={hideNames} onChange={changePrivacy} disabled={shortBusy} />
+                  Hide player names in new links
+                </label>
+              )}
+            </div>
+          )}
           <div className="share-link-label">Link</div>
           <div className="share-link-row">
             <input
               ref={inputRef}
               className="share-link"
+              aria-label="Share link"
               type="text"
               value={url}
               readOnly
               onClick={(e) => e.target.select()}
             />
-            <button className="btn btn-primary share-copy-btn" onClick={copy}>
+            <button className="btn btn-primary share-copy-btn" onClick={() => copyLink(url, inputRef, flashCopied)}>
               {copied ? (
                 <>
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -117,12 +167,13 @@ export function ShareModal({ open, onClose, url, short = null }) {
                     <input
                       ref={shortRef}
                       className="share-link share-link-short"
+                      aria-label="Short link"
                       type="text"
                       value={shortUrl}
                       readOnly
                       onClick={(e) => e.target.select()}
                     />
-                    <button className="btn btn-primary share-copy-btn" onClick={copyShort}>
+                    <button className="btn btn-primary share-copy-btn" onClick={() => copyLink(shortUrl, shortRef, flashCopiedShort)}>
                       {copiedShort ? 'Copied' : 'Copy'}
                     </button>
                   </div>
@@ -131,7 +182,7 @@ export function ShareModal({ open, onClose, url, short = null }) {
               ) : (
                 <>
                   <div className="share-link-row">
-                    <div className="share-short-blurb">A short link that never breaks, listed under your account.</div>
+                    <div className="share-short-blurb">Save a shorter link to your library.</div>
                     <button className="btn share-copy-btn" onClick={createShort} disabled={shortBusy}>
                       {shortBusy ? 'Creating…' : 'Create'}
                     </button>
@@ -142,13 +193,13 @@ export function ShareModal({ open, onClose, url, short = null }) {
             </div>
           ) : (
             <div className="share-pro-tease">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" /></svg>
-              <span>Pro members get a permanent short link that never breaks.</span>
+              <span>Save and manage permanent short links with Pro.</span>
               <button className="link-btn" onClick={short.onUpgrade}>{short.signedIn ? 'Upgrade' : 'See Pro'}</button>
             </div>
           ))}
+          {copyError && <div className="share-error" role="alert">Couldn’t access your clipboard. Copy the selected link manually.</div>}
         </div>
-      </div>
+      </PickerDialog>
     </div>
   );
 }

@@ -41,7 +41,7 @@ function deferred() {
 }
 
 describe('PlansView billing toggle', () => {
-  it('defaults to annual: $5 / month billed $60 a year', () => {
+  it('defaults to $3 a month billed at $36 a year', () => {
     renderPlans();
     expect(price()).toEqual({ amount: '$3', unit: '/ month', note: 'Billed $36 a year.' });
     expect(screen.getByRole('tab', { name: /Annual/ })).toHaveAttribute('aria-selected', 'true');
@@ -62,7 +62,27 @@ describe('PlansView billing toggle', () => {
     renderPlans();
     const list = screen.getByRole('tablist', { name: 'Billing period' });
     expect(within(list).getAllByRole('tab')).toHaveLength(2);
-    expect(list.querySelector('.plans-save').textContent).toBe('3 months free');
+    expect(within(list).getByRole('tab', { name: 'Annual Save 25%' })).toBeInTheDocument();
+  });
+
+  it('moves selection and focus together with the arrow keys', () => {
+    renderPlans();
+    const annual = screen.getByRole('tab', { name: /Annual/ });
+    const monthly = screen.getByRole('tab', { name: 'Monthly' });
+    fireEvent.keyDown(annual, { key: 'ArrowLeft' });
+    expect(monthly).toHaveFocus();
+    expect(monthly).toHaveAttribute('aria-selected', 'true');
+    expect(price().amount).toBe('$4');
+    fireEvent.keyDown(monthly, { key: 'ArrowRight' });
+    expect(annual).toHaveFocus();
+    expect(annual).toHaveAttribute('aria-selected', 'true');
+    expect(price().amount).toBe('$3');
+  });
+
+  it('shows the active monthly interval for existing subscribers', () => {
+    renderPlans({ user: USER, plan: { ...PRO, interval: 'month' } });
+    expect(screen.getByRole('tab', { name: 'Monthly' })).toHaveAttribute('aria-selected', 'true');
+    expect(price().amount).toBe('$4');
   });
 });
 
@@ -91,6 +111,13 @@ describe('PlansView CTA states', () => {
     fireEvent.click(proCard().getByRole('button', { name: 'Manage subscription' }));
     expect(props.onManage).toHaveBeenCalledTimes(1);
   });
+
+  it('leaves billing actions out of the local Pro account', () => {
+    renderPlans({ user: { ...USER, isFixture: true }, plan: PRO });
+    expect(proCard().getByRole('button', { name: 'Current plan' })).toBeDisabled();
+    expect(proCard().queryByRole('button', { name: 'Manage subscription' })).toBeNull();
+    expect(proCard().queryByRole('button', { name: 'Get Pro' })).toBeNull();
+  });
 });
 
 describe('PlansView checkout', () => {
@@ -110,8 +137,12 @@ describe('PlansView checkout', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Get Pro' }));
     const btn = screen.getByRole('button', { name: 'Opening checkout…' });
     expect(btn).toBeDisabled();
+    for (const tab of screen.getAllByRole('tab')) expect(tab).toBeDisabled();
+    fireEvent.click(btn);
+    expect(d.fn).toHaveBeenCalledTimes(1);
     await d.resolve({ ok: true });
     expect(screen.getByRole('button', { name: 'Get Pro' })).toBeEnabled();
+    for (const tab of screen.getAllByRole('tab')) expect(tab).toBeEnabled();
   });
 
   it('an {error} result renders as an alert, and a later success clears it', async () => {
@@ -159,7 +190,7 @@ describe('PlansView chrome', () => {
     renderPlans();
     expect(screen.getByText('theme')).toBeInTheDocument();
     expect(screen.getByText('menu')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Study for free. Keep everything with Pro.' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Plans & pricing' })).toBeInTheDocument();
     expect(screen.getByText('Cancel anytime.')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -167,8 +198,31 @@ describe('PlansView chrome', () => {
   it('each card lists its own features', () => {
     renderPlans();
     PRO_FEATURES.forEach((f) => expect(proCard().getByText(f)).toBeInTheDocument());
-    expect(freeCard().getByText('Save up to 25 hands')).toBeInTheDocument();
-    expect(freeCard().getByText('Heads-up river solver')).toBeInTheDocument();
+    expect(freeCard().getByText('25 saved hands')).toBeInTheDocument();
+    expect(freeCard().getByText('GTO river solver')).toBeInTheDocument();
+    expect(freeCard().queryByText('Exploit solver')).toBeNull();
+    const info = proCard().getByRole('button', { name: /exploit solver/i });
+    expect(info).toHaveAccessibleDescription(/opponent.*GTO/i);
+  });
+
+  it('routes to the sample demo without creating an account or starting checkout', () => {
+    const { props } = renderPlans();
+    const demo = screen.getByRole('link', { name: /Try Pro with sample hands/ });
+    expect(demo).toHaveAttribute('href', '/demo');
+    fireEvent.click(demo);
+    expect(props.onNavigate).toHaveBeenCalledWith('demo');
+    expect(props.onCreateAccount).not.toHaveBeenCalled();
+    expect(props.onGetPro).not.toHaveBeenCalled();
+  });
+
+  it('explains how to access an over-limit archive after a downgrade', () => {
+    renderPlans();
+    const question = screen.getByText('Will I lose my hands if I downgrade?');
+    fireEvent.click(question);
+    const details = question.closest('details');
+    expect(details).toHaveAttribute('open');
+    expect(details).toHaveTextContent(/view and export/);
+    expect(details).toHaveTextContent(/New saves pause/);
   });
 });
 

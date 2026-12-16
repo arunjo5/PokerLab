@@ -9,7 +9,7 @@ import { ResultsView } from './SolverResults.jsx';
 import { useLibrary } from './LibraryContext.jsx';
 import { SavedSolvesPanel } from './SolverSaved.jsx';
 import { aggregateOpponents, opponentModel, PRIOR_WEIGHT } from './sessionStats.js';
-import { loadStatsHands, cachedStatsHands } from './statsHands.js';
+import { loadStatsHands, cachedStatsHands, useStatsRevision } from './statsHands.js';
 
 const DEFAULT_BOARD = [null, null, null, null, null];
 const DEFAULT_SPOT = { pot: 20, stack: 80, betSizes: [{ id: 'b33', pct: 33, on: true }, { id: 'b75', pct: 75, on: true }, { id: 'b125', pct: 125, on: true }], allIn: true };
@@ -65,7 +65,7 @@ function Header({ onBack, theme, onToggleTheme, userMenu }) {
   );
 }
 
-function SolvingView({ spot, board, oopKeys, ipKeys, progress, exploitName }) {
+function SolvingView({ spot, board, oopKeys, ipKeys, progress, exploitName, onCancel }) {
   const pct = Math.round((progress.pct || 0) * 100);
   const sizeCount = spot.betSizes.length + (spot.allIn ? 1 : 0);
   return (
@@ -77,8 +77,8 @@ function SolvingView({ spot, board, oopKeys, ipKeys, progress, exploitName }) {
           <div className="sv-solving-sub"><span>{combosFromKeys(oopKeys)} × {combosFromKeys(ipKeys)} combos</span>{' · '}<span>{sizeCount}-size tree</span>{' · '}<span>pot {spot.pot} bb</span></div>
         </div>
         <div className="sv-solving-bar-wrap">
-          <div className="sv-solving-bar-head"><span className="dot-pulse" /> Running CFR iterations<span className="sv-solving-pct">{pct}%</span></div>
-          <div className="sv-progress"><div className="sv-progress-fill" style={{ width: pct + '%' }} /></div>
+          <div className="sv-solving-bar-head">Running CFR iterations<span className="sv-solving-pct">{pct}%</span></div>
+          <div className="sv-progress" role="progressbar" aria-label="Running CFR iterations" aria-valuenow={pct}><div className="sv-progress-fill" style={{ width: pct + '%' }} /></div>
         </div>
         <div className="sv-solving-stats">
           <div className="sv-solving-stat"><div className="sv-solving-stat-label">Iterations</div><div className="sv-solving-stat-val">{(progress.iter || 0).toLocaleString()}</div></div>
@@ -86,18 +86,22 @@ function SolvingView({ spot, board, oopKeys, ipKeys, progress, exploitName }) {
           <div className="sv-solving-stat"><div className="sv-solving-stat-label">Target iters</div><div className="sv-solving-stat-val">{(progress.total || 256).toLocaleString()}</div></div>
         </div>
         <div className="sv-solving-note">This solve is limited to your <strong>selected bet tree</strong>. Convergence only applies to those bet sizes.</div>
+        <button className="btn btn-ghost sv-cancel" onClick={onCancel}>Cancel solve</button>
       </div>
     </div>
   );
 }
 
-export function SolverView({ onExit, theme, onToggleTheme, userMenu }) {
+export function SolverView({ onExit, theme, onToggleTheme, userMenu, header, draftRef }) {
   const [stage, setStage] = useState('setup'); // setup | solving | results
-  const [spot, setSpot] = useState(() => JSON.parse(JSON.stringify(DEFAULT_SPOT)));
-  const [board, setBoard] = useState(() => DEFAULT_BOARD.slice());
-  const [oopSide, setOopSide] = useState(() => ({ kind: 'unset' }));
-  const [ipSide, setIpSide] = useState(() => ({ kind: 'unset' }));
-  const [exploit, setExploit] = useState(DEFAULT_EXPLOIT);
+  const [spot, setSpot] = useState(() => draftRef?.current?.spot ?? DEFAULT_SPOT);
+  const [board, setBoard] = useState(() => draftRef?.current?.board ?? DEFAULT_BOARD);
+  const [oopSide, setOopSide] = useState(() => draftRef?.current?.oopSide ?? { kind: 'unset' });
+  const [ipSide, setIpSide] = useState(() => draftRef?.current?.ipSide ?? { kind: 'unset' });
+  const [exploit, setExploit] = useState(() => draftRef?.current?.exploit ?? DEFAULT_EXPLOIT);
+  useEffect(() => {
+    if (draftRef) draftRef.current = { spot, board, oopSide, ipSide, exploit };
+  }, [draftRef, spot, board, oopSide, ipSide, exploit]);
   const [progress, setProgress] = useState({ iter: 0, total: 256, exploit: 0, pct: 0 });
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
@@ -107,6 +111,14 @@ export function SolverView({ onExit, theme, onToggleTheme, userMenu }) {
 
   const workerRef = useRef(null);
   const jobRef = useRef(0);
+  const [workerVersion, setWorkerVersion] = useState(0);
+  function editSpot() {
+    if (stage === 'solving') {
+      ++jobRef.current;
+      setWorkerVersion(version => version + 1);
+    }
+    setStage('setup');
+  }
   useEffect(() => {
     const w = new Worker(new URL('./solverWorker.js', import.meta.url), { type: 'module' });
     workerRef.current = w;
@@ -121,7 +133,7 @@ export function SolverView({ onExit, theme, onToggleTheme, userMenu }) {
       else if (m.type === 'error') { setError(m.message || 'Solve failed'); setStage('setup'); }
     };
     return () => { w.terminate(); workerRef.current = null; };
-  }, []);
+  }, [workerVersion]);
 
   // account library: saved spots reload and re-solve
   const lib = useLibrary();
@@ -132,22 +144,25 @@ export function SolverView({ onExit, theme, onToggleTheme, userMenu }) {
 
   // opponents come from the imported hands, fetched once per user the first time exploit mode opens
   const [opponents, setOpponents] = useState(NO_OPPONENTS);
+  const revision = useStatsRevision();
   const oppFor = useRef('');
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
-    if (exploit.mode !== 'exploit' || !pro || !userKey || oppFor.current === userKey) return;
-    oppFor.current = userKey;
+    const request = userKey + ':' + revision;
+    if (exploit.mode !== 'exploit' || !pro || !userKey || oppFor.current === request) return;
+    oppFor.current = request;
     const cached = cachedStatsHands(userKey);
     if (cached) { setOpponents({ key: userKey, list: aggregateOpponents(cached), loading: false, error: null, loaded: true }); return; }
     setOpponents({ key: userKey, list: [], loading: true, error: null, loaded: false });
     loadStatsHands(userKey)
-      .then((items) => { if (alive.current && oppFor.current === userKey) setOpponents({ key: userKey, list: aggregateOpponents(items), loading: false, error: null, loaded: true }); })
+      .then((items) => { if (alive.current && oppFor.current === request) setOpponents({ key: userKey, list: aggregateOpponents(items), loading: false, error: null, loaded: true }); })
       .catch((e) => {
+        if (oppFor.current !== request) return;
         oppFor.current = ''; // let a later open retry
         if (alive.current) setOpponents({ key: userKey, list: [], loading: false, error: e.message || 'Could not load your imports', loaded: true });
       });
-  }, [exploit.mode, pro, userKey]);
+  }, [exploit.mode, pro, userKey, revision]);
 
   const exploitOn = pro && exploit.mode === 'exploit';
 
@@ -196,7 +211,7 @@ export function SolverView({ onExit, theme, onToggleTheme, userMenu }) {
 
   return (
     <div className="sv-app">
-      <Header onBack={() => { if (stage === 'setup') onExit(); else setStage('setup'); }} theme={theme} onToggleTheme={onToggleTheme} userMenu={userMenu} />
+      {header ?? <Header onBack={stage === 'setup' ? onExit : editSpot} theme={theme} onToggleTheme={onToggleTheme} userMenu={userMenu} />}
       <div className="sv-body">
         {error && <div className="sv-error-banner"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 8v4M12 16h.01" /></svg>{error}</div>}
         {stage === 'setup' && (
@@ -209,7 +224,7 @@ export function SolverView({ onExit, theme, onToggleTheme, userMenu }) {
           </>
         )}
         {stage === 'solving' && (
-          <SolvingView spot={spot} board={board} oopKeys={oopKeys} ipKeys={ipKeys} progress={progress} exploitName={exploitOn ? exploitLabel(exploit) : null} />
+          <SolvingView spot={spot} board={board} oopKeys={oopKeys} ipKeys={ipKeys} progress={progress} exploitName={exploitOn ? exploitLabel(exploit) : null} onCancel={editSpot} />
         )}
         {stage === 'results' && result && (
           <ResultsView spot={spot} board={board} oopSide={oopSide} ipSide={ipSide} oopKeys={oopKeys} ipKeys={ipKeys}
