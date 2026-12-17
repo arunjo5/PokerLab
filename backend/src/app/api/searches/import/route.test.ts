@@ -2,7 +2,10 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/prisma', () => ({
-  prisma: { search: { createManyAndReturn: vi.fn(), findMany: vi.fn(), deleteMany: vi.fn(), count: vi.fn() } },
+  prisma: {
+    $transaction: vi.fn(),
+    search: { createManyAndReturn: vi.fn(), findMany: vi.fn(), deleteMany: vi.fn(), count: vi.fn() },
+  },
 }))
 vi.mock('@/lib/plan', () => ({ getPlan: vi.fn() }))
 vi.mock('@/lib/rateLimit', () => ({ limit: vi.fn() }))
@@ -41,10 +44,123 @@ beforeEach(() => {
   mock(auth).mockResolvedValue({ user: { id: 'user1' } })
   mock(limit).mockResolvedValue({ ok: true, retryAfter: 0 })
   mock(getPlan).mockResolvedValue(FREE)
-  mock(prisma.search.createManyAndReturn).mockImplementation(async ({ data }: { data: unknown[] }) => data.map((_, i) => ({ id: 'new' + i })))
+  mock(prisma.$transaction).mockImplementation(async run => run(prisma))
+  mock(prisma.search.createManyAndReturn).mockImplementation(async ({ data }: { data: { handId: string | null }[] }) =>
+    data.map(({ handId }, i) => ({ id: 'new' + i, handId })))
   mock(prisma.search.findMany).mockResolvedValue([])
   mock(prisma.search.deleteMany).mockResolvedValue({ count: 0 })
   mock(prisma.search.count).mockImplementation(async ({ where }) => where.id?.in.length ?? 0)
+})
+
+describe('saving selected hands without pruning', () => {
+  const save = (items: unknown[]) => POST(req({ preserveExisting: true, items }) as never)
+  const batch = (size: number) => Array.from({ length: size }, (_, i) => item({ handId: 'hand' + i }))
+
+  it('keeps the auth, rate and payload gates on the larger batches', async () => {
+    mock(auth).mockResolvedValueOnce(null)
+    expect((await save(batch(1))).status).toBe(401)
+    mock(limit).mockResolvedValueOnce({ ok: false, retryAfter: 10 })
+    expect((await save(batch(1))).status).toBe(429)
+    expect((await save([item({ handId: 'h', replay: 'a'.repeat(1024 * 1024) })])).status).toBe(413)
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('requires 1–100 validated items with unique, nonblank hand IDs', async () => {
+    for (const handId of [undefined, null, '', '   ', 'x\0', 'x'.repeat(101), 42]) {
+      expect((await save([item({ handId })])).status).toBe(400)
+    }
+    for (const items of [[], batch(101), [...batch(1), ...batch(1)], [item({ handId: 'h', board: 2 })]]) {
+      expect((await save(items)).status).toBe(400)
+    }
+    const invalidMode = await POST(req({ items: batch(1), preserveExisting: 'true' }) as never)
+    expect(invalidMode.status).toBe(400)
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+    expect(prisma.search.createManyAndReturn).not.toHaveBeenCalled()
+    expect(prisma.search.deleteMany).not.toHaveBeenCalled()
+  })
+
+  it('uses the authenticated plan and accepts 100 new hands on Pro', async () => {
+    mock(getPlan).mockResolvedValue(PRO)
+    mock(prisma.search.count).mockResolvedValue(4900)
+    const response = await save(batch(100))
+    expect(response.status).toBe(200)
+    expect(getPlan).toHaveBeenCalledWith('user1')
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' })
+    const result = await response.json()
+    expect(result).toMatchObject({
+      saved: 100, duplicates: 0, dropped: 0, limit: { plan: 'pro', cap: 5000, used: 5000, atCap: true },
+    })
+    expect(result.stored).toHaveLength(100)
+    expect(result.stored[99]).toEqual({ handId: 'hand99', id: 'new99', duplicate: false })
+    expect(prisma.search.deleteMany).not.toHaveBeenCalled()
+  })
+
+  it('uses space only for new hands and returns IDs in request order, independent of database order', async () => {
+    mock(prisma.search.count).mockResolvedValue(23)
+    mock(prisma.search.findMany).mockResolvedValue([{ id: 'prior', handId: 'hand1' }])
+    mock(prisma.search.createManyAndReturn).mockResolvedValue([
+      { id: 'last', handId: 'hand2' }, { id: 'first', handId: 'hand0' },
+    ])
+    const result = await save(batch(3).map(row => ({ ...row, userId: 'other', plan: 'pro' })))
+    expect(await result.json()).toEqual({
+      saved: 2, duplicates: 1, dropped: 0, limit: { plan: 'free', cap: 25, used: 25, atCap: true },
+      stored: [
+        { handId: 'hand0', id: 'first', duplicate: false },
+        { handId: 'hand1', id: 'prior', duplicate: true },
+        { handId: 'hand2', id: 'last', duplicate: false },
+      ],
+    })
+    expect(prisma.search.count).toHaveBeenCalledWith({ where: { userId: 'user1' } })
+    expect(prisma.search.findMany).toHaveBeenCalledWith({
+      where: { userId: 'user1', handId: { in: ['hand0', 'hand1', 'hand2'] } }, select: { id: true, handId: true },
+    })
+    expect(rows().map(row => [row.userId, row.handId])).toEqual([['user1', 'hand0'], ['user1', 'hand2']])
+    expect(prisma.search.deleteMany).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [FREE, 24, 'history_full'], [PRO, 4999, 'history_full'], [{ ...FREE, hasCustomer: true }, 1200, 'over_cap'],
+  ] as const)('rejects the whole batch when it cannot fit (%o, used %i)', async (plan, used, code) => {
+    mock(getPlan).mockResolvedValue(plan)
+    mock(prisma.search.count).mockResolvedValue(used)
+    const response = await save(batch(2))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({
+      code, limit: { plan: plan.plan, used, cap: plan.saveCap, atCap: used >= plan.saveCap },
+    })
+    expect(prisma.search.createManyAndReturn).not.toHaveBeenCalled()
+    expect(prisma.search.deleteMany).not.toHaveBeenCalled()
+  })
+
+  it('rechecks capacity after a concurrent save takes the last space', async () => {
+    mock(prisma.search.count).mockResolvedValueOnce(24).mockResolvedValueOnce(25)
+    mock(prisma.search.createManyAndReturn).mockRejectedValueOnce({ code: 'P2034' })
+    const response = await save(batch(1))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'history_full', limit: { used: 25 } })
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2)
+    expect(prisma.search.createManyAndReturn).toHaveBeenCalledTimes(1)
+    expect(prisma.search.deleteMany).not.toHaveBeenCalled()
+  })
+
+  it('resolves a racing hand ID as a duplicate even at cap', async () => {
+    mock(prisma.search.count).mockResolvedValueOnce(24).mockResolvedValueOnce(25)
+    mock(prisma.search.findMany).mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'other-save', handId: 'hand0' }])
+    mock(prisma.search.createManyAndReturn).mockRejectedValueOnce({ code: 'P2002' })
+    const result = await save(batch(1))
+    expect(await result.json()).toMatchObject({
+      saved: 0, duplicates: 1, dropped: 0, stored: [{ handId: 'hand0', id: 'other-save', duplicate: true }],
+    })
+    expect(prisma.search.createManyAndReturn).toHaveBeenCalledTimes(1)
+    expect(prisma.search.deleteMany).not.toHaveBeenCalled()
+  })
+
+  it('stops retrying after three conflicts and never falls back to pruning', async () => {
+    mock(prisma.$transaction).mockRejectedValue({ code: 'P2034' })
+    expect((await save(batch(1))).status).toBe(503)
+    expect(prisma.$transaction).toHaveBeenCalledTimes(3)
+    expect(prisma.search.deleteMany).not.toHaveBeenCalled()
+  })
 })
 
 describe('import gate', () => {

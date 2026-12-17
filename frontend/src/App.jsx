@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { Bookmark, CircleAlert, RotateCcw, Settings, Share2, X } from 'lucide-react';
+import { Bookmark, CircleAlert, RotateCcw, Settings, Share2 } from 'lucide-react';
 import { Home, DemoPage, Footer, SiteHeader, AccessPage } from './Site.jsx';
 import { Account } from './Account.jsx';
 import { Information } from './Information.jsx';
@@ -17,11 +17,12 @@ import { UploadModal } from './UploadModal.jsx';
 import { ReplayerView, readReplayFromUrl } from './Replayer.jsx';
 import { decodeReplay } from './replayShare.js';
 import { readShareCodeFromUrl, shortLinkUrl, createShareLink, fetchShareLink, listShareLinks, deleteShareLink, renameShareLink } from './shareLinks.js';
-import { analyzeHand, sessionLabel } from './sessionStats.js';
+import { useSessionImport } from './useSessionImport.js';
 import { SolverView } from './SolverView.jsx';
 import { PlansView } from './PlansView.jsx';
 import { UpgradePrompt } from './UpgradePrompt.jsx';
 import { StatsView } from './StatsView.jsx';
+import './review.css';
 import {
   encodeScenario,
   decodeScenario,
@@ -35,29 +36,7 @@ const THEME_KEY = 'holdem_theme_v1';
 const safeJson = async (r) => { try { return await r.json(); } catch { return null; } };
 
 // hands go up in batches, each body well under the server's cap
-const IMPORT_MAX = 300;
-const IMPORT_CHUNK = 25;
-const IMPORT_CHUNK_BYTES = 400 * 1024;
-function importChunks(items) {
-  const out = [];
-  let cur = [], bytes = 0;
-  for (const it of items) {
-    const size = JSON.stringify(it).length;
-    if (cur.length && (cur.length >= IMPORT_CHUNK || bytes + size > IMPORT_CHUNK_BYTES)) { out.push(cur); cur = []; bytes = 0; }
-    cur.push(it);
-    bytes += size;
-  }
-  if (cur.length) out.push(cur);
-  return out;
-}
-function importResult(saved, duplicates, dropped) {
-  const hands = (n) => `${n} hand${n === 1 ? '' : 's'}`;
-  if (saved && duplicates) return `${hands(saved)} added, ${duplicates} already imported`;
-  if (saved) return `${hands(saved)} added to history`;
-  if (duplicates) return 'Already in your history';
-  if (dropped) return 'Your history is full, nothing was kept';
-  return 'Could not import those hands';
-}
+const ReviewView = React.lazy(() => import('./ReviewView.jsx'));
 const safeFetchJson = async (url) => { try { const r = await fetch(url, { credentials: 'include' }); return r.ok ? await safeJson(r) : null; } catch { return null; } };
 const HISTORY_PAGE = 60;
 
@@ -167,21 +146,21 @@ export default function App() {
   const lastTool = useRef(null);
   const solverDraft = useRef(null);
   const replayDraft = useRef(null);
+  // Reviewing a decision must leave the regular solver and hand builder intact.
+  const reviewTool = useRef(null);
+  const [reviewOrigin, setReviewOrigin] = useState(null);
+  const [reviewSelection, setReviewSelection] = useState({});
   const [replayHand, setReplayHand] = useState(null);
   function loadReplay(hand) {
+    setReviewOrigin(null);
     replayDraft.current = null;
     setReplayHand(hand);
   }
-  const [importReport, setImportReport] = useState(null);
-  const [importing, setImporting] = useState(false);
   const [importAfterLogin, setImportAfterLogin] = useState(false);
   const [showShare, setShowShare] = useState(false);
   const [shareUrl, setShareUrl] = useState('');
   const [sharedToast, flashShared] = useFlash(3600, false);
   const [uploadOpen, setUploadOpen] = useState(false);
-  // the plan's storage cap bounds one import, so a free account isn't invited to
-  // add hands it can't keep; IMPORT_MAX keeps a single upload bounded either way
-  const importCap = Math.min(IMPORT_MAX, plan.saveCap || 25);
   const [importToast, flashImport, setImportToast] = useFlash(3200);
 
   // ── Billing: plan gate, upgrade prompt, return from checkout ──
@@ -199,6 +178,7 @@ export default function App() {
   const accountId = user?.id || user?.email;
   const overCap = user && plan.saved > plan.saveCap;
   const previousOwner = useRef(null);
+  const { start: startReview, close: closeReview, temporary } = useSessionImport(plan, onSaved);
   // Discard reads from an older session or a superseded history refresh.
   const historyVersion = useRef(0);
   const resumed = useRef(false);
@@ -245,20 +225,22 @@ export default function App() {
       clearWorkspace();
       historyVersion.current++;
       setHistoryLoading(false); setHistoryLoadingMore(false); setLinksLoading(false);
-      setImporting(false); setImportToast(null); setNoticeToast(null);
+      closeReview(); setImportToast(null); setNoticeToast(null);
       setSaveModalOpen(false); setLimitPrompt(false); setShareUrl('');
       setFavorite(null); pendingFavorite.current = null;
       solverDraft.current = replayDraft.current = null;
+      reviewTool.current = null;
+      setReviewOrigin(null); setReviewSelection({});
       invalidateStatsHands();
       setReplayHand(null); setHistory([]); setHistoryCursor(null); setLinks(null);
-      setShowHistory(false); setUploadOpen(false); setImportReport(null); setShowShare(false);
+      setShowHistory(false); setUploadOpen(false); setShowShare(false);
       historyLoadedRef.current = limitShownRef.current = false;
       historyInflightRef.current = currentSnapshotRef.current = lastSavedScenarioRef.current = null;
       setPlayers(Array(9).fill(null)); setBoard([]); setPlayerNames(Array(9).fill(null));
       setPot(''); setCallAmt(''); setIntervalChoice(null); setView('home');
     }
     previousOwner.current = accountId;
-  }, [accountId, authLoading, setView, setImportToast, setNoticeToast]);
+  }, [accountId, authLoading, setView, setImportToast, setNoticeToast, closeReview]);
   useEffect(() => {
     if (importAfterLogin && !modalOpen) {
       if (user) setUploadOpen(true);
@@ -266,9 +248,13 @@ export default function App() {
     }
   }, [user, importAfterLogin, modalOpen]);
   useEffect(() => {
-    if (['calc', 'solver', 'replayer', 'stats', 'library'].includes(view)) lastTool.current = view;
+    if (['calc', 'solver', 'replayer', 'stats', 'review', 'library'].includes(view)) lastTool.current = view;
+    if (reviewOrigin && view !== reviewOrigin) {
+      reviewTool.current = null;
+      setReviewOrigin(null);
+    }
     setShowHistory(false); setBoardDeal(null); setPicker(null); setShowShare(false);
-  }, [view]);
+  }, [view, reviewOrigin]);
   // the save response says when a free account is full; prompt once per session
   function noteLimit(data) {
     const lim = data && data.limit;
@@ -566,6 +552,7 @@ export default function App() {
     try {
       const r = await fetch(`/api/searches/${id}`, { method: 'DELETE', credentials: 'include' });
       if (!r.ok) throw new Error('delete failed');
+      temporary?.forget(savedId => savedId === id);
       setFavorite(saved => saved?.id === id ? null : saved);
       invalidateStatsHands(); refreshPlan();
     } catch {
@@ -580,6 +567,10 @@ export default function App() {
     try {
       const r = await fetch('/api/searches', { method: 'DELETE', credentials: 'include' });
       if (!r.ok) throw new Error();
+      if (temporary?.stored.size) {
+        const favorites = new Set(history.filter(h => h.starred).map(h => h.id));
+        temporary.forget(id => !favorites.has(id));
+      }
       invalidateStatsHands(); refreshPlan();
     } catch {
       flashNotice('Could not clear history');
@@ -644,6 +635,24 @@ export default function App() {
     setView(next);
   }
 
+  function openReview(session) {
+    setShowHistory(false);
+    setReviewSelection(old => !session && temporary && old.session === temporary.session.id
+      ? old : { session: session || temporary?.session.id });
+    setView('review');
+  }
+  function reviewInTool(tool, draft) {
+    reviewTool.current = draft;
+    setReviewOrigin(tool);
+    setView(tool);
+  }
+  function replayDecision(row, frame) {
+    const local = temporary && reviewSelection.session === temporary.session.id;
+    const savedId = local ? temporary.stored.get(row.id)?.id : row.id;
+    const hand = { ...row.replay, hero: row.hero, savedId, temporary: !savedId, favorited: !!row.favorite };
+    reviewInTool('replayer', { hand, idx: frame, savedId, favorited: hand.favorited });
+  }
+
   // Persist a replay to history (DB-backed, like a normal saved hand but with
   // isReplay + the full replay payload). hand = { setup, actions, board }.
   async function saveReplayToHistory(hand, summary) {
@@ -683,68 +692,30 @@ export default function App() {
 
   function openUpload() {
     if (!user) { setImportAfterLogin(true); signIn(); return; }
-    if (overCap) { setView('account'); return; }
-    if (!importing) setUploadOpen(true);
-  }
-
-  // Keep the session identifier intact when retrying individual failed chunks.
-  async function onImportConfirm(chosen, meta) {
-    setUploadOpen(false);
-    setImportToast(`Importing ${chosen.length} hand${chosen.length === 1 ? '' : 's'}…`);
-    // one import = one session; each hand carries its own stats so the stats page stays cheap
-    const session = { id: 's' + Date.now().toString(36), label: sessionLabel(meta && meta.fileName), at: new Date().toISOString() };
-    const items = chosen.map((h) => {
-      const seats = (h.replay && h.replay.setup && h.replay.setup.seats) || [];
-      return {
-        handId: h.id || undefined,
-        name: `Hand #${h.number}`,
-        players: seats.map(s => (s.cards && s.cards.length === 2 ? { kind: 'hand', hand: s.cards } : null)),
-        board: (h.replay && h.replay.board) || [],
-        odds: {},
-        isReplay: true,
-        replay: { ...h.replay, session, stats: analyzeHand(h.replay) },
-        favorite: false,
-      };
-    });
-
-    await uploadItems(items);
-  }
-
-  async function uploadItems(items) {
-    if (importing) return;
-    setImporting(true);
-    setImportReport(null);
-    let saved = 0, duplicates = 0, dropped = 0, lastSave = null;
-    const failed = [];
-    for (const chunk of importChunks(items)) {
-      if (accountId !== previousOwner.current) return;
-      try {
-        const r = await fetch('/api/searches/import', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ items: chunk }),
-        });
-        const data = await safeJson(r);
-        if (!r.ok || typeof data?.saved !== 'number') { failed.push(...chunk); continue; }
-        saved += data.saved;
-        duplicates += data.duplicates || 0;
-        dropped += data.dropped || 0;
-        lastSave = data;
-      } catch { failed.push(...chunk); }
+    if (temporary?.progress) {
+      openReview(temporary.session.id);
+      return;
     }
-    if (accountId !== previousOwner.current) return;
-    setImporting(false);
+    setUploadOpen(true);
+  }
+
+  function onScreen(scan) {
+    setUploadOpen(false);
+    openReview(startReview(scan));
+  }
+
+  function onSaved(result) {
     invalidateStatsHands();
-    await refreshHistory();
-    if (accountId !== previousOwner.current) return;
+    refreshHistory();
     refreshPlan();
-    noteLimit(lastSave);
-    setShowHistory(true);
-    if (failed.length || dropped) {
-      setImportToast(null);
-      setImportReport({ saved, duplicates, dropped, failed });
-    } else flashImport(importResult(saved, duplicates, dropped));
+    if (result.error) return;
+    const duplicates = [...result.stored.values()].filter(row => row.duplicate).length;
+    const saved = result.stored.size - duplicates;
+    const added = saved + (saved === 1 ? ' hand' : ' hands');
+    if (!saved) flashImport('Already in your history');
+    else if (duplicates) flashImport(added + ' added, ' + duplicates + ' already imported');
+    else flashImport(added + ' added to history');
+    noteLimit(result);
   }
 
   useEffect(() => {
@@ -1094,7 +1065,8 @@ export default function App() {
     </button>
   );
   const backFromTool = () => {
-    if (view === 'replayer' && replayHand?.fromStats) setView('stats');
+    if (reviewOrigin === view) setView('review');
+    else if (view === 'replayer' && replayHand?.fromStats) setView('stats');
     else if (view === 'replayer' && replayHand?.fromLibrary) setView('library');
     else setView('calc');
   };
@@ -1138,15 +1110,10 @@ export default function App() {
   const sharedOverlays = (
     <>
       {showHistory && view !== 'library' && historyPanel()}
-      {importReport && <div className="import-report" role="alert">
-        <CircleAlert size={20}/><div>{importReport.saved} saved · {importReport.duplicates} duplicate{importReport.duplicates === 1 ? '' : 's'} · {importReport.dropped} over limit · {importReport.failed.length} failed
-          {importReport.failed.length > 0 && <button className="link-btn" onClick={() => uploadItems(importReport.failed)}>Retry failed hands</button>}
-        </div>
-        <button aria-label="Dismiss import report" className="icon-btn" onClick={() => setImportReport(null)}><X size={16}/></button>
-      </div>}
-      {overCap && view !== 'account' && !importReport && <div className="cap-alert">Saving paused. Your history exceeds this plan’s limit. <button className="link-btn" onClick={() => setView('account')}>View storage</button></div>}
+      {overCap && view !== 'account' && <div className="cap-alert">Saving paused. Your history exceeds this plan’s limit. <button className="link-btn" onClick={() => setView('account')}>View storage</button></div>}
       <ShareModal open={showShare} onClose={() => setShowShare(false)} url={shareUrl} short={shareShort} />
-      <UploadModal open={uploadOpen} onClose={() => setUploadOpen(false)} onConfirm={onImportConfirm} maxHands={importCap} used={plan.saved} cap={plan.saveCap} />
+      {uploadOpen && <UploadModal open onClose={() => setUploadOpen(false)} onScreen={onScreen}
+        replacing={temporary && temporary.stored.size < temporary.scan.rows.length} />}
       <UpgradePrompt
         open={limitPrompt}
         cap={plan.saveCap}
@@ -1168,17 +1135,25 @@ export default function App() {
   );
 
   if (view === 'replayer') return <>
-    <ReplayerView header={header} draftRef={replayDraft} onImport={openUpload}
-      initialHand={replayHand} onExit={backFromTool} onSaveToHistory={saveReplayToHistory}
+    <ReplayerView header={header} draftRef={reviewOrigin === view ? reviewTool : replayDraft} onImport={openUpload}
+      initialHand={reviewOrigin === view ? null : replayHand} onExit={backFromTool} onSaveToHistory={saveReplayToHistory}
       onSetFavorite={toggleFavorite} shareShort={shareShort}/>
     {sharedOverlays}
   </>;
   if (view === 'solver') return <>
-    <SolverView header={header} draftRef={solverDraft} onExit={() => setView('calc')} theme={theme}/>
+    <SolverView header={header} draftRef={reviewOrigin === view ? reviewTool : solverDraft} onExit={backFromTool} theme={theme}/>
     {sharedOverlays}
   </>;
   if (view === 'stats' && user) return <>
-    <StatsView header={header} user={user} plan={plan} onImport={openUpload} onUpgrade={() => setView('plans')} onOpenHand={openSavedHand}/>
+    <StatsView header={header} user={user} plan={plan} onImport={openUpload} onUpgrade={() => setView('plans')} onOpenHand={openSavedHand}
+      onNavigate={navigate} onReview={openReview}/>
+    {sharedOverlays}
+  </>;
+  if (view === 'review' && user) return <>
+    <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading review…</div></>}>
+      <ReviewView header={header} account={accountId} temporary={temporary} isPro={isPro} selection={reviewSelection} select={setReviewSelection}
+        onImport={openUpload} navigate={navigate} onReplay={replayDecision} onSolver={draft => reviewInTool('solver', draft)}/>
+    </React.Suspense>
     {sharedOverlays}
   </>;
   if (view !== 'calc') {
@@ -1188,7 +1163,7 @@ export default function App() {
       onGetPro={startCheckout} onCreateAccount={() => signIn({ mode: 'signup' })} onManage={openPortal}
       interval={interval || plan.interval || 'year'} onInterval={setIntervalChoice}/>;
     else if (view === 'demo') page = <DemoPage navigate={navigate}/>;
-    else if (!user && ['stats','library','account'].includes(view)) page = authLoading ? <div className="demo-loader">Loading…</div> : <AccessPage view={view} signIn={signIn} navigate={navigate}/>;
+    else if (!user && ['stats','review','library','account'].includes(view)) page = authLoading ? <div className="demo-loader">Loading…</div> : <AccessPage view={view} signIn={signIn} navigate={navigate}/>;
     else if (view === 'library') page = <main className="site-width library-page">{historyPanel(true)}</main>;
     else if (view === 'account') page = <Account user={user} plan={plan} navigate={navigate}
       manage={async () => { const r = await openPortal(); if (r?.error) flashNotice(r.error); }}

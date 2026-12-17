@@ -678,11 +678,17 @@ describe('save-limit prompt', () => {
     expect(toast()).toHaveTextContent('Stripe is down');
   });
 
-  it('an at-cap PokerNow import prompts as well', async () => {
+  it('prompts only after explicitly saving the last available PokerNow hand', async () => {
+    let saved = 24;
     mockFetch({
       '/api/auth/session': ok({ user: USER }),
-      '/api/billing/status': status(),
-      '/api/searches/import': ok({ saved: 1, duplicates: 0, dropped: 0, limit: AT_CAP.limit }),
+      '/api/billing/status': () => status({ saved }),
+      '/api/searches/import': (url, options) => {
+        const { items } = JSON.parse(options.body);
+        saved += items.length;
+        return ok({ saved: 1, duplicates: 0, dropped: 0, limit: { ...AT_CAP.limit, used: saved, cap: 25 },
+          stored: [{ handId: items[0].handId, id: 'new', duplicate: false }] });
+      },
       '/api/searches': ok({ searches: [] }),
     });
     renderApp();
@@ -692,10 +698,15 @@ describe('save-limit prompt', () => {
     const file = new File([JSON.stringify(pnLog())], 'log.json', { type: 'application/json' });
     fireEvent.change(dialog.querySelector('input[type="file"]'), { target: { files: [file] } });
     fireEvent.click((await screen.findByText('alice')).closest('button'));
+    const picker = await screen.findByRole('button', { name: 'Save hands' });
+    expect(callsTo('/api/searches/import')).toHaveLength(0);
+    expect(prompt()).toBeNull();
+    fireEvent.click(picker);
+    expect(screen.getByText('0 / 1')).toBeInTheDocument();
     const numbers = screen.getByPlaceholderText(/Type a hand number/);
     fireEvent.change(numbers, { target: { value: '1' } });
     fireEvent.keyDown(numbers, { key: 'Enter' });
-    fireEvent.click(screen.getByRole('button', { name: 'Import 1 hand' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save 1 hand' }));
     expect(await screen.findByRole('dialog', { name: 'Your hand history is full' })).toBeInTheDocument();
     expect(bodyOf('/api/searches/import').items).toHaveLength(1);
   });

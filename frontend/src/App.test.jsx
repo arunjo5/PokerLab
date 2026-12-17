@@ -619,14 +619,16 @@ describe('modal hoisting across views', () => {
     expect(screen.getByRole('dialog', { name: 'Import hand history' })).toBeInTheDocument();
   });
 
-  it('completing a replayer import saves each hand as a replay and opens the history drawer', async () => {
-    const posts = [];
+  it('opens review from the replayer and saves only the selected hand without opening history', async () => {
     mockFetch({
       '/api/auth/session': ok({ user: USER }),
-      '/api/searches': (u, o) => {
-        if (((o && o.method) || 'GET') === 'POST') { const b = JSON.parse(o.body); posts.push(...b.items); return ok({ saved: b.items.length, duplicates: 0 }); }
-        return ok({ searches: [] });
-      },
+      '/api/billing/status': ok({ plan: 'free', saveCap: 25, saved: 0 }),
+      '/api/searches/import': (_, { body }) => ok({
+        saved: 1, duplicates: 0, dropped: 0,
+        stored: [{ handId: JSON.parse(body).items[0].handId, id: 'stored-1', duplicate: false }],
+        limit: { plan: 'free', cap: 25, used: 1, atCap: false },
+      }),
+      '/api/searches': ok({ searches: [] }),
     });
     renderApp();
     await findChip();
@@ -634,15 +636,24 @@ describe('modal hoisting across views', () => {
     fireEvent.click(await findChip());
     fireEvent.click(screen.getByRole('button', { name: 'Import hand history' }));
     const dialog = screen.getByRole('dialog', { name: 'Import hand history' });
-    dropPnLog(dialog, pnAbLog([1]));
+    dropPnLog(dialog, pnAbLog([1, 2]));
     fireEvent.click((await screen.findByText('alice')).closest('button'));
-    enterHand(screen.getByPlaceholderText(/Type a hand number/), '1');
-    fireEvent.click(screen.getByRole('button', { name: 'Import 1 hand' }));
-    expect(await screen.findByRole('dialog', { name: 'Hand history' })).toBeInTheDocument();
-    expect(posts).toHaveLength(1);
-    expect(posts[0].isReplay).toBe(true);
-    expect(posts[0].name).toBe('Hand #1');
+    const save = await screen.findByRole('button', { name: 'Save hands' });
     expect(screen.queryByRole('dialog', { name: 'Import hand history' })).toBeNull();
+    expect(callsTo('/api/searches', 'POST')).toHaveLength(0);
+    fireEvent.click(save);
+    const picker = within(screen.getByRole('dialog', { name: 'Save hands' }));
+    enterHand(picker.getByPlaceholderText(/Type a hand number/), '1');
+    fireEvent.click(picker.getByRole('button', { name: 'Save 1 hand' }));
+    expect(await screen.findByText('1 hand added to history')).toBeInTheDocument();
+    const posts = callsTo('/api/searches/import', 'POST');
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(posts[0][1].body)).toMatchObject({
+      preserveExisting: true, items: [{ isReplay: true, name: 'Hand #1' }],
+    });
+    expect(screen.getByRole('heading', { name: 'Session review' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Hand history' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Save hands' })).toBeNull();
   });
 });
 

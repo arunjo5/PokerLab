@@ -130,7 +130,9 @@ describe('PlansView pricing cards and comparison', () => {
     const row = openComparison();
     row('Exploit solver', '—', 'Included');
     row('Session analytics', '—', 'Included');
-    row('Hands per import', '25', '300');
+    row('Session review', 'Top 3 hands', 'All flagged hands');
+    row('Session screening', 'Unlimited', 'Unlimited');
+    expect(screen.queryByText('Hands per import')).toBeNull();
     row('Saved hands', '25', '5,000');
     row('Saved ranges', '3', '200');
     row('Saved solves', '3', '200');
@@ -138,12 +140,12 @@ describe('PlansView pricing cards and comparison', () => {
     row('Permanent short links', '0', '500');
   });
 
-  it('reads all caps from the supplied limits, with a maximum of 300 hands per import', () => {
+  it('keeps session screening unlimited when storage limits change', () => {
     renderPlans({ plan: { ...FREE_PLAN, limits: LIMITS } });
     expectRows(card('Free plan'), freeFeatures(LIMITS));
     expectRows(card('Pro plan'), proFeatures(LIMITS));
     const row = openComparison();
-    row('Hands per import', '300', '300');
+    row('Session screening', 'Unlimited', 'Unlimited');
     row('Saved hands', '1,000', '12,345');
     row('Saved ranges', '9', '42');
     row('Saved solves', '7', '43');

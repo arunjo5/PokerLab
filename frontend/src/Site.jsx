@@ -26,6 +26,13 @@ export function RouteLink({ to, navigate, children, ...rest }) {
 }
 
 const tabs = { calc: 'Calculator', replayer: 'Replayer', solver: 'Solver', stats: 'Analytics', library: 'Library' };
+export function AnalyticsNav({ view, navigate }) {
+  return <nav className="analytics-nav" aria-label="Analytics sections">
+    <RouteLink to="stats" navigate={navigate} aria-current={view === 'stats' ? 'page' : undefined}>Overview</RouteLink>
+    <RouteLink to="review" navigate={navigate} aria-current={view === 'review' ? 'page' : undefined}>Review</RouteLink>
+  </nav>;
+}
+
 export function SiteHeader({ view, navigate, themeToggle, userMenu, user, isPro, onImport, onBack }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
@@ -46,7 +53,7 @@ export function SiteHeader({ view, navigate, themeToggle, userMenu, user, isPro,
       <Brand onClick={() => go('home')} />
       <nav className={'nav-list' + (open ? ' open' : '')} aria-label="Primary">
         {Object.entries(tabs).map(([key,label]) => <button key={key} onClick={() => go(key)}
-          aria-current={view === key ? 'page' : undefined}>{label}</button>)}
+          aria-current={view === key || (key === 'stats' && view === 'review') ? 'page' : undefined}>{label}</button>)}
         <button onClick={() => go('plans')} className={isPro ? '' : 'btn-pro'} aria-current={view === 'plans' ? 'page' : undefined}>Pricing</button>
         <button className="mobile-extra" onClick={() => go('demo')}>Try Pro</button>
         <button className="mobile-extra" onClick={() => go('help')}>Help center</button>
@@ -163,9 +170,9 @@ export function AccessPage({ view, signIn, navigate }) {
   const account = view === 'account';
   return <main className="access-page">
     <PanelsTopLeft size={34}/>
-    <h1>{library ? 'Hand library' : account ? 'Account settings' : 'Session analytics'}</h1>
+    <h1>{library ? 'Hand library' : account ? 'Account settings' : view === 'review' ? 'Session review' : 'Session analytics'}</h1>
     <p>{library ? 'Save hands, revisit replays, and manage your share links across devices.' :
-      account ? 'Sign in to manage your plan and account.' : 'See your results by position and session, then open individual hands in the replayer.'}</p>
+      account ? 'Sign in to manage your plan and account.' : 'Import a session to review key decisions and replay hands. Pro also tracks results by position and session.'}</p>
     <div className="action-row"><button className="action primary" onClick={signIn}>Sign in to continue</button>
       <RouteLink className="action" to="demo" navigate={navigate}>Try Pro</RouteLink>
     </div>

@@ -74,7 +74,7 @@ src/
 │   ├── api/share/                Pro short links: create + list, resolve/rename/delete one
 │   ├── api/ranges/               saved ranges (per-plan cap)
 │   ├── api/solves/               saved solver spots (per-plan cap)
-│   ├── api/stats/                session stats: hand records + stats backfill (Pro)
+│   ├── api/stats/                session review, Pro hand stats and backfill
 │   ├── layout.tsx · page.tsx · providers.tsx · theme.ts
 │   └── globals.css
 ├── components/                   Header, auth (SignInButton, UserMenu), ColorModeToggle
@@ -112,7 +112,7 @@ Prisma models in `prisma/schema.prisma`:
 - `GET /api/searches/[id]` — the full saved hand
 - `DELETE /api/searches` — delete every non-favorite
 - `POST /api/searches` — save a hand (prunes least-recently-used non-favorites past the per-user cap)
-- `POST /api/searches/import` — save up to 25 hands in one request; `(userId, handId)` is unique, so re-importing a log adds nothing. The reply reports `{ saved, duplicates, dropped }`, where `dropped` counts rows written and then pruned past the plan cap
+- `POST /api/searches/import` — optional session saves use `{ items, preserveExisting: true }` with up to 100 distinct hand IDs per request (1 MiB maximum). Each transaction returns `stored` entries with the saved ID, source ID and duplicate status. If new hands would exceed storage, the batch returns 409 without removing earlier hands. Legacy requests without this option retain the 25-item limit and LRU pruning.
 - `PATCH /api/searches/[id]` — toggle favorite, rename, or touch (mark recently used)
 - `DELETE /api/searches/[id]` — delete a hand
 - `GET /api/export` — signed-in hand export. Pass the returned `nextCursor` as `cursor` until it is null. Each page contains up to 100 hands and targets a 3.5 MB response budget.
@@ -130,6 +130,8 @@ Prisma models in `prisma/schema.prisma`:
 - `PATCH /api/solves/[id]` · `DELETE /api/solves/[id]` — rename / delete
 - `GET /api/stats/hands` — imported hands with their stored per-hand stats (Pro; rows never analysed, or analysed by an older stats version, come back with the full replay so the client can re-analyse them)
 - `POST /api/stats/backfill` — store client-computed stats on older imported hands (Pro)
+- `GET /api/stats/review?sessions=1` — list the signed-in player's imports. `?session=<id>&cursor=<id>` pages through that import's original replays without the Pro stats. The browser performs the screening and applies the plan preview limit (3 on Free, unlimited on Pro).
+- `PATCH /api/stats/review` — set or clear a player's flag using `{ id, hero, flagged }`. Updates only that seat in the owned replay's `reviewFlags` JSON. No schema migration is required.
 
 ### Password recovery
 

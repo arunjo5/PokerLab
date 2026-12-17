@@ -1,7 +1,7 @@
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { screen, fireEvent, within } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import fs from 'node:fs';
-import { UploadModal } from './UploadModal.jsx';
+import { renderModal } from './uploadTestHarness.jsx';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -43,13 +43,6 @@ const PN_JSON = JSON.stringify({
   }],
 });
 
-function renderModal() {
-  const onClose = vi.fn();
-  const onConfirm = vi.fn();
-  const utils = render(<UploadModal open onClose={onClose} onConfirm={onConfirm} />);
-  return { ...utils, onClose, onConfirm };
-}
-
 function dropFile(container, text, name = 'hand-history.txt', type = 'text/plain') {
   const file = new File([text], name, { type });
   fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [file] } });
@@ -59,7 +52,7 @@ async function openHands(container, text, pick, name, type) {
   dropFile(container, text, name, type);
   await screen.findByText(/players? in this log/);
   fireEvent.click(screen.getByText(pick).closest('button'));
-  return screen.getByPlaceholderText(/Type a hand number/);
+  return screen.findByPlaceholderText(/Type a hand number/);
 }
 
 // '#n' text matches both a chip and a hand row; keep only the row
@@ -171,11 +164,11 @@ describe('UploadModal hand-history hands', () => {
     expect(stakes.textContent).not.toContain('$');
   });
 
-  it('imports the hero cards from a GGPoker log', async () => {
+  it('saves the hero cards from a GGPoker log', async () => {
     const { container, onConfirm } = renderModal();
     await openHands(container, spec('gg-cash.txt'), 'Hero', 'gg-cash.txt', 'text/plain');
     fireEvent.click(handRow(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Import 1 hand' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save 1 hand' }));
     const [hand] = onConfirm.mock.calls[0][0];
     expect(hand.summary.heroCards).toEqual([card('Ad'), card('Kh')]);
     const { replay } = hand;
@@ -183,11 +176,11 @@ describe('UploadModal hand-history hands', () => {
     expect(replay.setup.seats[replay.hero].cards).toEqual([card('Ad'), card('Kh')]);
   });
 
-  it('imports a tournament hand with its per-seat ante', async () => {
+  it('saves a tournament hand with its per-seat ante', async () => {
     const { container, onConfirm } = renderModal();
     await openHands(container, spec('gg-tourney.txt'), 'Hero', 'gg-tourney.txt', 'text/plain');
     fireEvent.click(handRow(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Import 1 hand' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save 1 hand' }));
     const { replay } = onConfirm.mock.calls[0][0][0];
     expect(replay.setup.antes).toEqual([0, 0, 600, 0]); // big-blind ante, Hero in the bb
     expect(replay.setup.cents).toBe(false);

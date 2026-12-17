@@ -6,7 +6,15 @@ Texas Hold'em analytics: Monte Carlo equity, range analysis, pot odds/MDF, a hea
 
 - Vite + React 18 (JavaScript)
 - The poker engine runs in-browser (Monte Carlo in a Web Worker). Accounts, saved hands, and billing talk to the backend over `/api`.
-- Plan limits (save cap, import cap, library caps) come from `/api/billing/status` and are enforced server-side. `DEFAULT_LIMITS` in `AuthContext.jsx` mirrors them only so the plans page can paint before that call returns.
+- The server enforces storage and library caps and reports them via `/api/billing/status`. Both plans screen the entire file (up to 10 MiB). Storage is separate, with 25 hands on Free and 5,000 on Pro by default.
+
+## Session review
+
+Selecting a player starts a local Web Worker and opens a temporary review. It survives switching tools in the tab. Closing or replacing the session, signing out or reloading clears it. Only explicitly selected hands are sent for storage, in batches of up to 100 hands and 800 KiB. A failed batch can be retried without resending confirmed rows. Saving preserves existing library entries. Unsaved flags live in memory and are included when a new hand is saved.
+
+Under **Analytics → Review** (`/analytics/review`), choose an import and review the selected player's decisions. Imports without a known owner prompt for a player. The browser screens each playable hand, ranks it once by the most significant decision, and excludes absent seats and sit-outs. Automatic picks are study prompts, independent of the eventual winner. Flags are saved by hand and seat, separately from favorites.
+
+Free shows up to three picks per session. Pro includes all picks and on-demand analysis. The UI applies this limit to the user's own replay data using the plan and the API's preview limit. Cash and chips stay separate. Pot odds exclude rake and further betting. Revealed hands are labeled as hindsight. For supported heads-up rivers, Compare EV uses the existing solver worker with the recorded sizing and known cards or an explicitly chosen range. Off-tree actions do not receive an EV estimate.
 
 ## Run locally
 
@@ -115,6 +123,11 @@ frontend/
     ├── sessionStats.js     hero stats + opponent river tendencies from imported replays
     ├── statsHands.js       loads every imported hand for stats and opponent profiles
     ├── StatsView.jsx       Session stats page (Pro)
+    ├── ReviewView.jsx      Session selection, ranked decisions and manual flags
+    ├── reviewSession.js    Replay paging, player identities and hand ranking
+    ├── handReview.js       Decision screening using pre-action replay state
+    ├── DecisionAnalysis.jsx  Equity, range selection and EV comparisons
+    ├── reviewAnalysis.js   River solver setup and decision mapping
     ├── Info.jsx            gold (i) tooltip
     ├── Menu.jsx            themed dropdown
     ├── hooks.js            useFlash (self-clearing toast state)
