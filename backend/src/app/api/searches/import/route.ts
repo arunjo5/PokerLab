@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { readJsonBody, cleanName } from '@/lib/body'
 import { userGate } from '@/lib/gate'
@@ -8,6 +9,7 @@ import { getPlan } from '@/lib/plan'
 // (userId, handId) is unique, so re-importing a log inserts nothing new.
 const MAX_BODY = 1024 * 1024
 const MAX_ITEMS = 25
+const MAX_SESSION_ITEMS = 100
 const MAX_NAME = 200
 const MAX_HAND_ID = 100
 
@@ -50,6 +52,60 @@ function invalid(it: Item): string | null {
   return null
 }
 
+// Explicit saves from a screened session must never evict the user's library.
+// Count and insert in one serializable transaction so concurrent batches can't
+// both claim the last space. Recheck duplicates and capacity on each retry.
+async function saveSessionRows(userId: string, rows: Prisma.SearchCreateManyInput[]) {
+  const handIds = new Set<string>()
+  for (const { handId } of rows) {
+    if (!handId?.trim() || handId.includes('\0') || handIds.has(handId)) {
+      return NextResponse.json({ error: 'Each item needs a unique handId' }, { status: 400 })
+    }
+    handIds.add(handId)
+  }
+
+  const { plan, saveCap: cap } = await getPlan(userId)
+  const limit = (used: number) => ({ plan, cap, used, atCap: used >= cap })
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await prisma.$transaction(async tx => {
+        const used = await tx.search.count({ where: { userId } })
+        if (used > cap) {
+          return NextResponse.json({
+            code: 'over_cap', error: 'History exceeds your plan. Make space before saving.', limit: limit(used),
+          }, { status: 409 })
+        }
+        const select = { id: true, handId: true }
+        const existing = await tx.search.findMany({
+          where: { userId, handId: { in: Array.from(handIds) } }, select,
+        })
+        const ids = new Map(existing.map(row => [row.handId, row.id]))
+        const pending = rows.filter(row => !ids.has(row.handId ?? null))
+        if (used + pending.length > cap) {
+          return NextResponse.json({
+            code: 'history_full', error: 'Select fewer hands or make space before saving.', limit: limit(used),
+          }, { status: 409 })
+        }
+        const inserted = pending.length
+          ? await tx.search.createManyAndReturn({ data: pending, select })
+          : []
+        const added = new Map(inserted.map(row => [row.handId, row.id]))
+        const stored = Array.from(handIds, handId => ({
+          handId, id: ids.get(handId) ?? added.get(handId), duplicate: ids.has(handId),
+        }))
+        return NextResponse.json({
+          saved: inserted.length, duplicates: existing.length, dropped: 0, stored, limit: limit(used + inserted.length),
+        })
+      }, { isolationLevel: 'Serializable' })
+    } catch (error) {
+      // A competing insert can surface as a serialization or unique-key conflict.
+      const code = (error as { code?: string })?.code
+      if (code !== 'P2034' && code !== 'P2002') throw error
+    }
+  }
+  return NextResponse.json({ error: 'History changed while saving. Please retry.' }, { status: 503 })
+}
+
 export async function POST(request: NextRequest) {
   try {
     const who = await userGate(request, 'save')
@@ -57,19 +113,14 @@ export async function POST(request: NextRequest) {
 
     const parsed = await readJsonBody(request, MAX_BODY)
     if (parsed.error) return parsed.error
-    const items = parsed.data?.items
-    if (!Array.isArray(items) || items.length === 0 || items.length > MAX_ITEMS) {
+    const { items, preserveExisting = false } = parsed.data ?? {}
+    const maxItems = preserveExisting ? MAX_SESSION_ITEMS : MAX_ITEMS
+    if (typeof preserveExisting !== 'boolean' || !Array.isArray(items) || items.length === 0 || items.length > maxItems) {
       return NextResponse.json({ error: 'Invalid items' }, { status: 400 })
     }
     for (const it of items) {
       const bad = invalid(it)
       if (bad) return NextResponse.json({ error: bad }, { status: 400 })
-    }
-
-    const { plan, saveCap, hasCustomer } = await getPlan(who.userId)
-    // A downgrade must never let the next auto-save prune the entire Pro archive.
-    if (plan === 'free' && hasCustomer && await prisma.search.count({ where: { userId: who.userId } }) > saveCap) {
-      return NextResponse.json({ code: 'over_cap', error: 'History exceeds your plan. Export your hands and make space before saving.' }, { status: 409 })
     }
 
     // Spread timestamps so history keeps the order the hands were played in.
@@ -88,6 +139,14 @@ export async function POST(request: NextRequest) {
       createdAt: new Date(base + i),
       lastAccessedAt: new Date(base + i),
     }))
+
+    if (preserveExisting) return await saveSessionRows(who.userId, rows)
+
+    const { plan, saveCap, hasCustomer } = await getPlan(who.userId)
+    // A downgrade must never let the next auto-save prune the entire Pro archive.
+    if (plan === 'free' && hasCustomer && await prisma.search.count({ where: { userId: who.userId } }) > saveCap) {
+      return NextResponse.json({ code: 'over_cap', error: 'History exceeds your plan. Export your hands and make space before saving.' }, { status: 409 })
+    }
 
     const inserted = await prisma.search.createManyAndReturn({
       data: rows, skipDuplicates: true, select: { id: true },

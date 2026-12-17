@@ -2559,6 +2559,29 @@ input[type='number']::-webkit-inner-spin-button { -webkit-appearance: none; marg
    ── Upload PokerNow Log modal ───────────────────────────────────
    ════════════════════════════════════════════════════════════════ */
 .upload-modal { width: 540px; }
+.save-hands.share-modal {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+}
+.save-hands .share-body { min-height: 0; overflow: auto; padding-bottom: 14px; }
+.save-hands .share-body > * { flex-shrink: 0; }
+.save-hands .upload-entry { max-height: 84px; overflow-y: auto; }
+.save-hands .upload-hands { display: flex; flex-direction: column; flex-shrink: 1; min-height: 70px; }
+.save-hands .rv-paging { padding: 0 4px; border-top: 0; }
+.save-hands .upload-foot { border-top: 1px solid var(--border); padding: 12px 22px; }
+.save-hands .upload-label, .save-hands .upload-bulk { flex-wrap: wrap; }
+.save-hands .upload-bulk .reset-link { font-size: 12px; color: var(--text-dim); }
+.save-hands .upload-bulk .reset-link:hover { color: var(--gold); }
+.save-hands .upload-foot .btn { min-height: 40px; font-size: 14px; }
+@media (max-width: 440px) {
+  .save-hands .share-head, .save-hands .share-body, .save-hands .upload-foot { padding-inline: 15px; }
+  .save-hands .upload-foot-info { display: none; }
+}
+@media (max-height: 440px) {
+  .save-hands .auth-sub { display: none; }
+}
 
 /* Drag-and-drop zone */
 .upload-dropzone {

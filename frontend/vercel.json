@@ -9,6 +9,10 @@
       "destination": "/index.html"
     },
     {
+      "source": "/analytics/review",
+      "destination": "/index.html"
+    },
+    {
       "source": "/:page(calculator|replayer|solver|pricing|analytics|library|demo|privacy|terms|help|contact|about|account|updates)",
       "destination": "/index.html"
     }

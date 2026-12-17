@@ -4,10 +4,11 @@ import { RouteLink } from './Site.jsx';
 
 const sections = {
   help: ['Help center', [
-    ['Import a session', 'Sign in, choose Import in the navigation or Import hand history in your account menu, then select your file. Pick your player name, select hands by number or range, and confirm the import. Open Library to replay a hand.'],
+    ['Import a session', 'Sign in, choose Import in the navigation or Import hand history in your account menu, then select your file. Pick your player to screen every hand you played. Use Save hands to keep a selection by flag, number or range. Files can be up to 10 MB.'],
     ['PokerNow', 'Download the game log from your table as a CSV or JSON file. Keep the original player names and action order so PokerLab can reconstruct the hand.'],
     ['PokerStars and GGPoker', 'Export English-language Texas Hold’em hand histories as plain text (.txt). Use the original hand history, including the header and summary. Tournament summaries alone don’t contain the action.'],
-    ['Check your import', 'A hand may be skipped if the file is incomplete or the chips don’t add up. PokerLab checks hand IDs for duplicates. If an upload fails, retry the failed hands from the import summary.'],
+    ['Check your import', 'A hand may be skipped if the file is incomplete or the chips don’t add up. PokerLab checks hand IDs for duplicates. If a save fails, retry the remaining hands from Session review.'],
+    ['Review a session', 'Open Analytics and select Review. PokerLab screens the hands you played for large calls, folds, unusual bets and possible missed value. Flags are study prompts. They don’t establish that you made a mistake. Use All hands to flag other hands for later. Free shows up to three picks per session. Pro adds the full queue and deeper analysis.'],
     ['Calculate equity', 'Select any two seats and choose hole cards or ranges. Deal the flop, turn and river to update equity. For pot odds, enter the pot before the opponent’s bet and how much you need to call.'],
     ['Study the river', 'In Solver, set five board cards, both players’ holdings, the pot and effective stack. Select the bet sizes you want to study. Results apply to that heads-up river and the selected sizes. The exploit solver models the opponent’s first river decision.'],
     ['Recover your account', 'For username accounts, generate a one-time code in Account settings before you need it. Use Forgot password at sign-in with that code. If you signed up through Google, use Continue with Google.'],
@@ -19,6 +20,7 @@ const sections = {
     ['Limits of the analysis', 'Results depend on the ranges, bet sizes and observations you provide. Small samples carry more uncertainty. PokerLab is designed for study away from the table.'],
   ]],
   updates: ['What’s new', [
+    ['Session review', 'Screen the entire session and save the hands you want to keep. Free shows your top three key hands. Pro adds every flagged decision and deeper analysis.'],
     ['Sample sessions', 'Try the exploit solver, compare sessions and replay hands without signing in.'],
     ['A shared workspace', 'Each tool has its own address. Switch between tools, pricing and your hand library while keeping your current setup.'],
     ['More control over your hands', 'Export saved hands, preview shared cards, and hide player names before sharing. Analytics separates cash results from tournament chips.'],
@@ -29,7 +31,7 @@ const sections = {
   ]],
   privacy: ['Privacy', [
     ['Browser and account data', 'The calculator and solver run in your browser. This device remembers your theme, calculator seat names and basic account preferences. Temporary setup data can stay in the tab while you sign in or manage billing.'],
-    ['Saved hands', 'When signed in, completed calculator scenarios can save automatically. PokerLab stores saved hands, imports, ranges, solves and links in your account. Imported hands may include player names, actions, stacks and known cards. Import only data you have permission to use.'],
+    ['Saved hands', 'When signed in, completed calculator scenarios can save automatically. Session screening runs in your browser. Only hands you choose to save from the file are added to your account. Imported hands may include player names, actions, stacks and known cards. Import only data you have permission to use.'],
     ['Sharing', 'Anyone who has a link can view its contents. Hiding names removes them from the shared version. A standard link carries its own hand data and cannot be revoked. You can delete a Pro short link from the Links tab. Copies already made can remain available.'],
     ['Service providers', 'PokerLab uses Vercel for hosting, Neon for database storage and Upstash for rate limiting. Google handles optional Google sign-in. Stripe processes subscription payments. PokerLab stores subscription status and Stripe identifiers.'],
     ['Your controls', 'Use Library to review and delete saved hands or links. Account settings lets you export hands. Older hands may be replaced when the plan limit is reached. Clearing browser site data removes local preferences.'],

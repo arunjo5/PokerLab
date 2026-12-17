@@ -1,6 +1,6 @@
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { screen, fireEvent, within } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { UploadModal } from './UploadModal.jsx';
+import { renderModal } from './uploadTestHarness.jsx';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -27,13 +27,6 @@ const rosterLog = () => ({
 
 const NUMS51 = Array.from({ length: 51 }, (_, i) => i + 1);
 
-function renderModal() {
-  const onClose = vi.fn();
-  const onConfirm = vi.fn();
-  const utils = render(<UploadModal open onClose={onClose} onConfirm={onConfirm} />);
-  return { ...utils, onClose, onConfirm };
-}
-
 function dropFile(container, contents, name = 'log.json', type = 'application/json') {
   const data = typeof contents === 'string' ? contents : JSON.stringify(contents);
   const file = new File([data], name, { type });
@@ -44,7 +37,7 @@ async function openHands(container, logData, pick = 'bob') {
   dropFile(container, logData);
   await screen.findByText(/players? in this log/);
   fireEvent.click(screen.getByText(pick).closest('button'));
-  return screen.getByPlaceholderText(/Type a hand number/);
+  return screen.findByPlaceholderText(/Type a hand number/);
 }
 
 const chips = () => screen.queryAllByLabelText(/^Remove hand /)
@@ -142,8 +135,13 @@ describe('UploadModal player select', () => {
   });
 
   it('picking a player filters to their hands with name and range in the header', async () => {
-    const { container } = renderModal();
+    const { container, onScreen, onConfirm } = renderModal();
     await openHands(container, rosterLog(), 'bob');
+    const [scan] = onScreen.mock.calls[0];
+    expect(scan).toMatchObject({ fileName: 'log.json', heroLabel: 'bob', isAll: false, total: 3, skipped: 0 });
+    expect(scan.report.absent).toBe(1);
+    expect(scan.rows.map(h => h.number)).toEqual([1, 3]);
+    expect(onConfirm).not.toHaveBeenCalled();
     expect(screen.getByText('bob')).toBeInTheDocument();
     expect(screen.getByText(/· 2 hands/)).toBeInTheDocument();
     expect(screen.getByText('#1–#3')).toBeInTheDocument();
@@ -162,16 +160,18 @@ describe('UploadModal player select', () => {
     expect(screen.getByText('Hand #999 not in this log.')).toBeInTheDocument();
   });
 
-  it('Change returns to the player list and clears the selection state', async () => {
-    const { container } = renderModal();
+  it('cancelling the save and screening a different player clears the selection', async () => {
+    const { container, onConfirm } = renderModal();
     const input = await openHands(container, rosterLog(), 'bob');
     enter(input, '1');
     enter(input, '999');
     fireEvent.change(input, { target: { value: '9' } });
     expect(chips()).toEqual([1]);
-    fireEvent.click(screen.getByText('Change'));
-    expect(screen.getByText(/players in this log/)).toBeInTheDocument();
-    fireEvent.click(screen.getByText('bob').closest('button'));
+    fireEvent.click(screen.getByText('Cancel'));
+    expect(onConfirm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Reopen upload'));
+    await openHands(container, rosterLog(), 'alice');
+    expect(handRow(2)).toBeTruthy();
     expect(chips()).toEqual([]);
     expect(screen.getByPlaceholderText(/Type a hand number/)).toHaveValue('');
     expect(screen.queryByText(/not in/)).toBeNull();
@@ -180,6 +180,48 @@ describe('UploadModal player select', () => {
 });
 
 describe('UploadModal hand selection', () => {
+  it('screens 2,000 hands before applying the Free storage cap, including hands beyond the first page', async () => {
+    const { container, onScreen, onConfirm } = renderModal(25);
+    const input = await openHands(container, abLog(Array.from({ length: 2000 }, (_, i) => i + 1)));
+    const [scan] = onScreen.mock.calls[0];
+    expect(scan.rows).toHaveLength(2000);
+    expect(new Set(scan.rows.map(h => h.id)).size).toBe(2000);
+    expect(onConfirm).not.toHaveBeenCalled();
+    fireEvent.click(handRow(1));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(handRow(61));
+    enter(input, '1978-2000');
+    expect(chips()).toHaveLength(25);
+    expect(input).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save 25 hands' }));
+    const [picked] = onConfirm.mock.calls[0];
+    expect(picked).toEqual([scan.rows[0], scan.rows[60], ...scan.rows.slice(-23)]);
+  });
+
+  it('still reaches the end of a session containing malformed records', async () => {
+    const { container, onScreen } = renderModal(25);
+    const log = abLog([1, 2, 3]);
+    log.hands[1].players[0].name = {};
+    log.hands.splice(1, 0, null);
+    await openHands(container, log);
+    const [scan] = onScreen.mock.calls[0];
+    expect(scan.rows.map(r => r.number)).toEqual([1, 3]);
+    expect(scan.total).toBe(3);
+    expect(scan.skipped).toBe(1);
+  });
+
+  it('keeps repeated hand numbers individually selectable', async () => {
+    const { container, onConfirm } = renderModal();
+    const log = abLog([1, 1]);
+    log.hands[0].id = 'first';
+    log.hands[1].id = 'second';
+    await openHands(container, log);
+    const buttons = container.querySelectorAll('button.upload-hand-row');
+    fireEvent.click(buttons[1]);
+    fireEvent.click(screen.getByRole('button', { name: 'Save 1 hand' }));
+    expect(onConfirm.mock.calls[0][0].map(h => h.handId)).toEqual(['second']);
+  });
+
   it('adds chips in entry order and silently skips duplicates', async () => {
     const { container } = renderModal();
     const input = await openHands(container, abLog([80, 100, 183]));
@@ -254,10 +296,10 @@ describe('UploadModal hand selection', () => {
     expect(screen.getByText('0 / 50')).toBeInTheDocument();
   });
 
-  it('Select all on 51 hands keeps the 50 most recent, shown ascending', async () => {
+  it('Select latest on 51 hands keeps the 50 most recent, shown ascending', async () => {
     const { container } = renderModal();
     await openHands(container, abLog(NUMS51));
-    fireEvent.click(screen.getByText('Select all'));
+    fireEvent.click(screen.getByText('Select latest 50'));
     expect(chips()).toEqual(NUMS51.slice(1)); // 2..51
     expect(screen.getByText('Added the 50 most recent of 51 hands (max 50).')).toBeInTheDocument();
   });
@@ -265,7 +307,7 @@ describe('UploadModal hand selection', () => {
   it('enforces the cap on rows and the chip input but still allows deselection', async () => {
     const { container } = renderModal();
     await openHands(container, abLog(NUMS51));
-    fireEvent.click(screen.getByText('Select all'));
+    fireEvent.click(screen.getByText('Select latest 50'));
     const input = screen.getByPlaceholderText('Maximum 50 reached');
     expect(input).toBeDisabled();
     expect(handRow(1)).toHaveStyle('opacity: 0.45');
@@ -280,7 +322,7 @@ describe('UploadModal hand selection', () => {
   it('stops a batch at the cap without validating the remaining tokens', async () => {
     const { container } = renderModal();
     await openHands(container, abLog(NUMS51));
-    fireEvent.click(screen.getByText('Select all'));
+    fireEvent.click(screen.getByText('Select latest 50'));
     fireEvent.click(screen.getByLabelText('Remove hand 2'));
     const input = screen.getByPlaceholderText(/Add another/);
     enter(input, '1 999');
@@ -291,12 +333,12 @@ describe('UploadModal hand selection', () => {
     expect(screen.queryByText(/not in/)).toBeNull(); // 999 was never validated
   });
 
-  it('disables Import at zero and passes the chosen hand objects in chip order', async () => {
+  it('disables Save at zero and passes the chosen hand objects in chip order', async () => {
     const { container, onConfirm } = renderModal();
     const input = await openHands(container, abLog([80, 100, 183]));
-    expect(screen.getByRole('button', { name: 'Import hands' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save hands' })).toBeDisabled();
     enter(input, '183 80');
-    fireEvent.click(screen.getByRole('button', { name: 'Import 2 hands' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save 2 hands' }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
     const arg = onConfirm.mock.calls[0][0];
     expect(arg.map((h) => h.number)).toEqual([183, 80]);
@@ -305,15 +347,13 @@ describe('UploadModal hand selection', () => {
   });
 
   it('reopening the modal resets to a clean drop phase', async () => {
-    const onClose = vi.fn();
-    const onConfirm = vi.fn();
-    const { container, rerender } = render(<UploadModal open onClose={onClose} onConfirm={onConfirm} />);
+    const { container } = renderModal();
     const input = await openHands(container, abLog([80]));
     enter(input, '80');
     expect(chips()).toEqual([80]);
-    rerender(<UploadModal open={false} onClose={onClose} onConfirm={onConfirm} />);
+    fireEvent.click(screen.getByText('Cancel'));
     expect(screen.queryByRole('dialog')).toBeNull();
-    rerender(<UploadModal open onClose={onClose} onConfirm={onConfirm} />);
+    fireEvent.click(screen.getByText('Reopen upload'));
     expect(screen.getByText(/Drag a log here/)).toBeInTheDocument();
     expect(chips()).toEqual([]);
   });

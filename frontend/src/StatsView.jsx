@@ -3,6 +3,7 @@ import { aggregate, resultUnits, sessionKey, sessionName, handLabel, cumulativeN
 import { loadStatsHands, cachedStatsHands, useStatsRevision } from './statsHands.js';
 import { Info } from './Info.jsx';
 import { Menu } from './Menu.jsx';
+import { AnalyticsNav } from './Site.jsx';
 
 const plural = (n, one, many) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 function money(n, unit) {
@@ -153,7 +154,7 @@ export function StatsView(props) {
   return <StatsContent key={`${account}:${props.plan.plan}:${revision}`} {...props} account={account} />;
 }
 
-function StatsContent({ header, onExit, onNavigate, themeToggle, userMenu, account: key, user, plan, onUpgrade, onOpenHand, onImport }) {
+function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userMenu, account: key, user, plan, onUpgrade, onOpenHand, onImport }) {
   const isPro = plan.plan === 'pro';
   const [items, setItems] = useState(() => cachedStatsHands(key));
   const [progress, setProgress] = useState(null);
@@ -219,6 +220,7 @@ function StatsContent({ header, onExit, onNavigate, themeToggle, userMenu, accou
       </div>}
 
       <div className="stats">
+        {onReview && <AnalyticsNav view="stats" navigate={to => to === 'review' ? onReview(filtering ? sessionFilter : null) : onNavigate(to)} />}
         <div className="stats-head">
           <div>
             <h1 className="stats-title">Session stats</h1>
@@ -254,7 +256,8 @@ function StatsContent({ header, onExit, onNavigate, themeToggle, userMenu, accou
           <div className="stats-empty">
             <div className="stats-empty-title">Session stats is a Pro feature</div>
             <div className="stats-empty-sub">Track VPIP, PFR and 3-bet frequency, compare results by position and replay your biggest hands.</div>
-            <button className="btn btn-primary" onClick={onUpgrade}>See Pro</button>
+            {onReview && <button className="btn btn-primary" onClick={() => onReview(null)}>Review up to 3 hands per session for free</button>}
+            <button className="btn" onClick={onUpgrade}>See Pro</button>
           </div>
         ) : error ? (
           <div className="stats-empty">

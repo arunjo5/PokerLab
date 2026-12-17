@@ -48,7 +48,7 @@ function seatOrder(players, dealerSeat) {
   return phys.slice(i).concat(phys.slice(0, i));
 }
 
-function convertHand(h, heroId) {
+export function convertHand(h, heroId, roster) {
   if (h.gameType && h.gameType !== 'th') return null; // Hold'em only
   const players = h.players || [];
   if (players.length < 2) return null;
@@ -81,6 +81,7 @@ function convertHand(h, heroId) {
     const p = bySeat.get(physSeat);
     return {
       name: p.name || '',
+      ...(p.sittingOut || p.sitOut || p.dealtIn === false ? { sittingOut: true } : {}),
       stack: p.stack || 0,
       pos: labels[i],
       cards: cardsBySeat.get(physSeat) || null,
@@ -223,25 +224,36 @@ function convertHand(h, heroId) {
       potLabel: winTotal ? `${money(winTotal, setup)} pot` : null,
       runTwice: !!board2,
     },
-    replay: { setup, actions, board, board2, won: wonBySeat, runResults, hero: heroIdx == null ? null : heroIdx },
+    replay: { setup, actions, board, board2, won: wonBySeat, runResults, hero: heroIdx == null ? null : heroIdx,
+      ...(heroId != null && heroIdx == null && { heroAbsent: true }),
+      ...(roster && { roster: order.map(phys => {
+        const id = bySeat.get(phys).id;
+        if (id == null) return null;
+        if (!roster.has(id)) roster.set(id, roster.size);
+        return roster.get(id);
+      }) }),
+    },
   };
+}
+
+// The roster, progress total and screening worker count the same deals.
+export function isHoldemDeal(hand) {
+  return (!hand?.gameType || hand.gameType === 'th') && Array.isArray(hand?.players) && hand.players.length >= 2;
 }
 
 // Distinct players + how many hands each was dealt into; names can change, so keep the most-used.
 export function rosterFromHands(rawHands) {
   const byId = new Map();
   for (const h of rawHands) {
-    if (h.gameType && h.gameType !== 'th') continue;
-    const ps = Array.isArray(h.players) ? h.players : [];
-    if (ps.length < 2) continue;
+    if (!isHoldemDeal(h)) continue;
     const seen = new Set();
-    for (const p of ps) {
+    for (const p of h.players) {
       if (!p || p.id == null || seen.has(p.id)) continue;
       seen.add(p.id);
       let rec = byId.get(p.id);
       if (!rec) { rec = { id: p.id, count: 0, names: new Map() }; byId.set(p.id, rec); }
       rec.count++;
-      const nm = (p.name || '').trim();
+      const nm = typeof p.name === 'string' ? p.name.trim() : '';
       if (nm) rec.names.set(nm, (rec.names.get(nm) || 0) + 1);
     }
   }
@@ -273,9 +285,11 @@ export function convertHandsFor(rawHands, heroId) {
 // Every convertible hand, pivoted around the exporter — for importing without a player filter.
 export function convertAllHands(rawHands, pivotId) {
   const out = [];
+  // Distinguish players with the same display name if the log has no owner.
+  const roster = pivotId == null ? new Map() : null;
   for (const h of rawHands || []) {
     try {
-      const conv = convertHand(h, pivotId);
+      const conv = convertHand(h, pivotId, roster);
       if (conv) out.push(conv);
     } catch {
       // skip an unparseable hand, keep the rest
@@ -296,7 +310,7 @@ export function parsePokerNowLog(jsonText) {
     throw new Error('NOT_POKERNOW');
   }
   return {
-    exportHeroId: data.playerId || null,
+    exportHeroId: data.playerId ?? null,
     players: rosterFromHands(data.hands),
     rawHands: data.hands,
   };

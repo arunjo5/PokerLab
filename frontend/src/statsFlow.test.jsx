@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import App from './App.jsx';
 import { AuthProvider } from './AuthContext.jsx';
@@ -63,20 +63,40 @@ function dropPnLog(scope, log, name = 'friday-cash.json') {
   const file = new File([JSON.stringify(log)], name, { type: 'application/json' });
   fireEvent.change(scope.querySelector('input[type="file"]'), { target: { files: [file] } });
 }
-const enterHand = (input, v) => {
-  fireEvent.change(input, { target: { value: v } });
-  fireEvent.keyDown(input, { key: 'Enter' });
-};
 
-// menu -> upload modal -> pick alice -> queue the given hand numbers -> Import
-async function importHands(nums, fileName) {
+async function saveHands(nums, fileName) {
+  mockFetch({
+    '/api/auth/session': ok({ user: nextUser() }),
+    '/api/billing/status': ok({ plan: 'free', saveCap: 25, saved: 0 }),
+    '/api/searches/import': (_, { body }) => {
+      const { items } = JSON.parse(body);
+      return ok({
+        saved: items.length, duplicates: 0, dropped: 0,
+        stored: items.map(({ handId }, i) => ({ handId, id: 'stored-' + i, duplicate: false })),
+        limit: { plan: 'free', cap: 25, used: items.length, atCap: false },
+      });
+    },
+    '/api/searches': ok({ searches: [] }),
+  });
+  renderApp();
   fireEvent.click(await findChip());
   fireEvent.click(screen.getByRole('button', { name: 'Import hand history' }));
   const dialog = screen.getByRole('dialog', { name: 'Import hand history' });
   dropPnLog(dialog, pnAbLog(nums), fileName);
   fireEvent.click((await screen.findByText('alice')).closest('button'));
-  enterHand(screen.getByPlaceholderText(/Type a hand number/), nums.join(' '));
-  fireEvent.click(screen.getByRole('button', { name: `Import ${nums.length} hand${nums.length === 1 ? '' : 's'}` }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Save hands' }));
+  const picker = within(screen.getByRole('dialog', { name: 'Save hands' }));
+  fireEvent.click(picker.getByRole('button', { name: 'Select all' }));
+  expect(callsTo('/api/searches', 'POST')).toHaveLength(0);
+  const count = `${nums.length} hand${nums.length === 1 ? '' : 's'}`;
+  fireEvent.click(picker.getByRole('button', { name: 'Save ' + count }));
+  await screen.findByText(count + ' added to history');
+  const posts = callsTo('/api/searches/import', 'POST');
+  expect(posts).toHaveLength(1);
+  const { items, preserveExisting } = JSON.parse(posts[0][1].body);
+  expect(preserveExisting).toBe(true);
+  expect(items).toHaveLength(nums.length);
+  return items;
 }
 
 beforeEach(() => {
@@ -123,32 +143,25 @@ describe('import pipeline carries the hero seat and the file name', () => {
     expect(convertAllHands([spreadHand()], 'p_bob')[0].replay.hero).toBe(0);
   });
 
-  it('UploadModal hands the file name back with the chosen hands', async () => {
-    const onConfirm = vi.fn();
-    const { container } = render(<UploadModal open onClose={vi.fn()} onConfirm={onConfirm} />);
-    dropPnLog(container, pnAbLog([7]), 'friday-cash.json');
+  it('UploadModal hands the screened rows and file name back without a network request', async () => {
+    const onScreen = vi.fn();
+    const { container } = render(<UploadModal open onClose={vi.fn()} onScreen={onScreen} />);
+    const log = pnAbLog([7]);
+    log.hands[0].id = 'pn-7';
+    dropPnLog(container, log, 'friday-cash.json');
     fireEvent.click((await screen.findByText('alice')).closest('button'));
-    enterHand(screen.getByPlaceholderText(/Type a hand number/), '7');
-    fireEvent.click(screen.getByRole('button', { name: 'Import 1 hand' }));
-    expect(onConfirm.mock.calls[0][1]).toEqual({ fileName: 'friday-cash.json' });
+    await waitFor(() => expect(onScreen).toHaveBeenCalledTimes(1));
+    expect(onScreen.mock.calls[0][0]).toMatchObject({
+      fileName: 'friday-cash.json', heroLabel: 'alice', rows: [{ handId: 'pn-7', replay: { hero: 0 } }],
+    });
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 });
 
 describe('an import tags every hand with one session and its own stats', () => {
   it('stamps a shared session and per-hand stats onto each saved replay', async () => {
-    const posts = [];
-    mockFetch({
-      '/api/auth/session': ok({ user: nextUser() }),
-      '/api/searches': (u, o) => {
-        if (((o && o.method) || 'GET') === 'POST') { const b = JSON.parse(o.body); posts.push(...b.items); return ok({ saved: b.items.length, duplicates: 0 }); }
-        return ok({ searches: [] });
-      },
-    });
     const before = new Date().toISOString();
-    renderApp();
-    await findChip();
-    await importHands([1, 2], 'friday-cash.json');
-    await waitFor(() => expect(posts).toHaveLength(2));
+    const posts = await saveHands([1, 2], 'friday-cash.json');
 
     const sessions = posts.map(p => p.replay.session);
     expect(sessions[0].id).toMatch(/^s[0-9a-z]+$/);
@@ -164,18 +177,7 @@ describe('an import tags every hand with one session and its own stats', () => {
   });
 
   it('labels the session null when the log arrived without a usable name', async () => {
-    const posts = [];
-    mockFetch({
-      '/api/auth/session': ok({ user: nextUser() }),
-      '/api/searches': (u, o) => {
-        if (((o && o.method) || 'GET') === 'POST') { const b = JSON.parse(o.body); posts.push(...b.items); return ok({ saved: b.items.length, duplicates: 0 }); }
-        return ok({ searches: [] });
-      },
-    });
-    renderApp();
-    await findChip();
-    await importHands([1], '.json');
-    await waitFor(() => expect(posts).toHaveLength(1));
+    const posts = await saveHands([1], '.json');
     expect(posts[0].replay.session.label).toBeNull();
   });
 });

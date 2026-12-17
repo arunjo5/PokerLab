@@ -1,0 +1,32 @@
+.decision-analysis {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  padding-top: 15px;
+  border-top: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.decision-analysis > p, .da-results p { margin: 0; font-size: 12px; line-height: 1.55; color: var(--text-soft); }
+.decision-analysis .link-btn { cursor: pointer; }
+.da-row {
+  display: flex;
+  width: 100%;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+.da-row strong { color: var(--text); font-weight: 600; }
+.da-side { display: inline-flex; align-items: center; gap: 4px; }
+.da-side .card-chip:first-child { margin-left: 4px; }
+.da-results { width: 100%; border-top: 1px solid var(--border); margin-top: 3px; padding-top: 9px; }
+.da-results .da-row { padding: 3px 0; }
+.da-results .da-row:first-child { color: var(--gold); margin-bottom: 4px; }
+.da-results p { margin-top: 6px; }
+.da-buttons { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
+.da-buttons .btn { padding: 9px 11px; }
+.da-buttons:empty { display: none; }

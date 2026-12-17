@@ -1,6 +1,6 @@
-import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
-import { UploadModal } from './UploadModal.jsx';
+import { screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect } from 'vitest';
+import { renderModal } from './uploadTestHarness.jsx';
 
 // three heads-up hands, tim vs bob; the download is newest first
 const LOG3 = `entry,at,order
@@ -93,13 +93,6 @@ const LOG1 = `entry,at,order
 "The player ""bob @ uhK9pElohE"" requested a seat.",2026-05-25T05:43:16.372Z,177968779637200
 `;
 
-function renderModal() {
-  const onClose = vi.fn();
-  const onConfirm = vi.fn();
-  const utils = render(<UploadModal open onClose={onClose} onConfirm={onConfirm} />);
-  return { ...utils, onClose, onConfirm };
-}
-
 function dropFile(container, text, name = 'log.csv', type = 'text/csv') {
   const file = new File([text], name, { type });
   fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [file] } });
@@ -109,7 +102,7 @@ async function openHands(container, text, pick, name, type) {
   dropFile(container, text, name, type);
   await screen.findByText(/players? in this log/);
   fireEvent.click(screen.getByText(pick).closest('button'));
-  return screen.getByPlaceholderText(/Type a hand number/);
+  return screen.findByPlaceholderText(/Type a hand number/);
 }
 
 // '#n' text matches both a chip and a hand row; keep only the row
@@ -189,20 +182,23 @@ describe('UploadModal csv hands', () => {
     expect(screen.getByText('#1–#3')).toBeInTheDocument();
     expect([1, 2, 3].map(handRow).every(Boolean)).toBe(true);
 
-    fireEvent.click(screen.getByText('Change'));
-    fireEvent.click(screen.getByText('bob').closest('button'));
+    fireEvent.click(screen.getByText('Cancel'));
+    fireEvent.click(screen.getByText('Reopen upload'));
+    await openHands(container, LOG3, 'bob');
     expect(screen.getByText(/· 3 hands/)).toBeInTheDocument();
     expect([1, 2, 3].map(handRow).every(Boolean)).toBe(true);
   });
 
-  it('imports the "Your hand is" cards onto the player you picked', async () => {
+  it('saves the source ID and the "Your hand is" cards for the player you picked', async () => {
     const { container, onConfirm } = renderModal();
     await openHands(container, LOG1, 'tim');
     fireEvent.click(handRow(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Import 1 hand' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save 1 hand' }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
     const [hand] = onConfirm.mock.calls[0][0];
     expect(hand.number).toBe(1);
+    expect(hand.handId).toBe('9z8nlnggmgl0');
+    expect(hand.id).toMatch(/^local-/);
     const { replay } = hand;
     expect(replay.setup.seats[replay.hero].name).toBe('tim');
     expect(replay.setup.seats[replay.hero].cards).toEqual([{ v: '8', s: 'h' }, { v: '8', s: 's' }]);

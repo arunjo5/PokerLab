@@ -55,6 +55,8 @@ function buildCombos(rangeKeys, board, restrictIds) {
 function buildTree(spot) {
   const onSizes = spot.betSizes.filter((b) => b.on);
   const S = spot.stack;
+  // Imported spots can have fractional BB bets. Round to their chip unit.
+  const unit = Number.isFinite(spot.chipsPerBb) && spot.chipsPerBb > 0 ? spot.chipsPerBb : 1;
 
   let repId = null, repPct = 75, bestD = Infinity;
   for (const b of onSizes) { const d = Math.abs(b.pct - 75); if (d < bestD) { bestD = d; repId = b.id; repPct = b.pct; } }
@@ -69,7 +71,7 @@ function buildTree(spot) {
     const acts = [], amts = [];
     const seen = new Set();
     for (const b of onSizes) {
-      let amt = Math.round(pot * b.pct / 100);
+      let amt = Math.round(pot * b.pct / 100 * unit) / unit;
       if (amt >= rem) amt = rem;
       if (amt <= 0) continue;
       if (seen.has(amt)) continue;
@@ -93,7 +95,7 @@ function buildTree(spot) {
       const ninv = inv.slice(); ninv[toAct] += amt;
       children.push(buildFacing(1 - toAct, pot + amt, ninv, { toCall: amt, agg: toAct, depth: 0 }));
     }
-    return dec(toAct, actions, children, { kind: 'open' });
+    return dec(toAct, actions, children, { kind: 'open', inv });
   }
 
   // Facing a bet/raise: fold / call / (raise|all-in by depth).
@@ -114,7 +116,7 @@ function buildTree(spot) {
       actions.push(st.depth === 0 ? { id: 'raise', kind: 'raise' } : { id: 'allin', kind: 'raise' });
       children.push(buildFacing(1 - toAct, pot + add, rinv, { toCall: newCall, agg: toAct, depth: st.depth + 1 }));
     }
-    return dec(toAct, actions, children, { kind: 'facing', depth: st.depth });
+    return dec(toAct, actions, children, { kind: 'facing', depth: st.depth, inv });
   }
 
   const root = buildOpen(0, spot.pot, [0, 0], false);                  // OOP first
@@ -408,6 +410,43 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
   const fin = exploitabilityPctPot();
   const sizeCount = onSizesCount(spot);
 
+  // Review one exact hero hand against the opponent combos that reach this
+  // decision. Never substitute a nearby size for an off-tree bet or raise.
+  function actionValues({ hero, line }) {
+    if (sides[hero]?.length !== 1 || !line?.length) return null;
+    const opp = 1 - hero, reach = rootReach[opp].slice();
+    for (let j = 0; j < reach.length; j++) {
+      if ((lo[hero][0] & lo[opp][j]) || (hi[hero][0] & hi[opp][j])) reach[j] = 0;
+    }
+    let node = tree.root;
+    for (let k = 0; k < line.length; k++) {
+      const step = line[k];
+      if (node.terminal || node.player !== step.seat) return null;
+      const idx = node.actions.findIndex((a, i) => a.kind === step.type &&
+        (step.to == null || Math.abs(node.children[i].inv[node.player] - step.to) < 1e-8));
+      if (idx < 0) return null;
+      if (k === line.length - 1) {
+        const mass = reach.reduce((sum, x) => sum + x, 0);
+        if (node.player !== hero || mass <= 1e-8) return null;
+        // Optimize later hero decisions against the solved opponent. An
+        // unplayed action can otherwise inherit a near-random continuation.
+        evalValue(node, hero, rootReach[hero], reach, hero, rootOut[hero]);
+        return node.actions.map((a, i) => {
+          const to = Number(node.children[i].inv[hero].toFixed(2));
+          const label = a.id === 'raise' ? `Raise to ${to} bb`
+            : a.kind === 'bet' && a.id !== 'allin' ? `Bet ${to} bb` : actionMeta(a).label;
+          // Already invested chips are sunk. Folding here is always worth zero.
+          return { label, played: i === idx, ev: node.cfvBuf[i][0] / mass + node.inv[hero] };
+        });
+      }
+      if (node.player === opp) {
+        for (let j = 0; j < reach.length; j++) reach[j] *= avgStrat(node, j, idx);
+      }
+      node = node.children[idx];
+    }
+    return null;
+  }
+
   // ── format per display node into the UI contract ──
   function nodeMeta(id) {
     const node = tree.display[id];
@@ -645,6 +684,7 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
   return {
     nodes,
     nodeSolves,
+    ...(opts.reviewNode ? { actionValues: actionValues(opts.reviewNode) } : {}),
     exploit: exploitOut,
     meta: {
       potBb: spot.pot, evOOP: fin.evOOP, evIP: fin.evIP,

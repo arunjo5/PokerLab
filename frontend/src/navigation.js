@@ -6,6 +6,7 @@ const pages = {
   solver: ['/solver', 'GTO river solver'],
   replayer: ['/replayer', 'Hand replayer'],
   stats: ['/analytics', 'Session analytics'],
+  review: ['/analytics/review', 'Session review'],
   library: ['/library', 'Hand library'],
   plans: ['/pricing', 'Plans & pricing'],
   demo: ['/demo', 'Sample hands'],

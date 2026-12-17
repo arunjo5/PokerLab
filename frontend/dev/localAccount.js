@@ -19,8 +19,8 @@ const resourceMap = new Map([
   ['searches', ['hands', 'search']],
 ]);
 
-function fail(status, message, code) {
-  throw Object.assign(new Error(message), { status, code });
+function fail(status, message, code, limit) {
+  throw Object.assign(new Error(message), { status, code, limit });
 }
 
 async function readBody(req) {
@@ -47,19 +47,40 @@ function page(rows, params, key, size) {
   return { [key]: items, nextCursor: start + count < rows.length ? items.at(-1).id : null };
 }
 
-function saveHands(db, items) {
-  if (!Array.isArray(items) || !items.length || items.length > 25) fail(400, 'Invalid batch');
-  const seen = new Set(db.hands.map(h => h.handId).filter(Boolean));
+function saveHands(db, items, preserveExisting = false) {
+  if (typeof preserveExisting !== 'boolean' || !Array.isArray(items) || !items.length ||
+      items.length > (preserveExisting ? 100 : 25)) fail(400, 'Invalid batch');
+  const seen = new Map(db.hands.map(h => [h.handId, h.id]));
   const cap = limits.pro.saveCap;
+  const limit = used => ({ plan: 'pro', cap, used, atCap: used >= cap });
   const added = [];
+  const stored = new Map();
   for (const item of items) {
-    if (item.handId && seen.has(item.handId)) continue;
-    if (item.handId) seen.add(item.handId);
+    const handId = item?.handId;
+    if (preserveExisting && (typeof handId !== 'string' || !handId.trim() || handId.length > 100 ||
+        handId.includes('\0') || stored.has(handId))) fail(400, 'Each item needs a unique handId');
+    if (handId && seen.has(handId)) {
+      stored.set(handId, { handId, id: seen.get(handId), duplicate: true });
+      continue;
+    }
     const createdAt = new Date(Date.now() - items.length + added.length).toISOString();
-    added.push({ ...item, id: randomUUID(), createdAt, lastAccessedAt: createdAt });
+    const id = randomUUID();
+    added.push({ ...item, id, createdAt, lastAccessedAt: createdAt });
+    if (handId) {
+      seen.set(handId, id);
+      stored.set(handId, { handId, id, duplicate: false });
+    }
   }
   const duplicates = items.length - added.length;
+  if (preserveExisting && db.hands.length + added.length > cap) {
+    const used = db.hands.length;
+    if (used > cap) fail(409, 'History exceeds your plan. Make space before saving.', 'over_cap', limit(used));
+    fail(409, 'Select fewer hands or make space before saving.', 'history_full', limit(used));
+  }
   db.hands.unshift(...added.reverse());
+  if (preserveExisting) {
+    return { saved: added.length, duplicates, dropped: 0, stored: [...stored.values()], limit: limit(db.hands.length) };
+  }
   if (db.hands.length > cap) {
     const keep = new Set([...db.hands].sort((a, b) =>
       Number(!!b.favorite) - Number(!!a.favorite) || b.lastAccessedAt.localeCompare(a.lastAccessedAt)
@@ -67,9 +88,36 @@ function saveHands(db, items) {
     db.hands = db.hands.filter(row => keep.has(row));
   }
   const saved = added.filter(row => db.hands.includes(row)).length;
-  const used = db.hands.length;
-  return { search: added[0], saved, duplicates, dropped: added.length - saved,
-    limit: { plan: 'pro', cap, used, atCap: used >= cap } };
+  return { search: added[0], saved, duplicates, dropped: added.length - saved, limit: limit(db.hands.length) };
+}
+
+const reviewId = /^[a-zA-Z0-9_-]{1,100}$/;
+const imported = h => h.isReplay && h.replay && (h.handId || h.replay.session);
+const reviewSession = h => reviewId.test(h.replay.session?.id ?? '')
+  ? h.replay.session.id : 'day:' + h.createdAt.slice(0, 10);
+
+function reviewPage(db, params) {
+  const session = params.get('session'), cursor = params.get('cursor');
+  if ((cursor && !reviewId.test(cursor)) || (session && !reviewId.test(session) && !/^day:\d{4}-\d\d-\d\d$/.test(session))) {
+    fail(400, 'Invalid review filter');
+  }
+  const rows = db.hands.filter(imported).sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  if (params.get('sessions') === '1') {
+    const index = new Map();
+    for (const row of rows) {
+      const id = reviewSession(row);
+      const { label, at } = row.replay.session || {};
+      if (!index.has(id)) index.set(id, { id, label: label ?? null, at: at || row.createdAt, hands: 0 });
+      index.get(id).hands++;
+    }
+    return { sessions: [...index.values()], previewLimit: null };
+  }
+  const filtered = session ? rows.filter(row => reviewSession(row) === session) : rows;
+  const result = page(filtered, params, 'hands', 100);
+  result.hands = result.hands.map(({ id, name, createdAt, favorite, replay: { stats: _stats, opp: _opp, ...replay } }) =>
+    ({ id, name, createdAt, favorite: !!favorite, replay }));
+  return { ...result, previewLimit: null };
 }
 
 function accountRequest(db, { pathname, searchParams }, method, body) {
@@ -92,11 +140,25 @@ function accountRequest(db, { pathname, searchParams }, method, body) {
       if (!result.saved) fail(409, 'History is full. Remove a favorite to make space.', 'history_full');
       return result;
     }
-    case 'POST /searches/import': return saveHands(db, body.items);
+    case 'POST /searches/import': return saveHands(db, body?.items, body?.preserveExisting);
     case 'DELETE /searches': {
       const count = db.hands.length;
       db.hands = db.hands.filter(row => row.favorite);
       return { deleted: count - db.hands.length };
+    }
+    case 'GET /stats/review': return reviewPage(db, searchParams);
+    case 'PATCH /stats/review': {
+      const { id, hero, flagged } = body ?? {};
+      if (typeof id !== 'string' || !reviewId.test(id) || !Number.isInteger(hero) ||
+          hero < 0 || hero > 8 || typeof flagged !== 'boolean') fail(400, 'Invalid review flag');
+      const row = db.hands.find(h => h.id === id && imported(h));
+      const seats = row?.replay.setup?.seats;
+      if (!Array.isArray(seats) || !seats[hero]) fail(404, 'Hand or seat not found');
+      const flags = row.replay.reviewFlags || {};
+      if (flagged) flags[hero] = true;
+      else delete flags[hero];
+      row.replay.reviewFlags = flags;
+      return { id, hero, flagged };
     }
     case 'GET /stats/hands': {
       const result = page(db.hands.filter(h => h.isReplay && h.replay), searchParams, 'hands', 100);
@@ -200,7 +262,7 @@ export function localAccount(file) {
       return json(response);
     } catch (error) {
       const message = error.status ? error.message : 'Could not update Local Pro';
-      return json({ error: message, code: error.code }, error.status || 500);
+      return json({ error: message, code: error.code, limit: error.limit }, error.status || 500);
     }
   };
 }

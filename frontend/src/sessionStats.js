@@ -99,9 +99,12 @@ export function opponentModel(o) {
 // one hand from the hero's seat; null when there's no hero or the hand can't be replayed
 export function analyzeHand(replay, heroSeat) {
   if (!replay || !replay.setup || !Array.isArray(replay.setup.seats)) return null;
+  // A revealed opponent is never the owner when the log records their absence.
+  if (replay.heroAbsent || (replay.roster && replay.hero == null)) return null;
   const setup = replay.setup;
   const hero = heroSeat != null ? heroSeat : (replay.hero != null ? replay.hero : inferHeroSeat(replay));
   if (hero == null || hero < 0 || hero >= setup.seats.length) return null;
+  if (setup.seats[hero]?.sittingOut) return null;
   const actions = Array.isArray(replay.actions) ? replay.actions : [];
   const board = Array.isArray(replay.board) ? replay.board : [];
   let frames;

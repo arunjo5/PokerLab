@@ -1009,7 +1009,7 @@ export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavori
               </svg>
               New hand
             </button>
-            <button
+            {!hand.temporary && <button
               className={'btn ' + (favorited ? 'btn-primary' : 'btn-ghost')}
               onClick={toggleFavorite}
               disabled={saving}
@@ -1024,7 +1024,7 @@ export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavori
                   Favorite
                 </>
               )}
-            </button>
+            </button>}
           </>
         }
       />
