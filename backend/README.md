@@ -50,6 +50,18 @@ npm run dev               # http://localhost:3000
 
 See [setup.md](./setup.md) for the full auth/DB walkthrough (Google OAuth, Neon, production).
 
+### Upgrading an existing database for training
+
+Before deploying the training API, point `DATABASE_URL` at the intended database and run the following from `backend/`.
+
+```bash
+npx prisma validate
+npx prisma db push
+npx prisma generate
+```
+
+This adds the `TrainingSession` and `TrainingMistake` tables with their indexes and foreign keys. Existing hands and accounts need no data conversion. If Prisma reports a destructive change, stop and check for unrelated schema drift. The build regenerates the client but does not update the database.
+
 ## Scripts
 
 - `npm run dev` / `npm run build` / `npm run start`
@@ -75,6 +87,7 @@ src/
 │   ├── api/ranges/               saved ranges (per-plan cap)
 │   ├── api/solves/               saved solver spots (per-plan cap)
 │   ├── api/stats/                session review, Pro hand stats and backfill
+│   ├── api/training/             exercise reservations, results and mistake bank
 │   ├── layout.tsx · page.tsx · providers.tsx · theme.ts
 │   └── globals.css
 ├── components/                   Header, auth (SignInButton, UserMenu), ColorModeToggle
@@ -88,6 +101,7 @@ src/
 │   ├── billing.ts                subscription → user sync used by the webhook
 │   ├── shareLinks.ts             short-link codes, payload validation
 │   ├── library.ts                range-key and solver-spot validation for saved items
+│   ├── training.ts               training request validation and pagination
 │   ├── gate.ts                   csrf + session + rate-limit gate for mutating routes
 │   └── stats.ts                  Pro gate + per-hand stats validation
 └── types/next-auth.d.ts
@@ -102,6 +116,8 @@ Prisma models in `prisma/schema.prisma`:
 - `Search` — a saved hand or replay, LRU-pruned past the plan cap; `(userId, handId)` is unique so an imported hand can only land once
 - `ShareLink` — Pro short links keyed by a public `code`
 - `SavedRange` · `SavedSolve` — the per-account library, each capped by plan
+- `TrainingSession` — exercise reservations and completed score summaries, keyed by account and run ID
+- `TrainingMistake` — due dates and exercise references, keyed by account and exercise. Deleting a saved hand removes its linked exercises. Deleting the account removes both training tables' rows for that user.
 
 ## API
 
@@ -132,6 +148,19 @@ Prisma models in `prisma/schema.prisma`:
 - `POST /api/stats/backfill` — store client-computed stats on older imported hands (Pro)
 - `GET /api/stats/review?sessions=1` — list the signed-in player's imports. `?session=<id>&cursor=<id>` pages through that import's original replays without the Pro stats. The browser performs the screening and applies the plan preview limit (3 on Free, unlimited on Pro).
 - `PATCH /api/stats/review` — set or clear a player's flag using `{ id, hero, flagged }`. Updates only that seat in the owned replay's `reviewFlags` JSON. No schema migration is required.
+- `GET /api/training` · `POST /api/training` — signed-in training progress and practice sessions.
+
+### Training
+
+`GET /api/training` returns `{ plan, remaining, history, bank, nextCursor }`. History lists completed runs newest first. The bank lists the earliest due exercises first. Free shows the latest result and up to ten bank entries. Pro has no daily limit (`remaining: null`). On Pro, append both arrays from each response and pass `nextCursor` as `?cursor=` until it is null. A page holds up to 50 summaries and 500 bank entries.
+
+Send same-origin JSON to `POST /api/training` (256 KiB maximum). Successful responses include `{ plan, remaining }`.
+
+- `{ op: "start", id, mode, count, custom }` reserves 1–100 exercises. Generate a unique ID per run and reuse it for retries. Free includes ten exercises per UTC day across preflop, equity, odds, river previews (one per run) and mistake practice. Personal practice has a separate three-hand limit per Free run. Sizing, ranges, exploit, texture and custom settings require Pro. A reservation counts at start, even if the player stops early.
+- `{ op: "finish", id, summary, changes }` completes the reserved run once. The summary includes counts, time, EV loss and breakdowns by street and position. Each `{ key, item }` schedules a mistake or removes it when `item` is null. The summary and bank changes commit together. A retry cannot recreate a previously removed item. The bank keeps generation settings and a seed or a reference to an owned saved replay. Temporary hands, cards and action logs stay out of training storage.
+- `{ op: "remove", key }` deletes one bank entry for the signed-in account.
+
+The API returns `403 pro_required` for restricted options, `409 daily_limit` when a reservation exceeds the remaining budget, and `409 session_conflict` when a run ID is reused with different settings. Reads and updates share the account's read and save rate limits.
 
 ### Password recovery
 

@@ -57,22 +57,22 @@ function HistoryRow({ item, onLoad, onToggleFavorite, onDelete }) {
         </div>
         <div className="hist-row-cards">
           {heroCards && heroCards.length > 0 && (
-            <>
+            <span className="hist-card-group">
               <span className="hist-row-tag">HERO</span>
               {heroCards.map((c, i) => <HistCard key={i} card={c} />)}
-            </>
+            </span>
           )}
           {heroIsRange && (
-            <>
+            <span className="hist-card-group">
               <span className="hist-row-tag">HERO</span>
               <span className="hist-card range-tag">{item.heroLabel}</span>
-            </>
+            </span>
           )}
           {board.length > 0 && (
-            <>
-              <span className="hist-row-tag" style={{ marginLeft: 8 }}>BOARD</span>
+            <span className="hist-card-group">
+              <span className="hist-row-tag">BOARD</span>
               {board.map((c, i) => <HistCard key={i} card={c} />)}
-            </>
+            </span>
           )}
         </div>
         <div className="hist-row-meta">

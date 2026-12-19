@@ -16,6 +16,14 @@ Under **Analytics → Review** (`/analytics/review`), choose an import and revie
 
 Free shows up to three picks per session. Pro includes all picks and on-demand analysis. The UI applies this limit to the user's own replay data using the plan and the API's preview limit. Cash and chips stay separate. Pot odds exclude rake and further betting. Revealed hands are labeled as hindsight. For supported heads-up rivers, Compare EV uses the existing solver worker with the recorded sizing and known cards or an explicitly chosen range. Off-tree actions do not receive an EV estimate.
 
+## Training
+
+Open `/training` while signed in, or choose **Practice session** in Review. The eight modes use 151 scenarios, seeded variations and generated deals. Intermediate and advanced equity alternate exposed hands with ranges. Equity enumerates all legal runouts and weights each unblocked combination equally. Scores cover verifiable answers on the first attempt. Preflop and river guidelines are ungraded. Personal practice hides later actions, opponent cards and the recorded choice until feedback.
+
+Free includes ten standalone or mistake exercises per UTC day, a ten-spot bank, the latest report and separate practice from up to three key hands per session. Starting a set reserves the exercises. Pro offers all modes, unlimited sets of up to 100 decisions each, custom settings, a timer, deferred feedback, the full bank and history. Saved opponent profiles require 20 river opportunities and blend each observed rate with 20 baseline observations.
+
+On supported heads-up rivers the solver worker starts at the decision with assumed ranges. Users can edit both ranges. Estimates compare modeled actions at the displayed sizes. Gaps of 0.5 bb or more enter the bank along with missed questions, timeouts, bookmarks and uncertain answers. A clean review moves the next due date out. Session summaries and exercise references use `/api/training`. Unsaved personal hands and their bookmarks stay in memory. Apply the backend's additive Prisma schema update before deployment.
+
 ## Run locally
 
 ```bash
@@ -42,7 +50,7 @@ The same sample sessions are available on the homepage and at `/demo`.
 It uses fictional hands and runs in the browser without an account. Bookmark
 `/calculator` to open the table directly. Existing shared hand links still work.
 
-Signed-in users can visit `/library`, `/analytics`, and `/account`. A one-time
+Signed-in users can visit `/library`, `/training`, `/analytics`, and `/account`. A one-time
 recovery code for a username account must be generated before losing the
 password. The account page exports saved hands as JSON, including player names
 and any known cards. Treat those files as private.
@@ -128,6 +136,10 @@ frontend/
     ├── handReview.js       Decision screening using pre-action replay state
     ├── DecisionAnalysis.jsx  Equity, range selection and EV comparisons
     ├── reviewAnalysis.js   River solver setup and decision mapping
+    ├── TrainingView.jsx    Practice sessions, mistake bank and reporting
+    ├── trainingCatalog.js  Seeded drills using trainingScenarios and trainingMath
+    ├── trainingPersonal.js Reconstruct a decision from prior actions
+    ├── trainingSolve.js    Compare actions from a specific river decision
     ├── Info.jsx            gold (i) tooltip
     ├── Menu.jsx            themed dropdown
     ├── hooks.js            useFlash (self-clearing toast state)

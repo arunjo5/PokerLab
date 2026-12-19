@@ -25,7 +25,7 @@ export function RouteLink({ to, navigate, children, ...rest }) {
   }}>{children}</a>;
 }
 
-const tabs = { calc: 'Calculator', replayer: 'Replayer', solver: 'Solver', stats: 'Analytics', library: 'Library' };
+const tabs = { calc: 'Calculator', replayer: 'Replayer', solver: 'Solver', training: 'Training', stats: 'Analytics', library: 'Library' };
 export function AnalyticsNav({ view, navigate }) {
   return <nav className="analytics-nav" aria-label="Analytics sections">
     <RouteLink to="stats" navigate={navigate} aria-current={view === 'stats' ? 'page' : undefined}>Overview</RouteLink>
@@ -49,8 +49,10 @@ export function SiteHeader({ view, navigate, themeToggle, userMenu, user, isPro,
   const go = to => { setOpen(false); navigate(to); };
   return <header className="site-header" ref={ref}>
     <div className="nav-inner">
-      {onBack && <button className={'nav-back ' + (view === 'replayer' ? 'replayer-back' : 'sv-back')} onClick={onBack} aria-label="Back"><ArrowLeft size={17}/></button>}
-      <Brand onClick={() => go('home')} />
+      <div className="nav-start">
+        {onBack && <button className={'nav-back ' + (view === 'replayer' ? 'replayer-back' : 'sv-back')} onClick={onBack} aria-label="Back"><ArrowLeft size={17}/></button>}
+        <Brand onClick={() => go('home')} />
+      </div>
       <nav className={'nav-list' + (open ? ' open' : '')} aria-label="Primary">
         {Object.entries(tabs).map(([key,label]) => <button key={key} onClick={() => go(key)}
           aria-current={view === key || (key === 'stats' && view === 'review') ? 'page' : undefined}>{label}</button>)}
@@ -150,7 +152,7 @@ export function DemoPage({ navigate }) {
 
 export function Footer({ navigate }) {
   const links = {
-    Product: [['calc','Calculator'],['replayer','Hand replayer'],['solver','River solver'],['demo','Try Pro'],['plans','Pricing']],
+    Product: [['calc','Calculator'],['replayer','Hand replayer'],['solver','River solver'],['training','Training'],['demo','Try Pro'],['plans','Pricing']],
     Resources: [['help','Help center'],['updates','What’s new'],['contact','Contact']],
     PokerLab: [['about','About'],['privacy','Privacy'],['terms','Terms of use']],
   };
@@ -170,8 +172,9 @@ export function AccessPage({ view, signIn, navigate }) {
   const account = view === 'account';
   return <main className="access-page">
     <PanelsTopLeft size={34}/>
-    <h1>{library ? 'Hand library' : account ? 'Account settings' : view === 'review' ? 'Session review' : 'Session analytics'}</h1>
+    <h1>{library ? 'Hand library' : account ? 'Account settings' : view === 'training' ? 'Training' : view === 'review' ? 'Session review' : 'Session analytics'}</h1>
     <p>{library ? 'Save hands, revisit replays, and manage your share links across devices.' :
+      view === 'training' ? 'Practice decisions from your own sessions or start with ten free exercises a day. Sign in to keep your results.' :
       account ? 'Sign in to manage your plan and account.' : 'Import a session to review key decisions and replay hands. Pro also tracks results by position and session.'}</p>
     <div className="action-row"><button className="action primary" onClick={signIn}>Sign in to continue</button>
       <RouteLink className="action" to="demo" navigate={navigate}>Try Pro</RouteLink>

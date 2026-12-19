@@ -52,7 +52,7 @@ function buildCombos(rangeKeys, board, restrictIds) {
 }
 
 // HU river betting tree; terminals resolve by showdown or fold.
-function buildTree(spot) {
+function buildTree(spot, reviewNode) {
   const onSizes = spot.betSizes.filter((b) => b.on);
   const S = spot.stack;
   // Imported spots can have fractional BB bets. Round to their chip unit.
@@ -107,16 +107,38 @@ function buildTree(spot) {
     const cinv = inv.slice(); cinv[toAct] += toCall;
     children.push(showdown(pot + toCall, cinv));
     // raise (depth 0) → pot-sized raise; all-in (depth 1) → shove; depth 2 → none
-    if (st.depth < 2 && rem > toCall) {
+    if (st.depth < 2 && rem - toCall > 1e-8) {
       let add;
       if (st.depth === 0) add = Math.min(toCall + (pot + toCall), rem);  // pot-sized raise
       else add = rem;                                                     // re-raise = all-in
-      const rinv = inv.slice(); rinv[toAct] += add;
-      const newCall = rinv[toAct] - inv[1 - toAct];
-      actions.push(st.depth === 0 ? { id: 'raise', kind: 'raise' } : { id: 'allin', kind: 'raise' });
-      children.push(buildFacing(1 - toAct, pot + add, rinv, { toCall: newCall, agg: toAct, depth: st.depth + 1 }));
+      const sizes = [add];
+      // Only a training root can add a custom raise alongside the usual size.
+      const custom = (st.raiseTo ?? 0) - inv[toAct];
+      if (custom > toCall && custom <= rem + 1e-8 && Math.abs(custom - add) > 1e-8) {
+        sizes.push(Math.min(custom, rem));
+        sizes.sort((a, b) => a - b);
+      }
+      for (const size of sizes) {
+        const rinv = inv.slice(); rinv[toAct] += size;
+        const newCall = rinv[toAct] - inv[1 - toAct];
+        const id = st.depth ? 'allin' : size === add ? 'raise' : 'custom';
+        actions.push({ id, kind: 'raise' });
+        children.push(buildFacing(1 - toAct, pot + size, rinv, { toCall: newCall, agg: toAct, depth: st.depth + 1 }));
+      }
     }
     return dec(toAct, actions, children, { kind: 'facing', depth: st.depth, inv });
+  }
+
+  // Training ranges already describe this decision. Starting here avoids
+  // weighting those ranges a second time by the actions that led to it.
+  if (reviewNode?.startHere) {
+    const { hero, startHere: { call, committed, raiseTo } } = reviewNode;
+    const inv = [committed, committed];
+    inv[1 - hero] += call;
+    const root = call
+      ? buildFacing(hero, spot.pot, inv, { toCall: call, agg: 1 - hero, depth: 0, raiseTo })
+      : buildOpen(hero, spot.pot, inv, hero === 1);
+    return { root, repPct, display: {} };
   }
 
   const root = buildOpen(0, spot.pot, [0, 0], false);                  // OOP first
@@ -186,7 +208,7 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
   }
   const cardTot = new Float64Array(52), cardLow = new Float64Array(52), cardLeq = new Float64Array(52);
 
-  const tree = buildTree(spot);
+  const tree = buildTree(spot, opts.reviewNode);
   initNodes(tree.root, nO, nI);
 
   // number of valid (oop,ip) deals — normaliser for EV / exploitability
@@ -412,11 +434,16 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
 
   // Review one exact hero hand against the opponent combos that reach this
   // decision. Never substitute a nearby size for an off-tree bet or raise.
-  function actionValues({ hero, line }) {
-    if (sides[hero]?.length !== 1 || !line?.length) return null;
+  function actionValues({ hero, line, heroCombo, startHere }) {
+    if (!sides[hero] || !line?.length) return null;
+    // Score one combo inside a full range without revealing it to the opponent.
+    const hand = heroCombo?.length === 2
+      ? pairIdx[hero][cardToId(heroCombo[0]) * 52 + cardToId(heroCombo[1])]
+      : sides[hero].length === 1 ? 0 : -1;
+    if (!(hand >= 0)) return null;
     const opp = 1 - hero, reach = rootReach[opp].slice();
     for (let j = 0; j < reach.length; j++) {
-      if ((lo[hero][0] & lo[opp][j]) || (hi[hero][0] & hi[opp][j])) reach[j] = 0;
+      if ((lo[hero][hand] & lo[opp][j]) || (hi[hero][hand] & hi[opp][j])) reach[j] = 0;
     }
     let node = tree.root;
     for (let k = 0; k < line.length; k++) {
@@ -432,11 +459,11 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
         // unplayed action can otherwise inherit a near-random continuation.
         evalValue(node, hero, rootReach[hero], reach, hero, rootOut[hero]);
         return node.actions.map((a, i) => {
-          const to = Number(node.children[i].inv[hero].toFixed(2));
-          const label = a.id === 'raise' ? `Raise to ${to} bb`
+          const to = Number(node.children[i].inv[hero].toFixed(startHere ? 4 : 2));
+          const label = a.kind === 'raise' && a.id !== 'allin' ? `Raise to ${to} bb`
             : a.kind === 'bet' && a.id !== 'allin' ? `Bet ${to} bb` : actionMeta(a).label;
           // Already invested chips are sunk. Folding here is always worth zero.
-          return { label, played: i === idx, ev: node.cfvBuf[i][0] / mass + node.inv[hero] };
+          return { label, played: i === idx, ev: node.cfvBuf[i][hand] / mass + node.inv[hero] };
         });
       }
       if (node.player === opp) {
@@ -575,6 +602,8 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
 
   function runExploit(cfg) {
     const V = cfg.villain, H = 1 - V;
+    // When practice starts facing a bet, the first opponent reply is to a raise.
+    const firstFacingDepth = opts.reviewNode?.startHere?.call ? 1 : 0;
     const K = cfg.priorWeight == null ? 20 : Math.max(0, Number(cfg.priorWeight) || 0);
     const model = cfg.model || {};
     const evEq = V === 0 ? fin.evIP : fin.evOOP;
@@ -582,7 +611,7 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
     // equilibrium action values at the villain's first decisions decide flip order
     evalValue(tree.root, V, rootReach[V], rootReach[H], -1, rootOut[V]);
     forEachNode((n) => {
-      if (n.player !== V || !(n.kind === 'open' || (n.kind === 'facing' && n.depth === 0))) return;
+      if (n.player !== V || !(n.kind === 'open' || (n.kind === 'facing' && n.depth === firstFacingDepth))) return;
       n.lockCfv = n.cfvBuf.map((b) => Float64Array.from(b.subarray(0, n.N)));
     });
 
@@ -603,7 +632,7 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
       if (node.terminal) return;
       if (node.player === V) {
         if (node.kind === 'open') lock('bet', node, idxOf(node, (a) => a.kind === 'bet'), idxOf(node, (a) => a.kind === 'check'), reach);
-        if (node.kind === 'facing' && node.depth === 0) {
+        if (node.kind === 'facing' && node.depth === firstFacingDepth) {
           lock('fold', node, idxOf(node, (a) => a.kind === 'fold'), idxOf(node, (a) => a.kind !== 'fold'), reach);
           lock('raise', node, idxOf(node, (a) => a.kind === 'raise'), idxOf(node, (a) => a.kind === 'call'), reach);
         }
@@ -648,6 +677,9 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
         : null;
     }
 
+    // Score the training choice while the opponent's replies are still locked.
+    const trainingValues = opts.reviewNode?.startHere ? actionValues(opts.reviewNode) : null;
+
     // hero: GTO line vs the model, then the best response, recorded per node
     const gtoVsModel = rootValue(H, -1);
     evalValue(tree.root, H, rootReach[H], rootReach[V], H, rootOut[H], true);
@@ -673,6 +705,7 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
 
     return {
       villain: V === 0 ? 'OOP' : 'IP', hero: H === 0 ? 'OOP' : 'IP',
+      ...(opts.reviewNode?.startHere && { actionValues: trainingValues }),
       priorWeight: K, locks,
       ev: { eq: evEq, gtoVsModel, exploit, exploitVsGto, exploitVsBr },
       nodeSolves: exNodeSolves, locked,

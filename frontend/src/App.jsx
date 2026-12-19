@@ -36,6 +36,7 @@ const THEME_KEY = 'holdem_theme_v1';
 const safeJson = async (r) => { try { return await r.json(); } catch { return null; } };
 
 // hands go up in batches, each body well under the server's cap
+const TrainingView = React.lazy(() => import('./TrainingView.jsx'));
 const ReviewView = React.lazy(() => import('./ReviewView.jsx'));
 const safeFetchJson = async (url) => { try { const r = await fetch(url, { credentials: 'include' }); return r.ok ? await safeJson(r) : null; } catch { return null; } };
 const HISTORY_PAGE = 60;
@@ -148,6 +149,9 @@ export default function App() {
   const replayDraft = useRef(null);
   // Reviewing a decision must leave the regular solver and hand builder intact.
   const reviewTool = useRef(null);
+  const returnView = useRef('review');
+  const [training, setTraining] = useState({});
+  const practiceImport = useRef(false);
   const [reviewOrigin, setReviewOrigin] = useState(null);
   const [reviewSelection, setReviewSelection] = useState({});
   const [replayHand, setReplayHand] = useState(null);
@@ -231,6 +235,7 @@ export default function App() {
       solverDraft.current = replayDraft.current = null;
       reviewTool.current = null;
       setReviewOrigin(null); setReviewSelection({});
+      setTraining({}); practiceImport.current = false;
       invalidateStatsHands();
       setReplayHand(null); setHistory([]); setHistoryCursor(null); setLinks(null);
       setShowHistory(false); setUploadOpen(false); setShowShare(false);
@@ -248,7 +253,7 @@ export default function App() {
     }
   }, [user, importAfterLogin, modalOpen]);
   useEffect(() => {
-    if (['calc', 'solver', 'replayer', 'stats', 'review', 'library'].includes(view)) lastTool.current = view;
+    if (['calc', 'solver', 'replayer', 'stats', 'review', 'training', 'library'].includes(view)) lastTool.current = view;
     if (reviewOrigin && view !== reviewOrigin) {
       reviewTool.current = null;
       setReviewOrigin(null);
@@ -642,6 +647,7 @@ export default function App() {
     setView('review');
   }
   function reviewInTool(tool, draft) {
+    returnView.current = view === 'training' ? 'training' : 'review';
     reviewTool.current = draft;
     setReviewOrigin(tool);
     setView(tool);
@@ -699,9 +705,26 @@ export default function App() {
     setUploadOpen(true);
   }
 
+  function startPractice(source) {
+    setTraining(prev => prev.run ? prev : { ...prev, page: 'personal', source });
+    setView('training');
+  }
+
+  function discardTemporaryPractice() {
+    setTraining(prev => prev.source?.temporary || prev.run?.entries.some(item => item.local) ||
+      prev.report?.records.some(record => record.entry.local)
+      ? {} : { ...prev, localBank: [] });
+  }
+
   function onScreen(scan) {
     setUploadOpen(false);
-    openReview(startReview(scan));
+    discardTemporaryPractice();
+    const session = startReview(scan);
+    if (practiceImport.current) {
+      practiceImport.current = false;
+      setReviewSelection({ session });
+      startPractice({ temporary: true });
+    } else openReview(session);
   }
 
   function onSaved(result) {
@@ -1065,7 +1088,7 @@ export default function App() {
     </button>
   );
   const backFromTool = () => {
-    if (reviewOrigin === view) setView('review');
+    if (reviewOrigin === view) setView(returnView.current);
     else if (view === 'replayer' && replayHand?.fromStats) setView('stats');
     else if (view === 'replayer' && replayHand?.fromLibrary) setView('library');
     else setView('calc');
@@ -1112,7 +1135,7 @@ export default function App() {
       {showHistory && view !== 'library' && historyPanel()}
       {overCap && view !== 'account' && <div className="cap-alert">Saving paused. Your history exceeds this plan’s limit. <button className="link-btn" onClick={() => setView('account')}>View storage</button></div>}
       <ShareModal open={showShare} onClose={() => setShowShare(false)} url={shareUrl} short={shareShort} />
-      {uploadOpen && <UploadModal open onClose={() => setUploadOpen(false)} onScreen={onScreen}
+      {uploadOpen && <UploadModal open onClose={() => { practiceImport.current = false; setUploadOpen(false); }} onScreen={onScreen}
         replacing={temporary && temporary.stored.size < temporary.scan.rows.length} />}
       <UpgradePrompt
         open={limitPrompt}
@@ -1149,9 +1172,20 @@ export default function App() {
       onNavigate={navigate} onReview={openReview}/>
     {sharedOverlays}
   </>;
+  if (view === 'training' && user) return <>
+    <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading training…</div></>}>
+      <TrainingView key={accountId} header={header} account={accountId} isPro={isPro} navigate={navigate}
+        workspace={training} update={setTraining} temporary={temporary}
+        onImport={() => { if (!temporary?.progress) practiceImport.current = true; openUpload(); }}
+        onSolver={draft => reviewInTool('solver', draft)}/>
+    </React.Suspense>
+    {sharedOverlays}
+  </>;
   if (view === 'review' && user) return <>
     <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading review…</div></>}>
-      <ReviewView header={header} account={accountId} temporary={temporary} isPro={isPro} selection={reviewSelection} select={setReviewSelection}
+      <ReviewView header={header} account={accountId} onPractice={startPractice} trainingActive={!!training.run}
+        temporary={temporary && { ...temporary, close: () => { discardTemporaryPractice(); closeReview(); } }}
+        isPro={isPro} selection={reviewSelection} select={setReviewSelection}
         onImport={openUpload} navigate={navigate} onReplay={replayDecision} onSolver={draft => reviewInTool('solver', draft)}/>
     </React.Suspense>
     {sharedOverlays}
@@ -1163,7 +1197,7 @@ export default function App() {
       onGetPro={startCheckout} onCreateAccount={() => signIn({ mode: 'signup' })} onManage={openPortal}
       interval={interval || plan.interval || 'year'} onInterval={setIntervalChoice}/>;
     else if (view === 'demo') page = <DemoPage navigate={navigate}/>;
-    else if (!user && ['stats','review','library','account'].includes(view)) page = authLoading ? <div className="demo-loader">Loading…</div> : <AccessPage view={view} signIn={signIn} navigate={navigate}/>;
+    else if (!user && ['stats','review','training','library','account'].includes(view)) page = authLoading ? <div className="demo-loader">Loading…</div> : <AccessPage view={view} signIn={signIn} navigate={navigate}/>;
     else if (view === 'library') page = <main className="site-width library-page">{historyPanel(true)}</main>;
     else if (view === 'account') page = <Account user={user} plan={plan} navigate={navigate}
       manage={async () => { const r = await openPortal(); if (r?.error) flashNotice(r.error); }}

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { aggregate, aggregateOpponents } from '../src/sessionStats.js';
+import { defaults, finishPayload } from '../src/training.js';
 import { localAccount } from './localAccount.js';
 
 const host = '127.0.0.1:5174';
@@ -82,6 +83,66 @@ describe('saving selected hands to Local Pro', () => {
       stored: [{ handId: 'saved0', id: 'id0', duplicate: true }], limit: { used: 5000, atCap: true },
     });
     expect(JSON.parse(readFileSync(file, 'utf8')).hands.slice(1)).toEqual(hands);
+  });
+});
+
+describe('Local Pro training', () => {
+  const start = { op: 'start', id: 'practice-1', mode: 'odds', count: 5, custom: true };
+  const post = body => request('/training', 'POST', body);
+  const read = async (query = '') => (await request('/training' + query)).data;
+  function completion(run, ref) {
+    const entry = { key: run.mode + ':question:0', ref: ref || { seed: 'question', index: 0, config: defaults(run.mode) } };
+    const drill = { mode: run.mode, hero: 0, street: 'flop', seats: [{ pos: 'BTN' }] };
+    const records = [{ entry, drill, ms: 1200, grade: { correct: false }, loss: 1.5 }];
+    return finishPayload({ ...run, records }, []).body;
+  }
+
+  it('accepts client-generated summaries and retries without double counting or recreating removed items', async () => {
+    const finish = completion(start);
+    const empty = { plan: 'pro', remaining: null, history: [], bank: [], nextCursor: null };
+    expect(await read()).toEqual(empty);
+    expect((await post(finish)).status).toBe(404);
+    expect((await post(start)).data).toEqual({ plan: 'pro', remaining: null });
+    expect((await post(start)).status).toBe(200);
+    expect((await post({ ...start, count: 4 })).status).toBe(409);
+    expect(await read()).toEqual(empty);
+    expect((await post({ ...finish, summary: { ...finish.summary, cards: ['As'] } })).status).toBe(400);
+    expect((await post(finish)).status).toBe(200);
+    api = localAccount(file);
+    expect(await read()).toEqual({ ...empty, history: [finish.summary], bank: [finish.changes[0].item] });
+    await post({ op: 'remove', key: finish.changes[0].key });
+    await post(finish);
+    expect(await read()).toEqual({ ...empty, history: [finish.summary] });
+  });
+
+  it('rejects missing personal references and removes linked mistakes when the replay is deleted', async () => {
+    const run = { ...start, mode: 'personal' };
+    const [hand] = (await request('/stats/review')).data.hands;
+    await post(run);
+    const ref = { handId: hand.id, hero: 0, frame: 2 };
+    expect((await post(completion(run, { ...ref, handId: 'missing' }))).status).toBe(400);
+    expect((await post(completion(run, { ...ref, replay: hand.replay }))).status).toBe(400);
+    expect((await post(completion(run, ref))).status).toBe(200);
+    expect((await read()).bank[0].ref).toEqual(ref);
+    await request('/searches/' + hand.id, 'DELETE');
+    expect((await read()).bank).toEqual([]);
+    expect((await read()).history).toHaveLength(1);
+  });
+
+  it('pages both lists in their own order and rejects invalid cursors and oversized updates', async () => {
+    const sessions = Array.from({ length: 51 }, (_, n) => ({
+      id: 'run-' + n, finishedAt: new Date(n).toISOString(), summary: { id: 'run-' + n },
+    }));
+    const bank = Array.from({ length: 501 }, (_, n) => ({ key: 'item:' + n, due: new Date(501 - n).toISOString() }));
+    writeFileSync(file, JSON.stringify({ training: { sessions, bank } }));
+    api = localAccount(file);
+    const first = await read();
+    const second = await read('?cursor=' + first.nextCursor);
+    expect(first.history.concat(second.history)).toEqual(sessions.reverse().map(row => row.summary));
+    expect(first.bank.concat(second.bank)).toEqual(bank.reverse());
+    expect(second.nextCursor).toBeNull();
+    expect((await request('/training?cursor=bad')).status).toBe(400);
+    expect((await post({ value: 'x'.repeat(256 * 1024) })).status).toBe(413);
   });
 });
 

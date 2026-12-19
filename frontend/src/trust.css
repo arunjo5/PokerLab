@@ -38,7 +38,7 @@
 /* Stats, including long labels in history imports. */
 .stats-controls { flex-wrap: wrap; max-width: 100%; }
 .stats-controls .st-menu-wrap, .stats-controls .st-menu-trigger { min-width: 0; max-width: min(300px, 100%); }
-.stats-controls select.stats-unit { color: var(--text); background: var(--bg-elev); appearance: auto; }
+.stats-controls select.stats-unit { color: var(--text); background-color: var(--bg-elev); }
 .st-menu { max-height: min(370px, 45dvh); overflow-y: auto; overscroll-behavior: contain; }
 .st-menu .st-menu-item { flex-shrink: 0; }
 .st-scroll { overflow-x: auto; overscroll-behavior-inline: contain; }
@@ -108,6 +108,26 @@
   .replay-actions-bar { padding-top: 4px; }
   .replay-actions-bar h1 { display: none; }
   .replayer .replayer-table-wrap { min-height: 220px; }
+}
+/* In landscape, keep the hand and playback controls visible together. */
+@media (min-width: 560px) and (max-height: 520px) and (orientation: landscape) {
+  .replayer:has(> .replayer-body) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(258px, 36vw, 340px);
+    grid-template-rows: auto 1fr auto auto 1fr;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .replayer > .site-header { grid-column: 1 / -1; }
+  .replayer .replayer-body { display: contents; }
+  .replayer .replayer-table-wrap { grid-area: 2 / 1 / 6 / 2; min-height: 0; justify-self: center; }
+  .replay-actions-bar { grid-area: 3 / 2; padding: 8px 12px; flex-wrap: wrap; gap: 5px; }
+  .replay-actions-bar .btn { flex: 1 1 auto; justify-content: center; padding-inline: 5px; min-height: 38px; }
+  .replay-transport { grid-area: 4 / 2; padding: 8px 12px; gap: 10px; }
+  .replay-action-readout { justify-content: center; flex-wrap: wrap; text-align: center; gap: 4px 8px; }
+  .replay-action-label { overflow-wrap: anywhere; }
+  .replay-controls { width: 100%; padding: 6px; gap: 4px; }
+  .replay-ctrl { flex: 1 1 0; min-width: 0; height: 40px; }
+  .replay-step-count { min-width: 52px; font-size: 13px; }
 }
 @media (max-width: 420px) {
   .builder-setup .builder-seat-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto auto; gap: 5px; }
