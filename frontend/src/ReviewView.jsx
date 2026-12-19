@@ -42,7 +42,7 @@ function FlagButton({ row, flagged, toggle, busy }) {
   </button>;
 }
 
-function Decision({ row, decision: d, choose, canPreview, pro, onReplay, onSolver, navigate }) {
+function Decision({ row, decision: d, choose, canPreview, pro, onReplay, onSolver, navigate, practice }) {
   const { seat, replay, unit } = row;
   const amount = n => reviewAmount(n, unit);
   const frames = useMemo(() => ReplayEngine.buildReplay(replay.setup, replay.actions, replay.board || []), [replay]);
@@ -76,9 +76,13 @@ function Decision({ row, decision: d, choose, canPreview, pro, onReplay, onSolve
         {d.detail && <p>{d.detail}</p>}
       </div>
     </> : !d && <p className="rv-note">No voluntary decision was recorded for this player.</p>}
-    <button className="btn btn-primary rv-replay" onClick={() => onReplay(row, d?.frame ?? 0)}>
-      <Play size={13} fill="currentColor"/>{d ? 'Replay decision' : 'Replay hand'}
-    </button>
+    <div className="rv-actions">
+      <button className="btn btn-primary" onClick={() => onReplay(row, d?.frame ?? 0)}>
+        <Play size={13} fill="currentColor"/>{d ? 'Replay decision' : 'Replay hand'}
+      </button>
+      {d && canPreview && seat.cards?.length === 2 && practice &&
+        <button className="btn" onClick={() => practice([{ ...row, best: d }])}>Practice decision</button>}
+    </div>
     {d && (pro ?
       <DecisionAnalysis key={row.id + ':' + row.hero + ':' + d.frame} replay={replay} hero={row.hero} decision={d} onSolver={onSolver}/> :
       <div className="rv-upgrade">
@@ -88,7 +92,7 @@ function Decision({ row, decision: d, choose, canPreview, pro, onReplay, onSolve
   </>;
 }
 
-function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onSolver, navigate, flagEdits, setFlagEdits, temporary, report }) {
+function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onSolver, navigate, flagEdits, setFlagEdits, temporary, report, onPractice, trainingActive }) {
   const { hands, ranked, absent, skipped: unreadable } = useMemo(
     () => report || screenSession(rows, player), [rows, player, report]);
   const skipped = unreadable + (temporary?.scan.skipped || 0);
@@ -110,6 +114,8 @@ function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onS
   const match = r => [r.label, r.seat.pos, ...(r.seat.cards || []).map(c => c.v + c.s)]
     .join(' ').toLowerCase().includes(query.trim().toLowerCase());
   const filtered = tab === 'key' ? picks : tab === 'flags' ? marked : inPlay.filter(match);
+  const practice = onPractice && (rows => onPractice({ session: selection.session, temporary: !!temporary, rows }));
+  const practiceRows = tab === 'flags' ? marked.filter(r => pro || eligible.has(r.id)) : picks;
   if (tab === 'all' && selection.sort === 'pot') filtered.sort((a, b) => b.pot - a.pot);
   const found = filtered.findIndex(r => r.id === selection.hand);
   const index = Math.max(found, 0);
@@ -159,6 +165,12 @@ function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onS
   </Empty>;
 
   return <>
+    {practice && practiceRows.length > 0 && <div className="rv-practice">
+      <button className="btn" onClick={() => practice(practiceRows)}><Play size={14}/>
+        {trainingActive ? 'Resume training' : tab === 'flags' ? 'Practice flagged hands' : 'Practice session'}</button>
+      <span>{trainingActive ? 'End your current practice before starting another set.' :
+        'Play key decisions with the outcome hidden.'}</span>
+    </div>}
     <div className="rv-kpis">
       <div><span>Hands played</span><strong>{count(inPlay.length)}</strong>
         <small>{hero} · {temporary ? count(temporary.scan.total) + ' in file' : count(rows.length) + ' imported'}</small></div>
@@ -237,6 +249,7 @@ function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onS
           </div>
         </div>
         <Decision row={row} decision={decision} choose={d => update({ hand: row.id, frame: d.frame })}
+          practice={!trainingActive && practice}
           canPreview={canPreview} pro={pro} onReplay={onReplay} onSolver={onSolver} navigate={navigate}/>
       </section>}
     </div>

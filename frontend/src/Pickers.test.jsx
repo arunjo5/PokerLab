@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { CardPicker, RangePicker, rangeKey, expandNotation } from './Pickers.jsx';
 
@@ -73,6 +73,37 @@ describe('RangePicker', () => {
     fireEvent.mouseDown(cellFor(container, 'AA'));
     fireEvent.mouseUp(window);
     expect(activeKeys(container)).toEqual([]);
+  });
+
+  it('lets touch scroll a clipped range without painting and restores painting when it fits', () => {
+    let resize;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      const { container } = renderRange();
+      const grid = container.querySelector('.rg-grid');
+      const touch = () => fireEvent(cellFor(container, 'AA'), Object.assign(
+        new Event('pointerdown', { bubbles: true, cancelable: true }),
+        { pointerType: 'touch', button: 0 },
+      ));
+      Object.defineProperty(grid, 'scrollHeight', { value: 400 });
+      act(() => resize());
+      expect(grid.style.touchAction).toBe('pan-y');
+      touch();
+      fireEvent.pointerCancel(grid);
+      expect(activeKeys(container)).toEqual([]);
+
+      Object.defineProperty(grid, 'clientHeight', { value: 400 });
+      act(() => resize());
+      expect(grid.style.touchAction).toBe('');
+      touch();
+      expect(activeKeys(container)).toEqual(['AA']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('drag-paints cells until mouseup, after which hover does nothing', () => {

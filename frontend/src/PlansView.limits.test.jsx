@@ -131,6 +131,9 @@ describe('PlansView pricing cards and comparison', () => {
     row('Exploit solver', '—', 'Included');
     row('Session analytics', '—', 'Included');
     row('Session review', 'Top 3 hands', 'All flagged hands');
+    row('Training exercises', '10 per day', 'Unlimited');
+    row('Mistake bank', '10 spots', 'Unlimited');
+    row('Training history', 'Last session', 'Full history');
     row('Session screening', 'Unlimited', 'Unlimited');
     expect(screen.queryByText('Hands per import')).toBeNull();
     row('Saved hands', '25', '5,000');

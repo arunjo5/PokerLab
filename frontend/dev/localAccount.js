@@ -6,6 +6,9 @@ import { dirname } from 'node:path';
 import { Buffer } from 'node:buffer';
 import { STATS_VERSION } from '../src/sessionStats.js';
 import { seedAccount } from './seedAccount.js';
+import {
+  BANK_PAGE, MAX_TRAINING_BODY, TRAINING_PAGE, nextCursor, readCursor, sameReservation, validOperation,
+} from '../../backend/src/lib/training.ts';
 
 const user = { id: 'local-pro', email: 'local@pokerlab.test', name: 'Alex', isFixture: true };
 const limits = {
@@ -23,12 +26,12 @@ function fail(status, message, code, limit) {
   throw Object.assign(new Error(message), { status, code, limit });
 }
 
-async function readBody(req) {
+async function readBody(req, maxBytes = 1024 * 1024) {
   let bytes = 0;
   const chunks = [];
   for await (const chunk of req) {
     bytes += chunk.length;
-    if (bytes > 1024 * 1024) fail(413, 'Batch too large');
+    if (bytes > maxBytes) fail(413, 'Batch too large');
     chunks.push(chunk);
   }
   const text = Buffer.concat(chunks).toString();
@@ -120,9 +123,69 @@ function reviewPage(db, params) {
   return { ...result, previewLimit: null };
 }
 
+const trainingStatus = { plan: 'pro', remaining: null };
+
+function trainingPage(db, params) {
+  const cursor = readCursor(params.get('cursor'));
+  if (!cursor) fail(400, 'Invalid training request.', 'invalid_training');
+  const { sessions = [], bank = [] } = db.training || {};
+  const history = sessions.filter(s => s.summary).sort((a, b) =>
+    b.finishedAt.localeCompare(a.finishedAt) || b.id.localeCompare(a.id));
+  const due = [...bank].sort((a, b) => Date.parse(a.due) - Date.parse(b.due) || a.key.localeCompare(b.key));
+  function part(rows, field, position, size) {
+    if (position === null) return [];
+    const start = position ? rows.findIndex(row => row[field] === position) + 1 : 0;
+    if (position && !start) return [];
+    return rows.slice(start, start + size + 1);
+  }
+  const completed = part(history, 'id', cursor.history, TRAINING_PAGE);
+  const items = part(due, 'key', cursor.bank, BANK_PAGE);
+  return {
+    ...trainingStatus,
+    history: completed.slice(0, TRAINING_PAGE).map(session => session.summary),
+    bank: items.slice(0, BANK_PAGE),
+    nextCursor: nextCursor(
+      completed.length > TRAINING_PAGE ? completed[TRAINING_PAGE - 1].id : null,
+      items.length > BANK_PAGE ? items[BANK_PAGE - 1].key : null,
+    ),
+  };
+}
+
+function updateTraining(db, body) {
+  if (!validOperation(body)) fail(400, 'Invalid training request.', 'invalid_training');
+  const data = db.training ??= { sessions: [], bank: [] };
+  const prior = data.sessions.find(session => session.id === body.id);
+  if (body.op === 'start') {
+    if (prior && !sameReservation(prior, body)) fail(409, 'Training session ID already used.', 'session_conflict');
+    if (!prior) data.sessions.push(body);
+  } else if (body.op === 'remove') {
+    data.bank = data.bank.filter(item => item.key !== body.key);
+  } else {
+    if (!prior) fail(404, 'Start this training session first.', 'session_not_found');
+    if (prior.mode !== body.summary.mode || prior.count < body.summary.count) {
+      fail(400, 'Invalid training request.', 'invalid_training');
+    }
+    if (prior.summary) return trainingStatus;
+    const bank = new Map(data.bank.map(item => [item.key, item]));
+    for (const { key, item } of body.changes) {
+      if (item?.ref.handId && !db.hands.some(h => h.id === item.ref.handId && h.isReplay)) {
+        fail(400, 'A saved hand is no longer available.', 'hand_unavailable');
+      }
+      if (item) bank.set(key, item);
+      else bank.delete(key);
+    }
+    prior.summary = body.summary;
+    prior.finishedAt = new Date().toISOString();
+    data.bank = [...bank.values()];
+  }
+  return trainingStatus;
+}
+
 function accountRequest(db, { pathname, searchParams }, method, body) {
   const route = method + ' ' + pathname;
   switch (route) {
+    case 'GET /training': return trainingPage(db, searchParams);
+    case 'POST /training': return updateTraining(db, body);
     case 'GET /export':
       return page([...db.hands].sort((a, b) => a.id.localeCompare(b.id)), searchParams, 'hands', 100);
     case 'GET /searches': {
@@ -252,9 +315,13 @@ export function localAccount(file) {
       }
       if (!signedIn) fail(401, 'Please sign in to Local Pro');
       if (req.method === 'GET') return json(accountRequest(db, url, req.method));
-      const body = await readBody(req);
+      const body = await readBody(req, route === 'POST /training' ? MAX_TRAINING_BODY : undefined);
       const next = structuredClone(db);
       const response = accountRequest(next, url, req.method, body);
+      if (next.training && url.pathname.startsWith('/searches')) {
+        const hands = new Set(next.hands.map(row => row.id));
+        next.training.bank = next.training.bank.filter(item => !item.ref.handId || hands.has(item.ref.handId));
+      }
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
       writeFileSync(file + '.tmp', JSON.stringify(next), { mode: 0o600 });
       renameSync(file + '.tmp', file);

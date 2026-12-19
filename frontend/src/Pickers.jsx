@@ -297,6 +297,20 @@ export function RangePicker({ initial, onCancel, onSave }) {
   const [keys, setKeys] = useState(() => new Set(initial || []));
   const drag = useRef(null);
   const [focusIndex, setFocusIndex] = useState(0);
+  const grid = useRef(null);
+  const [scrollable, setScrollable] = useState(false);
+
+  // In short windows a swipe must expose the lower rows without also
+  // painting them. A tap still produces the normal mouse activation.
+  useEffect(() => {
+    const element = grid.current;
+    const measure = () => setScrollable(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   function toggle(k, mode) {
     setKeys(prev => {
@@ -400,7 +414,8 @@ export function RangePicker({ initial, onCancel, onSave }) {
         <span className="range-slider-val">{pct.toFixed(1)}%</span>
       </div>
 
-      <div className="rg-grid" role="group" aria-label="Starting hands. Use arrow keys to move and space to toggle."
+      <div ref={grid} className="rg-grid" role="group" aria-label="Starting hands. Use arrow keys to move and space to toggle."
+        style={scrollable ? { touchAction: 'pan-y' } : undefined}
         onMouseLeave={() => { drag.current = null; }}
         onPointerUp={() => { drag.current = null; }}
         onPointerCancel={() => { drag.current = null; }}
@@ -435,7 +450,10 @@ export function RangePicker({ initial, onCancel, onSave }) {
                 style={style}
                 onMouseDown={event => startStroke(event, k, active)}
                 onMouseEnter={() => paint(k)}
-                onPointerDown={event => { if (event.pointerType !== 'mouse') startStroke(event, k, active); }}
+                onPointerDown={event => {
+                  if (event.pointerType === 'mouse' || (event.pointerType === 'touch' && scrollable)) return;
+                  startStroke(event, k, active);
+                }}
                 onClick={event => { if (event.detail === 0) toggle(k); }}
               >
                 <span>{k}</span>

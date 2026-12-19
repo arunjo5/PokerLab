@@ -120,9 +120,9 @@ function useFrameEquity(setup, board, frame) {
 // edge. Scale to a taller canvas so those overhangs never get clipped.
 // desktop landscape stage vs compact portrait stage for narrow (phone) containers
 const DESKTOP_STAGE = { w: 1080, feltH: 600, padY: 36 };
-const COMPACT_STAGE = { w: 460, feltH: 640, padY: 30 };
+const COMPACT_STAGE = { w: 460, feltH: 640, padY: 54 };
 
-function ReplayStage({ children }) {
+function ReplayStage({ seatCount, children }) {
   const ref = useRef(null);
   const [scale, setScale] = useState(1);
   const [compact, setCompact] = useState(false);
@@ -132,10 +132,12 @@ function ReplayStage({ children }) {
       if (!el || !el.parentElement) return;
       const w = el.parentElement.clientWidth - 8;
       const h = el.parentElement.clientHeight - 8;
-      const c = w > 0 && w < 600;
+      const c = w > 0 && w < 600 && w < h;
       const S = c ? COMPACT_STAGE : DESKTOP_STAGE;
       const H = S.feltH + S.padY * 2;
-      const s = Math.min(w / S.w, h / H, 1.15);
+      // At the sides, seat plates and the dealer button extend past the felt.
+      const sideRoom = seatCount >= 4 ? 48 : 0;
+      const s = Math.min(w / (S.w + sideRoom), h / H, 1.15);
       setCompact(c);
       setScale(s > 0 ? s : 1);
     }
@@ -144,7 +146,7 @@ function ReplayStage({ children }) {
     if (ref.current && ref.current.parentElement) ro.observe(ref.current.parentElement);
     window.addEventListener('resize', update);
     return () => { ro.disconnect(); window.removeEventListener('resize', update); };
-  }, []);
+  }, [seatCount]);
   const S = compact ? COMPACT_STAGE : DESKTOP_STAGE;
   const H = S.feltH + S.padY * 2;
   return (
@@ -248,7 +250,7 @@ function BoardRow({ cards, vis, size, label, dim }) {
 
 function ReplayTable(props) {
   return (
-    <ReplayStage>
+    <ReplayStage seatCount={props.setup.seats.length}>
       {(compact, S) => <ReplayTableBody {...props} compact={compact} S={S} />}
     </ReplayStage>
   );

@@ -142,7 +142,7 @@ function SeatHolding({ side }) {
   }
   return (
     <>
-      <div className="sv-seat-thumb"><RangeThumbnail keys={side.keys || []} cell={6} /></div>
+      <div className="sv-seat-thumb"><RangeThumbnail keys={side.keys || []} /></div>
       <div className="sv-seat-meta">{(side.keys || []).length ? combosFromKeys(side.keys) + ' combos' : 'not set'}</div>
     </>
   );
@@ -187,7 +187,7 @@ function BetSizeChip({ size, onChange, onRemove }) {
       ) : (
         <button className="sv-size-val" onClick={() => { setVal(String(size.pct)); setEditing(true); }}>{size.pct}%</button>
       )}
-      <button className="sv-size-x" onClick={onRemove} aria-label="Remove">×</button>
+      <button className="sv-size-x" onClick={onRemove} aria-label="Remove" title={`Remove ${size.pct}%`}>×</button>
     </span>
   );
 }
@@ -242,7 +242,7 @@ function SideRow({ side, label, onEdit }) {
       <div className="sv-range-thumb">
         {isHand
           ? <div className="sv-row-cards"><PlayingCard card={side.cards[0]} size="sm" /><PlayingCard card={side.cards[1]} size="sm" /></div>
-          : <RangeThumbnail keys={side.keys || []} cell={9} />}
+          : <RangeThumbnail keys={side.keys || []} />}
       </div>
       <div className="sv-range-info">
         <div className="sv-range-title">

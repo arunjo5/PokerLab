@@ -51,6 +51,8 @@ model User {
   shareLinks    ShareLink[]
   savedRanges   SavedRange[]
   savedSolves   SavedSolve[]
+  trainingSessions TrainingSession[]
+  trainingMistakes TrainingMistake[]
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 }
@@ -78,9 +80,45 @@ model Search {
   lastAccessedAt DateTime @default(now())
   name        String?
   handId      String?
+  trainingMistakes TrainingMistake[]
   @@unique([userId, handId])
   @@index([userId, createdAt])
   @@index([userId, favorite, lastAccessedAt])
+}
+
+// A reservation consumes today's Free allowance exactly once. Only completed
+// sessions have a summary and appear in training history.
+model TrainingSession {
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id         String
+  mode       String
+  count      Int
+  custom     Boolean
+  charged    Int
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  summary    Json?
+  @@id([userId, id])
+  @@index([userId, startedAt])
+  @@index([userId, finishedAt, id])
+}
+
+// A deterministic generator reference, or a link to a saved hand. Deleting
+// the hand also removes its practice items. Never duplicate replay data here.
+model TrainingMistake {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  key       String
+  searchId  String?
+  search    Search?  @relation(fields: [searchId], references: [id], onDelete: Cascade)
+  item      Json
+  dueAt     DateTime
+  updatedAt DateTime @default(now())
+  @@id([userId, key])
+  @@index([userId, updatedAt, key])
+  @@index([userId, dueAt, key])
+  @@index([searchId])
 }
 
 // pro short links; payload uses the #s= / #r= encoding

@@ -4,10 +4,10 @@ import { rangeKey } from './Pickers.jsx';
 import { actionColor } from './solverEngine.js';
 
 // Read-only 13×13 range thumbnail (felt seats + config rows).
-export function RangeThumbnail({ keys, cell = 9 }) {
+export function RangeThumbnail({ keys }) {
   const set = React.useMemo(() => new Set(keys), [keys]);
   return (
-    <div className="range-thumb" style={{ gridTemplateColumns: `repeat(13, ${cell}px)`, gridTemplateRows: `repeat(13, ${cell}px)` }}>
+    <div className="range-thumb" aria-hidden="true">
       {Array.from({ length: 13 }).map((_, r) => (
         Array.from({ length: 13 }).map((_, c) => {
           const k = rangeKey(r, c);

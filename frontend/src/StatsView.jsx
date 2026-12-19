@@ -219,7 +219,7 @@ function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userM
         </div>
       </div>}
 
-      <div className="stats">
+      <main className="stats">
         {onReview && <AnalyticsNav view="stats" navigate={to => to === 'review' ? onReview(filtering ? sessionFilter : null) : onNavigate(to)} />}
         <div className="stats-head">
           <div>
@@ -299,7 +299,7 @@ function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userM
 
               <section className="st-card">
                 <div className="st-card-title">By position</div>
-                <div className="st-scroll"><table className="st-table">
+                <div className="st-scroll" role="region" aria-label="Results by position" tabIndex={0}><table className="st-table">
                   <thead><tr><th>Position</th><th>Hands</th><th>VPIP</th><th>PFR</th><th>Net result</th><th>bb/100</th></tr></thead>
                   <tbody>
                     {summary.positions.map(p => (
@@ -318,14 +318,17 @@ function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userM
 
               <section className="st-card">
                 <div className="st-card-title">By session</div>
-                <div className="st-scroll"><table className="st-table">
+                <div className="st-scroll" role="region" aria-label="Results by session" tabIndex={0}><table className="st-table">
                   <thead><tr><th>Session</th><th>Hands</th><th>VPIP</th><th>Net result</th><th>bb/100</th></tr></thead>
                   <tbody>
                     {summary.sessions.map(sx => {
                       const named = !!sessionName({ label: sx.label }, null) && sx.label;
                       return (
                         <tr key={sx.key}>
-                          <td className="st-session">{sessionName({ label: sx.label, at: sx.at })}{named && sx.at && <span className="st-date">{fmtDate(sx.at)}</span>}</td>
+                          <td className="st-session">
+                            <span className="st-session-label" title={sx.label}>{sessionName({ label: sx.label, at: sx.at })}</span>
+                            {named && sx.at && <span className="st-date">{fmtDate(sx.at)}</span>}
+                          </td>
                           <td>{sx.hands}</td>
                           <td>{fmtPct(sx.vpip)}</td>
                           <td className={tone(sx.net)}>{money(sx.net, unit)}</td>
@@ -350,7 +353,7 @@ function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userM
 
           </>
         )}
-      </div>
+      </main>
     </div>
   );
 }
