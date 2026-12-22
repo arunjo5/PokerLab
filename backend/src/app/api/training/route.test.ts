@@ -111,6 +111,19 @@ describe('training data', () => {
 })
 
 describe('server-side training reservations', () => {
+  it('shares the daily allowance across mixed and standalone sets', async () => {
+    const daily = { ...start, mode: 'daily', count: 10 }
+    sessions.aggregate.mockResolvedValue(usage(2))
+    expect((await post(daily)).status).toBe(409)
+    expect((await post({ ...daily, count: 8, custom: true })).status).toBe(403)
+    expect(sessions.create).not.toHaveBeenCalled()
+    expect(await (await post({ ...daily, count: 8 })).json()).toEqual({ plan: 'free', remaining: 0 })
+    expect(sessions.create.mock.lastCall[0].data.charged).toBe(8)
+    getPlan.mockResolvedValue({ plan: 'pro' })
+    expect((await post({ ...daily, count: 100, custom: true })).status).toBe(200)
+    expect(sessions.create.mock.lastCall[0].data.charged).toBe(0)
+  })
+
   it('charges once per ID against the current UTC day, independent of client dates', async () => {
     sessions.aggregate.mockResolvedValueOnce(usage(5)).mockResolvedValue(usage(10))
     const response = await post(start)
@@ -161,6 +174,45 @@ describe('server-side training reservations', () => {
 })
 
 describe('training completion', () => {
+  it('accepts bounded progress reports and rejects incomplete, duplicated or inconsistent daily breakdowns', async () => {
+    sessions.findUnique.mockResolvedValue({ ...start, mode: 'daily', charged: 5 })
+    const row = { ...counts, label: 'odds', ms: 12345, review: 1, solved: 2, evLoss: 3.5 }
+    const report = { ...summary, mode: 'daily', byMode: [row], byDecision: [row], reviews: { recurring: 1, resolved: 1 } }
+    expect((await post({ ...finish, summary: report })).status).toBe(200)
+    expect(sessions.update.mock.lastCall[0].data.summary).toEqual(report)
+    expect((await post({ ...finish, summary: { ...summary, mode: 'daily' } })).status).toBe(400)
+    for (const patch of [
+      { reviews: { recurring: -1, resolved: 1 } }, { reviews: { recurring: 3, resolved: 1 } },
+      { reviews: { recurring: 0, resolved: 1, hand: {} } }, { byDecision: [] },
+      { byDecision: [{ ...row, label: 'unexpected' }] }, { byDecision: [{ ...row, correct: 2 }] },
+      { byMode: [{ ...row, label: 'daily' }] }, { byMode: [{ ...row, label: 'mistakes' }] },
+      { byMode: [{ ...row, label: 'equity' }] }, { byMode: [{ ...row, count: 2 }] },
+      { byMode: [row, row] }, { byMode: [{ ...row, ms: 0 }] }, { byDecision: [{ ...row, evLoss: 9 }] },
+    ]) expect((await post({ ...finish, summary: { ...report, ...patch } })).status).toBe(400)
+    expect(sessions.update).toHaveBeenCalledTimes(1)
+  })
+
+  it('gates daily exercises even when they produce no mistakes, and still validates each stored configuration', async () => {
+    sessions.findUnique.mockResolvedValue({ ...start, mode: 'daily', charged: 5 })
+    const report = (label: string, count = 3) => {
+      const row = { label, count, ms: 0, review: 0, graded: 0, correct: 0, solved: 0, evLoss: 0 }
+      return {
+        ...summary, ...counts, count, graded: 0, correct: 0, solved: 0, evLoss: 0, ms: 0, mode: 'daily',
+        byStreet: [], byMode: [row], byDecision: [{ ...row, label: 'river-bet' }], reviews: { recurring: 0, resolved: 0 },
+      }
+    }
+    for (const label of ['ranges', 'sizing', 'texture', 'exploit', 'river', 'personal']) {
+      const response = await post({ ...finish, summary: report(label, 4), changes: [] })
+      expect(response.status).toBe(403)
+    }
+    const custom = { ...item, ref: { ...item.ref, config: { ...config, difficulty: 'intermediate' } } }
+    expect((await post({ ...finish, summary: report('odds'), changes: [{ key: item.key, item: custom }] })).status).toBe(403)
+    expect(sessions.update).not.toHaveBeenCalled()
+    expect((await post({ ...finish, summary: report('river', 1), changes: [] })).status).toBe(200)
+    sessions.findUnique.mockResolvedValue({ ...start, mode: 'daily', charged: 0 })
+    expect((await post({ ...finish, summary: report('exploit'), changes: [] })).status).toBe(200)
+  })
+
   it('accepts complete review metrics by street and position and bounds each group independently', async () => {
     sessions.findUnique.mockResolvedValue({ ...start, charged: 5 })
     const row = { label: 'BTN', count: 1, graded: 1, correct: 0, ms: 123, review: 1, evLoss: 0.25, solved: 1 }

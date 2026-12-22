@@ -237,9 +237,6 @@
 }
 @media (max-width: 600px) {
   .training { padding-top: 18px; }
-  .tr-heading { flex-wrap: wrap; gap: 13px; padding-bottom: 9px; }
-  .tr-heading nav { order: 3; width: 100%; justify-content: space-between; gap: 8px; }
-  .tr-heading button[aria-current]::after { bottom: -10px; }
   .tr-modes { grid-template-columns: 1fr 1fr; }
   .tr-modes button { justify-content: start; padding: 9px 10px; text-align: left; }
   .tr-modes strong { font-size: 13px; }
@@ -277,4 +274,41 @@
   .tr-setup h2 { font-size: 18px; }
   .tr-setup .tr-text { font-size: 13px; flex: none; }
   .tr-modes button { padding-inline: 7px; }
+}
+
+/* The suggested set and independent exercises share one training workspace. */
+.tr-daily-loading { font-size: 14px; color: var(--text-soft); }
+.tr-daily {
+  display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) auto;
+  gap: 12px 24px; align-items: center;
+}
+.tr-daily h2 { font-size: 20px; }
+.tr-daily p { margin-top: 5px; }
+.tr-daily ol { list-style: none; padding: 0; display: grid; gap: 6px; }
+.tr-daily li { display: flex; align-items: baseline; color: var(--text-dim); gap: 12px; }
+.tr-daily li strong { text-align: right; min-width: 2ch; color: var(--gold); font-size: 15px; }
+.tr-daily-start { display: grid; gap: 6px; text-align: center; }
+.tr-daily-start .btn { min-height: 44px; padding-inline: 22px; }
+.tr-daily-retry { grid-column: 1 / -1; }
+.tr-daily .tr-text { min-height: 34px; }
+.tr-progress > div > span { flex-shrink: 0; }
+@media (max-width: 820px) {
+  .tr-daily { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 14px; }
+  .tr-daily-start { grid-column: 1 / -1; }
+  .tr-heading { gap: 18px; }
+  .tr-heading nav { gap: 15px; }
+}
+@media (max-width: 680px) {
+  .tr-heading { flex-wrap: wrap; gap: 10px; padding-bottom: 9px; }
+  .tr-heading nav { order: 3; width: 100%; justify-content: space-between; gap: 8px; }
+  .tr-heading button[aria-current]::after { bottom: -10px; }
+}
+@media (max-width: 500px) {
+  .tr-daily { grid-template-columns: minmax(0,1fr); gap: 12px; }
+  .tr-daily ol { padding-top: 10px; border-top: 1px solid var(--border); }
+  .tr-daily li { flex-direction: row-reverse; justify-content: space-between; }
+}
+@media (max-width: 380px) {
+  .training .tr-heading button, .tr-heading button span { font-size: 12px; }
+  .tr-heading nav { gap: 4px; }
 }

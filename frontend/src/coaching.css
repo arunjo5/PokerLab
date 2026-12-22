@@ -1,0 +1,33 @@
+.coach { font-variant-numeric: tabular-nums; }
+.coach-head, .coach-resume, .coach-ev, .coach-controls {
+  display: flex; flex-wrap: wrap; gap: 14px 18px; align-items: center; justify-content: space-between;
+}
+.coach-controls { gap: 8px; }
+.coach-controls select {
+  min-width: 134px; font: inherit; font-size: 14px; min-height: 40px; padding: 8px;
+  color: var(--text); background-color: var(--bg-elev); border-radius: 8px; border: 1px solid var(--border-2);
+}
+.coach-controls .btn { min-height: 40px; justify-content: center; }
+.coach-controls .btn[aria-label] { width: 40px; padding-inline: 0; }
+.coach-resume { font-size: 14px; color: var(--text-dim); }
+.coach-ev {
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 14px;
+  padding: clamp(16px, 2vw, 24px); gap: 20px 36px;
+}
+.coach-ev > div { flex: 1 1 345px; }
+.coach-ev h2 { font-size: 17px; font-weight: 580; letter-spacing: -.025em; margin: 0; }
+.coach-ev p { font-size: 14px; color: var(--text-dim); line-height: 1.6; max-width: 68ch; margin: 7px 0; }
+.coach-ev .link-btn { display: inline-flex; gap: 6px; align-items: center; min-height: 36px; }
+.coach-ev dl { display: flex; flex-wrap: wrap; margin: 0; gap: 14px clamp(18px,4vw,52px); }
+.coach-ev dt { font-size: 13px; color: var(--text-soft); }
+.coach-ev dd { margin: 6px 0 0; letter-spacing: -.035em; font-size: clamp(19px, 2.3vw, 26px); font-weight: 550; }
+@media (max-width: 640px) {
+  .coach-controls { width: 100%; justify-content: flex-start; }
+  .coach-controls select { font-size: 16px; flex: 1 0 131px; }
+  .coach-controls .btn, .coach-controls select { min-height: 44px; }
+  .coach-controls .btn[aria-label] { width: 44px; }
+  .coach-controls .btn:not([aria-label]) { flex: 1; }
+}
+@media (max-width: 369px) {
+  .coach-controls select { flex-basis: 100%; }
+}

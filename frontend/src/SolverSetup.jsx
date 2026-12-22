@@ -343,12 +343,17 @@ function VillainModel({ exploit, setExploit, pro, signedIn, opponents, openPlans
   const set = (patch) => setExploit((e) => ({ ...e, ...patch }));
   const src = exploit.source;
   const list = opponents.list || [];
+  // A profile is scoped to a selected unit and excludes ambiguous seats.
+  // The all-imports list can legitimately differ even on the same day.
+  const profile = src.kind === 'opponent' && src.profile && src.obs;
   const live = src.kind === 'opponent' ? (src.obs || list.find((o) => o.name === src.name) || null) : null;
   // the snapshot is what gets solved; newer imports need a re-pick
-  const updated = src.kind === 'opponent' && src.obs ? list.find((o) => o.name === src.name && Object.keys(o).some(k => o[k] !== src.obs[k])) : null;
+  const updated = !profile && src.kind === 'opponent' && src.obs ? list.find((o) => o.name === src.name && Object.keys(o).some(k => o[k] !== src.obs[k])) : null;
   const options = [{ value: 'custom', label: 'Custom rates' }, ...list.map((o) => ({ value: 'opp:' + o.name, label: o.name, count: plural(o.hands, 'hand', 'hands') }))];
-  if (src.kind === 'opponent' && !list.some((o) => o.name === src.name)) options.push({ value: 'opp:' + src.name, label: src.name, count: 'saved' });
+  if (profile) options.splice(1, 0, { value: 'profile', label: src.name, count: 'profile' });
+  else if (src.kind === 'opponent' && !list.some((o) => o.name === src.name)) options.push({ value: 'opp:' + src.name, label: src.name, count: 'saved' });
   function pick(v) {
+    if (v === 'profile') return;
     if (v === 'custom') { set({ source: { kind: 'custom' } }); return; }
     const name = v.slice(4);
     const o = list.find((x) => x.name === name) || (src.kind === 'opponent' && src.name === name ? src.obs : null);
@@ -383,12 +388,13 @@ function VillainModel({ exploit, setExploit, pro, signedIn, opponents, openPlans
         <>
           <div className="sv-villain-src">
             <span className="sv-villain-lbl">Tendencies from</span>
-            <Menu label="Villain tendencies" value={src.kind === 'custom' ? 'custom' : 'opp:' + src.name} options={options} onChange={pick} />
+            <Menu label="Villain tendencies" value={profile ? 'profile' : src.kind === 'custom' ? 'custom' : 'opp:' + src.name} options={options} onChange={pick} />
+            {profile && <span className="sv-field-hint">Profile snapshot · {plural(profile.hands, 'hand', 'hands')}. Other entries use all imports.</span>}
             {opponents.loading && <span className="sv-field-hint">Loading your imports…</span>}
             {!opponents.loading && opponents.error && <span className="sv-field-hint">{opponents.error}</span>}
-            {!opponents.loading && !opponents.error && opponents.loaded && list.length === 0 && <span className="sv-field-hint">Import hands to model real opponents.</span>}
+            {!profile && !opponents.loading && !opponents.error && opponents.loaded && list.length === 0 && <span className="sv-field-hint">Import hands to model real opponents.</span>}
             {updated && <span className="sv-field-hint">Imports changed. <button type="button" className="link-btn" onClick={() => pick('opp:' + src.name)}>Use latest stats</button></span>}
-            {src.obs && opponents.loaded && !opponents.error && !list.some(o => o.name === src.name) && <span className="sv-field-hint">Using saved stats. This opponent is no longer in your imports.</span>}
+            {!profile && src.obs && opponents.loaded && !opponents.error && !list.some(o => o.name === src.name) && <span className="sv-field-hint">Using saved stats. This opponent is no longer in your imports.</span>}
           </div>
           <div className="sv-tend-list">
             {TENDENCIES.map((t) => {

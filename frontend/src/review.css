@@ -1,13 +1,18 @@
 .analytics-nav {
-  display: flex; gap: 26px; margin-top: -8px; border-bottom: 1px solid var(--border);
+  display: flex; gap: clamp(16px, 3vw, 26px); margin-top: -8px; border-bottom: 1px solid var(--border);
+  position: relative; overflow-x: auto; scrollbar-width: thin; min-width: 0;
 }
 .analytics-nav a {
-  display: inline-flex; align-items: center; min-height: 44px;
-  text-decoration: none; padding: 8px 1px 13px; margin-bottom: -1px; font-size: 14px; font-weight: 550;
+  display: inline-flex; align-items: center; min-height: 44px; flex: none; outline-offset: -3px;
+  text-decoration: none; padding: 8px 1px 13px; font-size: 14px; font-weight: 550;
   color: var(--text-dim); border-bottom: 2px solid transparent;
 }
 .analytics-nav a:hover { color: var(--text); }
 .analytics-nav a[aria-current] { color: var(--text); border-color: var(--gold); }
+@media (max-width: 490px) {
+  .analytics-nav { justify-content: space-between; gap: 8px; }
+  .analytics-nav a { font-size: clamp(12px, 3.65vw, 14px); padding-inline: 0; letter-spacing: -.015em; }
+}
 .rv-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; font-size: 14px; }
 .rv-practice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; color: var(--text-dim); font-size: 13px; line-height: 1.45; }
 .rv-practice .btn { color: var(--gold); border-color: var(--gold-dim); background: var(--gold-soft); }

@@ -12,16 +12,21 @@ export async function sessionIndex(signal) {
   return result.sessions;
 }
 
-export async function sessionHands(session, signal) {
+// Without a session filter the same account-scoped endpoint pages through
+// all saved imports. Never use partial pages for a coaching recommendation.
+export async function sessionHands(session, signal, onProgress) {
   const byId = new Map(), cursors = new Set();
   let cursor = '', previewLimit = null;
   do {
-    const query = new URLSearchParams({ session });
+    const query = new URLSearchParams(session == null ? {} : { session });
     if (cursor) query.set('cursor', cursor);
-    const page = await apiCall(endpoint + '?' + query, { signal });
+    const params = query.toString();
+    const page = await apiCall(params ? endpoint + '?' + params : endpoint, { signal });
+    signal?.throwIfAborted();
     if (!page.ok || !Array.isArray(page.hands)) throw new Error(page.error || 'Could not load this session.');
     if (page.previewLimit !== null) previewLimit = FREE_PICKS;
     for (const h of page.hands) byId.set(h.id, h);
+    onProgress?.(byId.size);
     cursor = page.nextCursor;
     if (cursor && cursors.has(cursor)) throw new Error('Could not finish loading this session.');
     cursors.add(cursor);

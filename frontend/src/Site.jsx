@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, ArrowUpRight, Calculator, ChartNoAxesCombined, C
 import { EmptyCardSlot, PlayingCard } from './Cards.jsx';
 import { SeatEquity, SeatHolding } from './Seat.jsx';
 import { sampleHand, sampleEquity } from './sampleHand.js';
-import { pathFor } from './navigation.js';
+import { coachingViews, pathFor } from './navigation.js';
 
 const Playground = lazy(() => import('./Playground.jsx'));
 
@@ -26,10 +26,17 @@ export function RouteLink({ to, navigate, children, ...rest }) {
 }
 
 const tabs = { calc: 'Calculator', replayer: 'Replayer', solver: 'Solver', training: 'Training', stats: 'Analytics', library: 'Library' };
+const analytics = { stats: 'Overview', review: 'Review', leaks: 'Leaks', performance: 'Performance', opponents: 'Opponents' };
 export function AnalyticsNav({ view, navigate }) {
-  return <nav className="analytics-nav" aria-label="Analytics sections">
-    <RouteLink to="stats" navigate={navigate} aria-current={view === 'stats' ? 'page' : undefined}>Overview</RouteLink>
-    <RouteLink to="review" navigate={navigate} aria-current={view === 'review' ? 'page' : undefined}>Review</RouteLink>
+  const nav = useRef(null);
+  useEffect(() => {
+    const el = nav.current;
+    const link = el.querySelector('[aria-current]');
+    if (link && el.scrollWidth > el.clientWidth) el.scrollLeft = link.offsetLeft - (el.clientWidth - link.offsetWidth) / 2;
+  }, [view]);
+  return <nav className="analytics-nav" ref={nav} aria-label="Analytics sections">
+    {Object.entries(analytics).map(([key, label]) => <RouteLink key={key} to={key} navigate={navigate}
+      aria-current={view === key ? 'page' : undefined}>{label}</RouteLink>)}
   </nav>;
 }
 
@@ -55,7 +62,7 @@ export function SiteHeader({ view, navigate, themeToggle, userMenu, user, isPro,
       </div>
       <nav className={'nav-list' + (open ? ' open' : '')} aria-label="Primary">
         {Object.entries(tabs).map(([key,label]) => <button key={key} onClick={() => go(key)}
-          aria-current={view === key || (key === 'stats' && view === 'review') ? 'page' : undefined}>{label}</button>)}
+          aria-current={view === key || (key === 'stats' && (view === 'review' || coachingViews.includes(view))) ? 'page' : undefined}>{label}</button>)}
         <button onClick={() => go('plans')} className={isPro ? '' : 'btn-pro'} aria-current={view === 'plans' ? 'page' : undefined}>Pricing</button>
         <button className="mobile-extra" onClick={() => go('demo')}>Try Pro</button>
         <button className="mobile-extra" onClick={() => go('help')}>Help center</button>
@@ -172,7 +179,8 @@ export function AccessPage({ view, signIn, navigate }) {
   const account = view === 'account';
   return <main className="access-page">
     <PanelsTopLeft size={34}/>
-    <h1>{library ? 'Hand library' : account ? 'Account settings' : view === 'training' ? 'Training' : view === 'review' ? 'Session review' : 'Session analytics'}</h1>
+    <h1>{library ? 'Hand library' : account ? 'Account settings' : view === 'training' ? 'Training' : view === 'review' ? 'Session review' :
+      coachingViews.includes(view) ? analytics[view] : 'Session analytics'}</h1>
     <p>{library ? 'Save hands, revisit replays, and manage your share links across devices.' :
       view === 'training' ? 'Practice decisions from your own sessions or start with ten free exercises a day. Sign in to keep your results.' :
       account ? 'Sign in to manage your plan and account.' : 'Import a session to review key decisions and replay hands. Pro also tracks results by position and session.'}</p>

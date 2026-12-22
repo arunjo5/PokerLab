@@ -8,10 +8,18 @@ export const FREE_DAILY = 10
 export const FREE_BANK = 10
 export const MAX_TRAINING_BODY = 256 * 1024
 
-const modes = ['preflop', 'equity', 'odds', 'river', 'sizing', 'ranges', 'exploit', 'texture', 'personal', 'mistakes']
+const exercises = ['preflop', 'equity', 'odds', 'river', 'sizing', 'ranges', 'exploit', 'texture', 'personal']
+const mixed = ['mistakes', 'daily']
+const modes = [...exercises, ...mixed]
+const decisions = [
+  'equity-range', 'equity-hand', 'odds', 'texture', 'ranges', 'sizing', 'unraised', 'bb-defense', 'raised',
+  'flop-facing', 'flop-bet', 'turn-facing', 'turn-bet', 'river-facing', 'river-bet',
+]
 const proModes = ['sizing', 'ranges', 'exploit', 'texture']
 type Reservation = { mode: string; count: number; custom: boolean }
-type Summary = Prisma.InputJsonObject & { id: string; mode: string; count: number }
+type Summary = Prisma.InputJsonObject & {
+  id: string; mode: string; count: number; byMode?: { label: string; count: number }[]
+}
 type DrillConfig = {
   difficulty: string; seats: number; stack: number; position: string; street: string
   decision: string; profile: string; rates: { fold: number; raise: number; bet: number }
@@ -30,6 +38,12 @@ export const requiresPro = (r: Reservation) =>
   (r.mode === 'river' && r.count > 1)
 export const sameReservation = (a: Reservation, b: Reservation) =>
   a.mode === b.mode && a.count === b.count && a.custom === b.custom
+
+// Daily practice reserves the same allowance as standalone exercises. Its
+// breakdown also covers correct answers that never enter the mistake bank.
+export function freeDaily(summary: Summary) {
+  return summary.byMode?.every(({ label, count }) => !requiresPro({ mode: label, count, custom: false }))
+}
 
 // Match the default generators in frontend/src/training.js, including when
 // several different exercise types are submitted under a single mistakes run.
@@ -116,12 +130,34 @@ function groups(value: unknown, max: number) {
   })
 }
 
+function breakdown(rows: unknown, labels: string[], total: Record<string, unknown> & { count: number }) {
+  if (!Array.isArray(rows) || rows.length > labels.length || !groups(rows, total.count)) return false
+  const seen = new Set<string>()
+  for (const row of rows) {
+    if (!oneOf(row.label, labels) || seen.has(row.label) || !('review' in row)) return false
+    seen.add(row.label)
+  }
+  // Group losses and the total are independently rounded to four decimals.
+  const loss = rows.reduce((sum, row) => sum + row.evLoss, 0)
+  if (Math.abs(loss - Number(total.evLoss)) > rows.length * 0.0001) return false
+  return ['count', 'graded', 'correct', 'ms', 'solved'].every(field =>
+    rows.reduce((sum, row) => sum + row[field], 0) === total[field])
+}
+
 function summary(value: unknown, id: string): value is Summary {
-  return shape(value, ['id', 'mode', 'at', 'count', 'graded', 'correct', 'ms', 'evLoss', 'solved',
-    'byStreet', 'byPosition', 'weakest']) && value.id === id && oneOf(value.mode, modes) &&
-    date(value.at) && scores(value, 100) &&
-    metrics(value, value.count) &&
-    groups(value.byStreet, value.count) && groups(value.byPosition, value.count) && text(value.weakest, 60)
+  const fields = ['id', 'mode', 'at', 'count', 'graded', 'correct', 'ms', 'evLoss', 'solved',
+    'byStreet', 'byPosition', 'weakest']
+  // Previous clients may finish existing runs without the new progress fields.
+  if (!shape(value, fields) && !shape(value, [...fields, 'byMode', 'byDecision', 'reviews'])) return false
+  if (value.id !== id || !oneOf(value.mode, modes) || !date(value.at) || !scores(value, 100) ||
+    !metrics(value, value.count) || !groups(value.byStreet, value.count) ||
+    !groups(value.byPosition, value.count) || !text(value.weakest, 60)) return false
+  if (!('byMode' in value)) return value.mode !== 'daily'
+  const { reviews } = value
+  return shape(reviews, ['recurring', 'resolved']) &&
+    integer(reviews.recurring, 0, value.count) && integer(reviews.resolved, 0, value.count - reviews.recurring) &&
+    breakdown(value.byMode, mixed.includes(value.mode) ? exercises : [value.mode], value) &&
+    breakdown(value.byDecision, decisions, value)
 }
 
 function config(value: unknown) {
@@ -135,10 +171,10 @@ function config(value: unknown) {
     Object.values(rates).every(rate => integer(rate, 0, 100))
 }
 
-function bankItem(value: unknown, expectedKey: string, mode: string) {
+function bankItem(value: unknown, expectedKey: string, mode: string): value is BankItem {
   if (!shape(value, ['key', 'mode', 'title', 'reason', 'due', 'stage', 'ref']) ||
-      value.key !== expectedKey || !oneOf(value.mode, modes) || value.mode === 'mistakes' ||
-      (mode !== 'mistakes' && value.mode !== mode) || !text(value.title, 100) ||
+      value.key !== expectedKey || !oneOf(value.mode, exercises) ||
+      (!mixed.includes(mode) && value.mode !== mode) || !text(value.title, 100) ||
       !oneOf(value.reason, ['incorrect', 'ev', 'bookmark', 'unsure']) ||
       !date(value.due) || !integer(value.stage, 0, 10)) return false
   const { ref } = value
@@ -161,9 +197,16 @@ export function validOperation(value: unknown): value is TrainingOperation {
   const { changes, summary: metrics } = value
   if (!Array.isArray(changes) || changes.length > metrics.count) return false
   const keys = new Set<string>()
+  const available = new Map(metrics.byMode?.map(row => [row.label, row.count]))
   for (const change of changes) {
     if (!shape(change, ['key', 'item']) || !key(change.key) || keys.has(change.key) ||
         (change.item !== null && !bankItem(change.item, change.key, metrics.mode))) return false
+    if (metrics.byMode && change.item) {
+      const mode = change.item.mode
+      const left = available.get(mode) || 0
+      if (!left) return false
+      available.set(mode, left - 1)
+    }
     keys.add(change.key)
   }
   return true
