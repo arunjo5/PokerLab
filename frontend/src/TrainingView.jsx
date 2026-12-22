@@ -6,10 +6,13 @@ import { exercise, loadExercise, makeSet } from './trainingDrills.js';
 import { Practice, PersonalSetup } from './TrainingSetup.jsx';
 import TrainingExercise from './TrainingExercise.jsx';
 import { Bank, History, Recent, Report } from './TrainingReport.jsx';
+import { TrainingProgress } from './TrainingProgress.jsx';
+import { DailyPractice, usePracticeFocus } from './DailyPractice.jsx';
+import { dailyEntries } from './dailyPractice.js';
 import './training.css';
 
 const post = (body, signal) => apiCall('/api/training', { method: 'POST', signal, ...jsonBody(body) });
-const tabs = { practice: 'Practice', bank: 'Mistake bank', history: 'History' };
+const tabs = { practice: 'Practice', bank: 'Mistake bank', history: 'History', progress: 'Progress' };
 const uuid = () => crypto.randomUUID();
 
 function useTrainingData(isPro) {
@@ -17,7 +20,9 @@ function useTrainingData(isPro) {
   const [loadError, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const active = useRef(null);
+  const seen = useRef(new Set());
   const load = useCallback(async (cursor = null) => {
+    if (!cursor) seen.current.clear();
     active.current?.abort();
     const ac = new AbortController();
     active.current = ac;
@@ -28,6 +33,11 @@ function useTrainingData(isPro) {
     setLoading(false);
     if (!result.ok || !Array.isArray(result.history) || !Array.isArray(result.bank)) {
       setError(result.error || 'Could not read your training sessions.');
+      return;
+    }
+    if (cursor) seen.current.add(cursor);
+    if (result.nextCursor && seen.current.has(result.nextCursor)) {
+      setError('Could not load the rest of your history.');
       return;
     }
     setData(prev => cursor && prev ? {
@@ -63,13 +73,18 @@ function Play({ run, changeRun, finish, quit, pro, onSolver }) {
     stepBack={() => changeRun(old => ({ ...old, index: old.index - 1 }))}/>;
 }
 
-export default function TrainingView({ header, account, isPro, temporary, workspace, update, navigate, onSolver, onImport }) {
+export default function TrainingView({ header, account, isPro, temporary, workspace, update, navigate, onSolver, onImport, savedImports }) {
   const { data, load, setData, loading, loadError } = useTrainingData(isPro);
-  const { page = 'practice', run, report, mode = 'preflop', source, localBank = [] } = workspace;
+  const { page = 'practice', run, report, mode = 'preflop', source, focus, localBank = [] } = workspace;
   const [error, setError] = useState(null);
   const [activity, setActivity] = useState('');
   const active = useRef(null);
   const pro = isPro && data?.plan === 'pro';
+  const recommendation = usePracticeFocus(account, pro,
+    !!data && page === 'practice' && !focus && (pro || data.remaining > 0), savedImports);
+  useEffect(() => {
+    if (page === 'progress' && pro && data.nextCursor && !loading && !loadError) load(data.nextCursor);
+  }, [page, pro, data, loading, loadError, load]);
   const saved = data?.bank || [];
   const bank = combinedBank(pro ? saved : saved.slice(0, Math.max(0, 10 - localBank.length)),
     pro ? localBank : localBank.slice(0, 10));
@@ -84,7 +99,7 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
   function go(page, chosen = mode) {
     if (active.current) return;
     setError(null);
-    patch({ page, mode: chosen, run: null, report: null, source: null });
+    patch({ page, mode: chosen, run: null, report: null, source: null, focus: null });
   }
   function begin(message) {
     const ac = new AbortController();
@@ -104,10 +119,10 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
     const signal = begin('Preparing hands…');
     try {
       const { mode, count, config, seconds, deferred, custom } = options;
-      let entries = options.entries || makeSet(mode, config, count, id);
+      let entries = options.plan ? dailyEntries(options.plan, pro, id) : options.entries || makeSet(mode, config, count, id);
       // Validate the set before reserving daily exercises. A deleted replay
       // or a hand with missing action data must never cost a training slot.
-      if (options.entries) {
+      if (options.entries || options.plan) {
         const valid = [];
         for (let i = 0; i < entries.length; i += 4) {
           const batch = entries.slice(i, i + 4);
@@ -125,7 +140,7 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
         throw new Error(result.error);
       }
       setData(prev => ({ ...prev, remaining: result.remaining, plan: result.plan }));
-      patch({ page: 'play', report: null, source: null,
+      patch({ page: 'play', report: null, source: null, focus: null,
         run: { id, mode, entries, seconds, deferred, index: 0, phase: 'question', records: [], since: Date.now() } });
     } catch (e) {
       if (!signal.aborted) setError({ message: e.message, retry: () => start(options, id) });
@@ -194,6 +209,8 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
       {!data && loading && <p role="status">Loading training…</p>}
       {data && !play && <>
         {page === 'practice' && <>
+          <DailyPractice {...{ account, focus, recommendation, pro, remaining, bank, busy, start, navigate }}
+            history={data.history} clear={() => patch({ focus: null })}/>
           <Practice mode={mode} choose={mode => patch({ mode })} start={start} account={account}
             pro={pro} remaining={remaining} personal={personal} upgrade={upgrade} busy={busy}/>
           <Recent history={data.history} open={() => go('history')}/>
@@ -206,11 +223,14 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
         {page === 'bank' && <Bank bank={bank} pro={pro} remaining={remaining} busy={busy} start={start}
           remove={remove} upgrade={upgrade} home={back}/>}
         {page === 'history' && <History history={data.history} pro={pro} more={!!data.nextCursor} home={back} upgrade={upgrade}/>}
+        {page === 'progress' && !loadError && <TrainingProgress account={account} history={data.history} bank={bank}
+          pro={pro} onUpgrade={upgrade} onPractice={chosen => go('practice', chosen || mode)}
+          onBank={() => go('bank')} more={!!data.nextCursor}/>}
         {['history', 'bank'].includes(page) && data.nextCursor &&
           <button className="btn tr-load" disabled={busy} onClick={() => load(data.nextCursor)}>Load more</button>}
         {page === 'report' && report && <Report {...report} pro={pro} home={back} mistakes={() => go('bank')}
           due={bank.some(item => item.due <= new Date().toISOString())}
-          next={() => report.summary.mode === 'personal' ? personal() : go('practice', report.summary.mode === 'mistakes' ? mode : report.summary.mode)}/>}
+          next={() => report.summary.mode === 'personal' ? personal() : go('practice', ['daily', 'mistakes'].includes(report.summary.mode) ? mode : report.summary.mode)}/>}
       </>}
       {play && data && !finishing && <Play run={run} pro={pro} onSolver={onSolver} changeRun={changeRun}
         finish={() => finish()} quit={back}/>}

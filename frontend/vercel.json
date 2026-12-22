@@ -13,6 +13,10 @@
       "destination": "/index.html"
     },
     {
+      "source": "/analytics/:section(leaks|performance|opponents)",
+      "destination": "/index.html"
+    },
+    {
       "source": "/:page(calculator|replayer|solver|training|pricing|analytics|library|demo|privacy|terms|help|contact|about|account|updates)",
       "destination": "/index.html"
     }

@@ -11,7 +11,8 @@ export const modes = {
   texture: { name: 'Board texture', copy: 'Read draws, blockers and range advantage.', group: 'Texture', pro: true },
   exploit: { name: 'Exploit trainer', copy: 'Adjust to a specific opponent’s tendencies.', group: 'Exploits', pro: true },
 };
-export const modeName = key => modes[key]?.name || (key === 'personal' ? 'Personal hands' : 'Mistake bank');
+export const modeName = key => modes[key]?.name || (key === 'personal' ? 'Personal hands' :
+  key === 'daily' ? 'Daily practice' : 'Mistake bank');
 export const titleCase = value => value ? value[0].toUpperCase() + value.slice(1) : '';
 export const countLabel = (n, word = 'hand') => n.toLocaleString('en-US') + ' ' + word + (n === 1 ? '' : 's');
 export const profiles = {
@@ -86,7 +87,33 @@ export function reasonFor(row) {
   return null;
 }
 
-export function summarize(run, now) {
+// Only fixed categories go into reports, never prompts or hand details.
+function decisionType(drill) {
+  if (drill.mode === 'equity') return drill.range ? 'equity-range' : 'equity-hand';
+  if (['odds', 'texture', 'ranges', 'sizing'].includes(drill.mode)) return drill.mode;
+  if (drill.street === 'preflop') {
+    if (!drill.seats.some(seat => seat.bet > 1)) return 'unraised';
+    return drill.seats[drill.hero].pos === 'BB' ? 'bb-defense' : 'raised';
+  }
+  return drill.street + (drill.call > 0 ? '-facing' : '-bet');
+}
+
+function reviewOutcomes(rows, previous) {
+  let recurring = 0, resolved = 0;
+  for (const row of rows) {
+    const prior = previous.get(row.entry.key);
+    if (!prior || !['incorrect', 'ev'].includes(prior.reason)) continue;
+    const reason = reasonFor(row);
+    if (reason === 'incorrect' || reason === 'ev') recurring++;
+    // A clean ungraded comparison or an unavailable solve cannot establish
+    // improvement. Only count the first clean review after a miss.
+    else if (!reason && prior.stage === 0 &&
+      (prior.reason === 'incorrect' ? row.grade.correct === true : Number.isFinite(row.loss))) resolved++;
+  }
+  return { recurring, resolved };
+}
+
+export function summarize(run, now, previous = new Map()) {
   const rows = run.records;
   const focus = new Map();
   for (const row of rows) {
@@ -101,6 +128,9 @@ export function summarize(run, now) {
     id: run.id, mode: run.mode, at: new Date(now).toISOString(), ...scores(rows),
     byStreet: groups(rows, d => titleCase(d.street)),
     byPosition: groups(rows, d => d.seats[d.hero].pos),
+    byMode: groups(rows, d => d.mode),
+    byDecision: groups(rows, decisionType),
+    reviews: reviewOutcomes(rows, previous),
     weakest: [...focus].sort((a, b) => b[1] - a[1])[0]?.[0] || '',
   };
 }
@@ -133,7 +163,7 @@ export function finishPayload(run, bank, now = Date.now()) {
     }
   }
   return {
-    body: { op: 'finish', id: run.id, summary: summarize(run, now), changes: [...changes.values()] },
+    body: { op: 'finish', id: run.id, summary: summarize(run, now, old), changes: [...changes.values()] },
     local: [...local.values()],
   };
 }

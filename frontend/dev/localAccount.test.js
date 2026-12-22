@@ -115,6 +115,23 @@ describe('Local Pro training', () => {
     expect(await read()).toEqual({ ...empty, history: [finish.summary] });
   });
 
+  it('saves mixed daily sets with their original exercise types and progress metrics', async () => {
+    const run = { ...start, mode: 'daily', count: 2 };
+    const records = ['odds', 'texture'].map((mode, i) => ({
+      entry: { key: mode + ':abc:0', ref: { seed: 'abc', index: 0, config: defaults(mode) } },
+      drill: { mode, hero: 0, street: 'turn', seats: [{ pos: 'BB' }] },
+      ms: 1000, grade: { correct: !!i },
+    }));
+    const finish = finishPayload({ ...run, records }, []).body;
+    expect((await post(run)).status).toBe(200);
+    expect((await post({ ...finish, summary: { ...finish.summary, byMode: [] } })).status).toBe(400);
+    expect((await post(finish)).status).toBe(200);
+    expect(await read()).toMatchObject({
+      history: [{ mode: 'daily', byMode: [{ label: 'odds' }, { label: 'texture' }], byDecision: [{ correct: 0 }, { correct: 1 }] }],
+      bank: [{ mode: 'odds' }],
+    });
+  });
+
   it('rejects missing personal references and removes linked mistakes when the replay is deleted', async () => {
     const run = { ...start, mode: 'personal' };
     const [hand] = (await request('/stats/review')).data.hands;

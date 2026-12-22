@@ -160,6 +160,10 @@ Send same-origin JSON to `POST /api/training` (256 KiB maximum). Successful resp
 - `{ op: "finish", id, summary, changes }` completes the reserved run once. The summary includes counts, time, EV loss and breakdowns by street and position. Each `{ key, item }` schedules a mistake or removes it when `item` is null. The summary and bank changes commit together. A retry cannot recreate a previously removed item. The bank keeps generation settings and a seed or a reference to an owned saved replay. Temporary hands, cards and action logs stay out of training storage.
 - `{ op: "remove", key }` deletes one bank entry for the signed-in account.
 
+Daily practice uses `mode: "daily"` and shares the daily exercise allowance. Pro mixes reserve with `custom: true`. Free mixes support the basic modes and at most one river preview per set. The server validates the exercise breakdown on completion, including answers that never enter the mistake bank.
+
+New summaries include `byMode` and `byDecision` score groups plus `reviews` counts for recurring and resolved mistakes. The API accepts older summaries for existing modes. The additional fields use the existing JSON column, so no new migration is needed on installations with training enabled. Deploy the API before the client that sends the new fields.
+
 The API returns `403 pro_required` for restricted options, `409 daily_limit` when a reservation exceeds the remaining budget, and `409 session_conflict` when a run ID is reused with different settings. Reads and updates share the account's read and save rate limits.
 
 ### Password recovery

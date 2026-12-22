@@ -16,11 +16,21 @@ Under **Analytics → Review** (`/analytics/review`), choose an import and revie
 
 Free shows up to three picks per session. Pro includes all picks and on-demand analysis. The UI applies this limit to the user's own replay data using the plan and the API's preview limit. Cash and chips stay separate. Pot odds exclude rake and further betting. Revealed hands are labeled as hindsight. For supported heads-up rivers, Compare EV uses the existing solver worker with the recorded sizing and known cards or an explicitly chosen range. Off-tree actions do not receive an EV estimate.
 
+## Cross-session analysis
+
+Analytics reads saved imports from the account’s paginated review endpoint and separates cash currencies from tournament chips. Unsaved hands stay in Session review. A worker checks the selected group after the last page arrives. The tabs and Training share the loaded hands in memory for up to two minutes. Refresh, edits to saved hands and account changes invalidate the cache.
+
+- **Leaks** (`/analytics/leaks`) checks five recurring patterns. Each check uses the available opportunities and a minimum sample size. Open the supporting hands to verify the context or choose Practice for a related set. Free shows the leading pattern.
+- **Performance** (`/analytics/performance`) previews aggression and showdown rates. Pro adds results by position, a starting hand matrix, session trends and on-demand EV comparisons for eligible heads-up river decisions. The EV gap uses editable ranges and the available actions. It is independent of the recorded payout.
+- **Opponents** (`/analytics/opponents`) shows Pro players the actions, opportunities, positions and sizing behind a player's observed frequencies. Open the exploit solver to study a river against those tendencies.
+
 ## Training
 
 Open `/training` while signed in, or choose **Practice session** in Review. The eight modes use 151 scenarios, seeded variations and generated deals. Intermediate and advanced equity alternate exposed hands with ranges. Equity enumerates all legal runouts and weights each unblocked combination equally. Scores cover verifiable answers on the first attempt. Preflop and river guidelines are ungraded. Personal practice hides later actions, opponent cards and the recorded choice until feedback.
 
-Free includes ten standalone or mistake exercises per UTC day, a ten-spot bank, the latest report and separate practice from up to three key hands per session. Starting a set reserves the exercises. Pro offers all modes, unlimited sets of up to 100 decisions each, custom settings, a timer, deferred feedback, the full bank and history. Saved opponent profiles require 20 river opportunities and blend each observed rate with 20 baseline observations.
+Free includes ten exercises per UTC day across daily plans, standalone drills and mistake reviews, a ten-spot bank, the latest report and separate practice from up to three key hands per session. Starting a set reserves the exercises. Pro offers all modes, unlimited sets of up to 100 decisions each, custom settings, a timer, deferred feedback, the full bank and history. Saved opponent profiles in the exploit trainer require 20 river opportunities and blend each observed rate with 20 baseline observations.
+
+**Today’s practice** combines a saved pattern, a focus skill or recent misses, and up to two due reviews in a set of up to ten. Players without prior results get a rotating set of fundamentals. **Progress** groups completed sessions by Monday UTC and shows Pro players eight weeks of skill trends, decision accuracy and review outcomes. Weekly targets are stored per account in this browser. Older summaries still count toward totals but lack decision and mistake breakdowns.
 
 On supported heads-up rivers the solver worker starts at the decision with assumed ranges. Users can edit both ranges. Estimates compare modeled actions at the displayed sizes. Gaps of 0.5 bb or more enter the bank along with missed questions, timeouts, bookmarks and uncertain answers. A clean review moves the next due date out. Session summaries and exercise references use `/api/training`. Unsaved personal hands and their bookmarks stay in memory. Apply the backend's additive Prisma schema update before deployment.
 
@@ -136,7 +146,11 @@ frontend/
     ├── handReview.js       Decision screening using pre-action replay state
     ├── DecisionAnalysis.jsx  Equity, range selection and EV comparisons
     ├── reviewAnalysis.js   River solver setup and decision mapping
+    ├── CoachingView.jsx    Saved patterns, performance and opponent profiles
+    ├── coachingInsights.js Cross-session screening and result calculations
     ├── TrainingView.jsx    Practice sessions, mistake bank and reporting
+    ├── dailyPractice.js    Targeted drills and due reviews
+    ├── trainingProgress.js Weekly totals and trends by skill
     ├── trainingCatalog.js  Seeded drills using trainingScenarios and trainingMath
     ├── trainingPersonal.js Reconstruct a decision from prior actions
     ├── trainingSolve.js    Compare actions from a specific river decision

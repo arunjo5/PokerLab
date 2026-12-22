@@ -3,7 +3,7 @@ import { Bookmark, CircleAlert, RotateCcw, Settings, Share2 } from 'lucide-react
 import { Home, DemoPage, Footer, SiteHeader, AccessPage } from './Site.jsx';
 import { Account } from './Account.jsx';
 import { Information } from './Information.jsx';
-import { clearWorkspace, keepWorkspace, pendingWorkspace, useNavigation } from './navigation.js';
+import { clearWorkspace, coachingViews, keepWorkspace, pendingWorkspace, useNavigation } from './navigation.js';
 import { invalidateStatsHands } from './statsHands.js';
 import { PlayingCard, EmptyCardSlot, SUIT_GLYPH, BoardStrip, ThemeIcon, Chevron } from './Cards.jsx';
 import { CardGrid, CardPicker, PickerDialog, RangePicker } from './Pickers.jsx';
@@ -38,6 +38,7 @@ const safeJson = async (r) => { try { return await r.json(); } catch { return nu
 // hands go up in batches, each body well under the server's cap
 const TrainingView = React.lazy(() => import('./TrainingView.jsx'));
 const ReviewView = React.lazy(() => import('./ReviewView.jsx'));
+const CoachingView = React.lazy(() => import('./CoachingView.jsx'));
 const safeFetchJson = async (url) => { try { const r = await fetch(url, { credentials: 'include' }); return r.ok ? await safeJson(r) : null; } catch { return null; } };
 const HISTORY_PAGE = 60;
 
@@ -151,6 +152,8 @@ export default function App() {
   const reviewTool = useRef(null);
   const returnView = useRef('review');
   const [training, setTraining] = useState({});
+  const [coaching, setCoaching] = useState({});
+  const savedImports = useRef(null);
   const practiceImport = useRef(false);
   const [reviewOrigin, setReviewOrigin] = useState(null);
   const [reviewSelection, setReviewSelection] = useState({});
@@ -235,7 +238,8 @@ export default function App() {
       solverDraft.current = replayDraft.current = null;
       reviewTool.current = null;
       setReviewOrigin(null); setReviewSelection({});
-      setTraining({}); practiceImport.current = false;
+      setTraining({}); setCoaching({}); practiceImport.current = false;
+      savedImports.current = null;
       invalidateStatsHands();
       setReplayHand(null); setHistory([]); setHistoryCursor(null); setLinks(null);
       setShowHistory(false); setUploadOpen(false); setShowShare(false);
@@ -253,7 +257,7 @@ export default function App() {
     }
   }, [user, importAfterLogin, modalOpen]);
   useEffect(() => {
-    if (['calc', 'solver', 'replayer', 'stats', 'review', 'training', 'library'].includes(view)) lastTool.current = view;
+    if (['calc', 'solver', 'replayer', 'stats', 'review', 'training', 'library', ...coachingViews].includes(view)) lastTool.current = view;
     if (reviewOrigin && view !== reviewOrigin) {
       reviewTool.current = null;
       setReviewOrigin(null);
@@ -635,7 +639,8 @@ export default function App() {
     setShowShare(true);
   }
 
-  function navigate(next) {
+  function navigate(next, unit) {
+    if (next === 'leaks' && unit) setCoaching({ unit });
     if (next === 'replayer' && view === 'calc') commitToHistory();
     setView(next);
   }
@@ -647,7 +652,7 @@ export default function App() {
     setView('review');
   }
   function reviewInTool(tool, draft) {
-    returnView.current = view === 'training' ? 'training' : 'review';
+    returnView.current = view;
     reviewTool.current = draft;
     setReviewOrigin(tool);
     setView(tool);
@@ -707,6 +712,11 @@ export default function App() {
 
   function startPractice(source) {
     setTraining(prev => prev.run ? prev : { ...prev, page: 'personal', source });
+    setView('training');
+  }
+
+  function showPractice(focus = null, page = 'practice') {
+    setTraining(prev => prev.run ? prev : { ...prev, page, focus, source: null, report: null });
     setView('training');
   }
 
@@ -1172,10 +1182,22 @@ export default function App() {
       onNavigate={navigate} onReview={openReview}/>
     {sharedOverlays}
   </>;
+  if (coachingViews.includes(view) && user) return <>
+    <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading analytics…</div></>}>
+      <CoachingView key={accountId} header={header} view={view} account={accountId} pro={isPro}
+        selection={coaching} update={setCoaching} navigate={navigate} onImport={openUpload} savedImports={savedImports}
+        onReplay={(row, frame) => reviewInTool('replayer', {
+          hand: { ...row.replay, savedId: row.id, favorited: !!row.favorite }, idx: frame, savedId: row.id, favorited: !!row.favorite,
+        })}
+        onSolver={draft => reviewInTool('solver', draft)}
+        onPractice={showPractice} trainingActive={!!training.run}/>
+    </React.Suspense>
+    {sharedOverlays}
+  </>;
   if (view === 'training' && user) return <>
     <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading training…</div></>}>
       <TrainingView key={accountId} header={header} account={accountId} isPro={isPro} navigate={navigate}
-        workspace={training} update={setTraining} temporary={temporary}
+        workspace={training} update={setTraining} temporary={temporary} savedImports={savedImports}
         onImport={() => { if (!temporary?.progress) practiceImport.current = true; openUpload(); }}
         onSolver={draft => reviewInTool('solver', draft)}/>
     </React.Suspense>
@@ -1197,7 +1219,7 @@ export default function App() {
       onGetPro={startCheckout} onCreateAccount={() => signIn({ mode: 'signup' })} onManage={openPortal}
       interval={interval || plan.interval || 'year'} onInterval={setIntervalChoice}/>;
     else if (view === 'demo') page = <DemoPage navigate={navigate}/>;
-    else if (!user && ['stats','review','training','library','account'].includes(view)) page = authLoading ? <div className="demo-loader">Loading…</div> : <AccessPage view={view} signIn={signIn} navigate={navigate}/>;
+    else if (!user && ['stats','review','training','library','account', ...coachingViews].includes(view)) page = authLoading ? <div className="demo-loader">Loading…</div> : <AccessPage view={view} signIn={signIn} navigate={navigate}/>;
     else if (view === 'library') page = <main className="site-width library-page">{historyPanel(true)}</main>;
     else if (view === 'account') page = <Account user={user} plan={plan} navigate={navigate}
       manage={async () => { const r = await openPortal(); if (r?.error) flashNotice(r.error); }}

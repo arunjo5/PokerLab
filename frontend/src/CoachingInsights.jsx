@@ -1,0 +1,255 @@
+import { useMemo, useState } from 'react';
+import { ChevronRight, Play } from 'lucide-react';
+import { rangeKey } from './solverEngine.js';
+import './coachingInsights.css';
+
+const hands = n => n.toLocaleString('en-US') + (n === 1 ? ' hand' : ' hands');
+const pct = (n, d) => d ? Math.round(n * 100 / d) + '%' : '—';
+const amount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, signDisplay: 'exceptZero' });
+const bb = n => n == null ? '—' : amount.format(n) + ' bb';
+const net = row => row.settled ? bb(row.netBb) : '—';
+const tone = n => n > 0 ? 'ci-gain' : n < 0 ? 'ci-loss' : '';
+
+function MoreWithPro({ onUpgrade, children }) {
+  return <div className="ci-upgrade">
+    <p>{children}</p>
+    <button className="btn" onClick={onUpgrade}>See Pro</button>
+  </div>;
+}
+
+function Examples({ items, onOpenHand }) {
+  return <div className="ci-examples">
+    {items.map(item => <button key={item.id} onClick={() => onOpenHand(item.id, item.frame ?? 0)}>
+      <span>
+        <strong>{item.label}</strong>
+        <small>{[item.pos, item.key, item.action || bb(item.netBb)].filter(Boolean).join(' · ')}</small>
+      </span>
+      <ChevronRight size={15} aria-hidden="true"/>
+    </button>)}
+  </div>;
+}
+
+function drillFor({ mode, config }, pro) {
+  if (mode === 'preflop') {
+    const blind = config.position === 'BB' ? 'Big blind defense' : 'Small blind defense';
+    return pro ? blind + ' · ' + (config.seats === 2 ? 'Heads up' : config.seats + '-max') : blind;
+  }
+  if (mode === 'river') return config.decision === 'facing' ? 'River bluff catching' : 'River value bets';
+  return pro ? 'Bet sizing' : 'Pot odds';
+}
+
+function Finding({ finding, pro, onPractice, onOpenHand }) {
+  const { title, event, hits, sample, confidence, split, hands: examples, guide, threshold, minimum } = finding;
+  return <article className="st-card ci-finding">
+    <div className="ci-row">
+      <h2>{title}</h2>
+      <span>{confidence} confidence</span>
+    </div>
+    <div className="ci-stat">
+      <strong>{pct(hits, sample)}</strong>
+      <div><b>{split ? split.small + ' small and ' + split.large + ' large out of ' + sample : hits + ' of ' + sample}</b>
+        <p>{event}</p></div>
+    </div>
+    <div className="ci-row ci-recommendation">
+      <div><b>{drillFor(finding, pro)}</b><p>{guide}</p></div>
+      <button className="btn btn-primary" disabled={!onPractice} onClick={() => onPractice(finding)}>
+        <Play size={13} fill="currentColor" aria-hidden="true"/>Practice
+      </button>
+    </div>
+    <details>
+      <summary>Supporting hands ({examples.length})</summary>
+      <Examples items={examples} onOpenHand={onOpenHand}/>
+      <small>Screening threshold · {threshold} over at least {minimum} opportunities.</small>
+    </details>
+  </article>;
+}
+
+function Leaks({ analysis, pro, onOpenHand, onPractice, onUpgrade }) {
+  const findings = pro ? analysis.findings : analysis.findings.slice(0, 1);
+  const coverage = analysis.coverage || [];
+  return <>
+    {findings.length ? <>
+      <p>These patterns are worth reviewing. The most frequently observed situations appear first.</p>
+      {findings.map(finding => <Finding key={finding.id} {...{ finding, pro, onPractice, onOpenHand }}/>)}
+    </> : <section className="st-card">
+      <h2>No recurring patterns yet</h2>
+      <p>{analysis.hasSample
+        ? 'None of the situations with enough observations met the screening threshold.'
+        : 'Each pattern needs at least six comparable decisions. Save more hands to build a sample.'}</p>
+    </section>}
+    <p className="ci-note">Confidence reflects sample size. Fewer than 20 opportunities give low confidence, 20–49 moderate and 50 or more higher. Saving only unusual hands can skew these rates.</p>
+    {pro ? <details className="ci-method" open={!findings.length}>
+      <summary>How we screen decisions</summary>
+      <p>These thresholds help you choose what to study. A high frequency alone cannot establish a mistake.</p>
+      {coverage.map(rule => <div key={rule.id} className="ci-row">
+        <div><b>{rule.title}</b><p>{rule.event}</p></div>
+        <div><b>{rule.sample} opportunities</b><p>{rule.threshold} over at least {rule.minimum}</p></div>
+      </div>)}
+    </details> : <MoreWithPro onUpgrade={onUpgrade}>Free shows your top pattern. Pro includes all findings and the sample behind each check.</MoreWithPro>}
+  </>;
+}
+
+function DecisionStats({ total, aggression, pro }) {
+  return <div className="ci-pair">
+    <section className="st-card">
+      <h2>Aggression by street</h2>
+      <p>Bets and raises as a share of your decisions.</p>
+      {aggression.map(({ street, aggressive, decisions }) => <div className="ci-street" key={street}>
+        <span>{street}</span>
+        <span className="ci-track"><i style={{ width: decisions ? pct(aggressive, decisions) : 0 }}/></span>
+        <small>{aggressive} of {decisions}</small>
+        <b>{pct(aggressive, decisions)}</b>
+      </div>)}
+    </section>
+    <section className="st-card">
+      <h2>Showdown</h2>
+      <p>Split pots count as collecting a share.</p>
+      <div className="ci-row ci-numbers">
+        <div><small>Reached after seeing the flop</small><strong>{pct(total.showdowns, total.flops)}</strong>
+          <small>{total.showdowns} of {hands(total.flops)}</small></div>
+        <div><small>Collected at showdown</small><strong>{pct(total.paid, total.settledShowdowns)}</strong>
+          <small>{total.paid} of {hands(total.settledShowdowns)} with payouts</small></div>
+      </div>
+      {pro && <p>Net at showdown <b className={tone(total.showdownNet)}>{total.settledShowdowns ? bb(total.showdownNet) : '—'}</b></p>}
+    </section>
+  </div>;
+}
+
+const keys = Array.from({ length: 169 }, (_, i) => rangeKey(Math.floor(i / 13), i % 13));
+function byHolding(items, position) {
+  const groups = new Map();
+  for (const item of items) {
+    if (position && item.pos !== position) continue;
+    if (!groups.has(item.key)) groups.set(item.key, { hands: 0, settled: 0, netBb: 0, examples: [] });
+    const group = groups.get(item.key);
+    group.hands++;
+    if (item.netBb != null) {
+      group.settled++;
+      group.netBb += item.netBb;
+    }
+    if (group.examples.length < 4) group.examples.push(item);
+  }
+  return groups;
+}
+
+function tint(row, max) {
+  if (!row?.settled || !row.netBb) return undefined;
+  const strength = 7 + 25 * Math.sqrt(Math.abs(row.netBb) / max);
+  const color = row.netBb > 0 ? 'var(--green)' : 'var(--red)';
+  return { backgroundColor: 'color-mix(in srgb, ' + color + ' ' + strength + '%, var(--bg-elev))' };
+}
+
+function Matrix({ groups, selected, select }) {
+  const max = Math.max(1, ...Array.from(groups.values(), group => Math.abs(group.netBb)));
+  function move(e, index) {
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: 13, ArrowUp: -13 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const next = index + step;
+    if (!keys[next] || (Math.abs(step) === 1 && Math.floor(next / 13) !== Math.floor(index / 13))) return;
+    select(keys[next]);
+    e.currentTarget.parentElement.children[next].focus();
+  }
+  return <div className="ci-matrix" role="group" aria-label="Starting hand results. Use arrow keys to move between hands.">
+    {keys.map((key, i) => {
+      const row = groups.get(key);
+      const description = row ? hands(row.hands) + ', ' + (row.settled ? net(row) : 'no payout data') : 'No hands';
+      return <button key={key} aria-label={key + ', ' + description} title={key + ' · ' + description}
+        className={row ? 'ci-dealt' : ''} style={tint(row, max)} tabIndex={selected === key ? 0 : -1}
+        aria-pressed={key === selected} onClick={() => select(key)} onKeyDown={e => move(e, i)}>{key}</button>;
+    })}
+  </div>;
+}
+
+function StartingHands({ analysis, onOpenHand }) {
+  const [seat, setSeat] = useState('');
+  const [chosen, choose] = useState('');
+  const { positions, holdings, total } = analysis;
+  const position = positions.some(row => row.pos === seat) ? seat : '';
+  const groups = useMemo(() => byHolding(holdings, position), [holdings, position]);
+  const selected = chosen || groups.keys().next().value || 'AA';
+  const group = groups.get(selected);
+  const max = Math.max(1, ...positions.map(row => Math.abs(row.netBb)));
+  if (!total.hands) return null;
+  return <section className="st-card ci-starting">
+    <div>
+      <h2>Results by position</h2>
+      <p>Choose a seat to filter your starting hands.</p>
+      <div className="ci-seats" role="group" aria-label="Filter by position">
+        {[{ ...total, pos: '' }, ...positions].map(row =>
+          <button key={row.pos} style={row.pos ? tint(row, max) : undefined} aria-pressed={position === row.pos}
+            onClick={() => { setSeat(row.pos); choose(''); }}>
+            <b>{row.pos || 'All seats'}</b>
+            <span>{net(row)}</span>
+            <small>{hands(row.hands)}</small>
+          </button>)}
+      </div>
+      <p className="ci-note">Colors show net big blinds. Suited hands are above the diagonal and offsuit hands below. A few hands can heavily influence results.
+        {total.hands > holdings.length && ' The grid excludes ' + hands(total.hands - holdings.length) + ' without hole cards.'}
+        {total.hands > total.settled && ' Net results exclude ' + hands(total.hands - total.settled) + ' without payouts.'}</p>
+    </div>
+    <div className="ci-range">
+      <div className="ci-row">
+        <h2>Starting hands</h2>
+        <small className="ci-legend"><span>Loss</span><i/><span>Profit</span></small>
+      </div>
+      {groups.size ? <Matrix groups={groups} selected={selected} select={choose}/> :
+        <p>No hole cards were recorded for this selection.</p>}
+    </div>
+    {groups.size > 0 && <div>
+      <div className="ci-row ci-detail" aria-live="polite">
+        <b>{selected} · {position || 'All seats'}</b>
+        <span>{group ? hands(group.hands) + ' · ' + (group.settled ? net(group) : 'No payouts') : 'No hands'}</span>
+      </div>
+      {group && <Examples items={group.examples} onOpenHand={onOpenHand}/>}
+    </div>}
+  </section>;
+}
+
+function Sessions({ sessions }) {
+  const [page, setPage] = useState(0);
+  const perPage = 8;
+  const last = Math.ceil(sessions.length / perPage) - 1;
+  const current = Math.min(page, last);
+  const max = Math.max(1, ...sessions.map(row => Math.abs(row.netBb)));
+  return <section className="st-card">
+    <h2>Session trends</h2>
+    <p>Newest first. VPIP measures how often you voluntarily put chips in preflop.</p>
+    <div className="ci-scroll" role="region" tabIndex={0} aria-label="Session results">
+      <table className="ci-sessions">
+        <thead><tr><th>Session</th><th>Hands</th><th>VPIP</th><th>Showdowns</th><th>Net bb</th></tr></thead>
+        <tbody>{sessions.slice(current * perPage, (current + 1) * perPage).map(s =>
+          <tr key={s.id}>
+            <th scope="row">{s.label}</th>
+            <td><small aria-hidden="true">Hands</small>{s.hands}</td>
+            <td><small aria-hidden="true">VPIP</small>{pct(s.vpip, s.hands)}</td>
+            <td><small aria-hidden="true">Showdowns</small>{s.showdowns}</td>
+            <td className={tone(s.netBb)}>
+              <span className="ci-balance">{s.settled > 0 && <i style={{
+                width: 50 * Math.abs(s.netBb) / max + '%', [s.netBb > 0 ? 'left' : 'right']: '50%',
+              }}/>}</span>
+              <span>{s.settled ? amount.format(s.netBb) : '—'}<small aria-hidden="true"> bb</small></span>
+            </td>
+          </tr>)}</tbody>
+      </table>
+    </div>
+    {last > 0 && <div className="ci-row ci-pages">
+      <button className="btn" disabled={current === 0} onClick={() => setPage(current - 1)}>Newer</button>
+      <span>{current + 1} of {last + 1}</span>
+      <button className="btn" disabled={current === last} onClick={() => setPage(current + 1)}>Older</button>
+    </div>}
+  </section>;
+}
+
+export function CoachingInsights({ analysis, pro, section, onPractice, onOpenHand, onUpgrade }) {
+  return <div className="ci-insights">
+    {section === 'leaks'
+      ? <Leaks {...{ analysis, pro, onPractice, onOpenHand, onUpgrade }}/>
+      : <>
+        {pro && <StartingHands analysis={analysis} onOpenHand={onOpenHand}/>}
+        <DecisionStats total={analysis.total} aggression={analysis.aggression} pro={pro}/>
+        {pro ? analysis.sessions.length > 0 && <Sessions sessions={analysis.sessions}/>
+          : <MoreWithPro onUpgrade={onUpgrade}>Pro includes position and starting hand results, showdown earnings and trends across sessions.</MoreWithPro>}
+      </>}
+  </div>;
+}

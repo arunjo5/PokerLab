@@ -6,7 +6,7 @@ import { getPlan, type Plan } from '@/lib/plan'
 import { prisma } from '@/lib/prisma'
 import {
   BANK_PAGE, FREE_BANK, FREE_DAILY, MAX_TRAINING_BODY, TRAINING_PAGE,
-  freeExercise, nextCursor, readCursor, requiresPro, sameReservation, validOperation, type TrainingOperation,
+  freeDaily, freeExercise, nextCursor, readCursor, requiresPro, sameReservation, validOperation, type TrainingOperation,
 } from '@/lib/training'
 
 const headers = { 'Cache-Control': 'private, no-store' }
@@ -146,7 +146,8 @@ async function apply(tx: Tx, userId: string, plan: Plan, op: TrainingOperation) 
   if (!prior.finishedAt) {
     // Only Free reservations are charged. A run reserved on Pro can still be
     // completed after a downgrade. Personal runs only accept saved hand refs.
-    if (plan === 'free' && prior.charged > 0 && op.changes.some(({ item }) => item && !freeExercise(item))) {
+    if (plan === 'free' && prior.charged > 0 &&
+      ((prior.mode === 'daily' && !freeDaily(op.summary)) || op.changes.some(({ item }) => item && !freeExercise(item)))) {
       return json({ code: 'pro_required', error: 'This training option requires Pro.', plan, remaining }, 403)
     }
     const error = await updateBank(tx, userId, plan, op.changes)

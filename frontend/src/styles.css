@@ -84,7 +84,7 @@ input[type='number']::-webkit-inner-spin-button { -webkit-appearance: none; marg
 /* Keep the platform menu and keyboard controls. Reserve the same inset for
    the chevron in every closed select, including selects styled as buttons. */
 @media not (forced-colors: active) {
-  :root :is(.training, .review, .stats-controls) select:not([multiple]) {
+  :root :is(.training, .review, .stats-controls, .coach-controls) select:not([multiple]) {
     -webkit-appearance: none;
     appearance: none;
     padding-inline: 12px 38px;
@@ -95,7 +95,7 @@ input[type='number']::-webkit-inner-spin-button { -webkit-appearance: none; marg
     text-overflow: ellipsis;
     cursor: pointer;
   }
-  :root.light :is(.training, .review, .stats-controls) select:not([multiple]) {
+  :root.light :is(.training, .review, .stats-controls, .coach-controls) select:not([multiple]) {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3.5 6 4.5 4.5L12.5 6' fill='none' stroke='%23535655' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
 }
