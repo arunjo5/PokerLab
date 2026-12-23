@@ -1,18 +1,49 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { CardChip } from './Cards.jsx';
 import { isHoldemDeal, parsePokerNowLog } from './pokernowImport.js';
 import { parsePokerNowCsv, isPokerNowCsv } from './pokernowCsv.js';
 import { parseHandHistory, isHandHistoryText } from './handHistory.js';
 import { screenFile } from './sessionScreen.js';
+import { isLedger, parseLedger, ledgerSummary } from './ledgerImport.js';
+import { LedgerImportPanel } from './LedgerImportPanel.jsx';
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const ALL_PLAYERS = '__all__';
 const PAGE = 60;
 
+const logError = "This doesn't look like a hand history. Export the hand log from PokerNow, PokerStars or GGPoker and try again.";
+
+function parseUpload(text, file) {
+  const fileName = file.name || 'log';
+  if (isLedger(text)) return { ledger: { ...parseLedger(text), fileName } };
+  try {
+    // Detect content first. PokerNow's action log and its ledger are both CSV.
+    const other = isHandHistoryText(text);
+    const csv = !text.startsWith('{') && (isPokerNowCsv(text) || /\.(csv|txt)$/i.test(fileName) || file.type === 'text/csv');
+    const parsed = other ? parseHandHistory(text) : csv ? parsePokerNowCsv(text) : parsePokerNowLog(text);
+    if (!Array.isArray(parsed?.rawHands)) throw new Error('NOT_POKERNOW');
+    return { log: { ...parsed, fileName, other } };
+  } catch (e) {
+    throw new Error(e.message === 'NOT_JSON' ? "We couldn't read that file — make sure it's an unedited export." : logError);
+  }
+}
+
+function readFile(file, ref) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    ref.current = reader;
+    reader.onload = () => resolve(String(reader.result).trimStart());
+    reader.onerror = () => reject(new Error('Could not read that file. Try again.'));
+    reader.onabort = () => reject(new Error('Cancelled'));
+    reader.readAsText(file);
+  });
+}
+
 // File intake never writes to history. Only the separate save picker has a cap.
 function UploadModal({ open, onClose, onScreen, replacing }) {
   const [isDragging, setIsDragging] = useState(false);
-  const [fileName, setFileName] = useState(null);
+  const [ledger, setLedger] = useState(null);
+  const [reading, setReading] = useState(false);
   const [fileError, setFileError] = useState(null);
   const [parsed, setParsed] = useState(null);        // { exportHeroId, players, rawHands }
   const [heroId, setHeroId] = useState(null);        // the player the user picked
@@ -27,84 +58,67 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
     reset();
     return () => {
       readerRef.current?.abort();
+      readerRef.current = null;
       request.current?.abort();
     };
   }, [open]);
 
+  const fileName = parsed?.fileName || ledger?.fileName;
   const players = parsed?.players || [];
   const totalHands = useMemo(() => parsed?.rawHands.filter(isHoldemDeal).length || 0, [parsed]);
-  const phase = !parsed
-    ? 'drop'
-    : players.length === 0
-      ? 'empty'
-      : heroId == null
-        ? 'player'
-        : 'screening';
-  const handleFile = useCallback((file) => {
-    if (!file) return;
-    setHeroId(null);
-    readerRef.current?.abort();
-    const name = file.name || 'log';
-    const lower = name.toLowerCase();
-    const known = /\.(json|csv|txt)$/.test(lower) || ['application/json', 'text/csv', 'text/plain'].includes(file.type);
-    if (!known) {
-      const ext = name.includes('.') ? name.split('.').pop().toUpperCase() : 'unknown';
-      setParsed(null);
-      setFileName(name);
-      setFileError(`That's a .${ext} file — hand histories are .json, .csv or .txt. Drop one of those instead.`);
+  const phase = reading ? 'reading' : heroId != null ? 'screening' : ledger ? 'ledger' :
+    !parsed ? 'drop' : !players.length ? 'empty' : 'player';
+
+  async function handleFiles(list) {
+    const files = Array.from(list || []);
+    if (!files.length || reading || heroId != null) return;
+    if (files.length + Number(!!parsed) + Number(!!ledger) > 2) {
+      setFileError('Choose one hand history and one PokerNow ledger.');
       return;
     }
-    if (file.size > MAX_BYTES) {
-      setParsed(null);
-      setFileName(name);
-      setFileError("That file is unexpectedly large. Choose a hand history up to 10 MB.");
-      return;
+    for (const file of files) {
+      const name = file.name || 'log';
+      if (!/\.(json|csv|txt)$/i.test(name) && !['application/json', 'text/csv', 'text/plain'].includes(file.type)) {
+        const ext = name.includes('.') ? name.split('.').pop().toUpperCase() : 'unknown';
+        setFileError(`That's a .${ext} file — hand histories are .json, .csv or .txt. Drop one of those instead.`);
+        return;
+      }
+      if (file.size > MAX_BYTES) {
+        setFileError('That file is unexpectedly large. Choose a file up to 10 MB.');
+        return;
+      }
     }
-    const reader = new FileReader();
-    readerRef.current = reader;
-    reader.onload = () => {
-      let result;
-      const text = String(reader.result);
-      try {
-        // every reader returns the same hands, so the format is picked by content
-        if (isHandHistoryText(text)) result = parseHandHistory(text);
-        else if (isPokerNowCsv(text) || /\.(csv|txt)$/.test(lower) || file.type === 'text/csv') result = parsePokerNowCsv(text);
-        else result = parsePokerNowLog(text);
-      } catch (e) {
-        setParsed(null);
-        setFileName(name);
-        setFileError(
-          e && e.message === 'NOT_JSON'
-            ? "We couldn't read that file — make sure it's an unedited export."
-            : "This doesn't look like a hand history. Export the hand log from PokerNow, PokerStars or GGPoker and try again."
-        );
-        return;
+    let log = parsed;
+    let sheet = ledger;
+    setFileError(null);
+    setReading(true);
+    try {
+      for (const file of files) {
+        const contents = await readFile(file, readerRef);
+        if (!readerRef.current) return;
+        const result = parseUpload(contents, file);
+        if ((log && result.log) || (sheet && result.ledger)) throw new Error('Choose one hand history and one PokerNow ledger.');
+        log ||= result.log;
+        sheet ||= result.ledger;
       }
-      if (!result || !Array.isArray(result.rawHands)) {
-        setParsed(null);
-        setFileName(name);
-        setFileError("This doesn't look like a hand history. Export the hand log from PokerNow, PokerStars or GGPoker and try again.");
-        return;
-      }
-      setFileError(null);
-      setFileName(name);
-      setParsed(result);
-    };
-    reader.onerror = () => {
-      setParsed(null);
-      setFileName(name);
-      setFileError('Could not read that file. Try again.');
-    };
-    reader.readAsText(file);
-  }, []);
+      if (log?.other && sheet) throw new Error('A PokerNow ledger can only be paired with a PokerNow log.');
+      setParsed(log);
+      setLedger(sheet);
+    } catch (e) {
+      if (readerRef.current) setFileError(e.message);
+    } finally {
+      if (readerRef.current) setReading(false);
+      readerRef.current = null;
+    }
+  }
 
   function onDrop(e) {
     e.preventDefault();
     setIsDragging(false);
-    handleFile(e.dataTransfer?.files?.[0]);
+    handleFiles(e.dataTransfer?.files);
   }
 
-  async function pickPlayer(id) {
+  async function pickPlayer(id, selection) {
     const controller = new AbortController();
     request.current?.abort();
     request.current = controller;
@@ -113,30 +127,38 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
     setHeroId(id);
     setProgress({ done: 0, total: totalHands });
     try {
+      const summary = selection && await ledgerSummary(ledger, selection.player, selection.unit, selection.scale);
+      if (signal.aborted) return;
+      if (!parsed) {
+        onScreen({ fileName, ledger: summary, ledgerOnly: true });
+        return;
+      }
       const scan = await screenFile(parsed, id, {
         signal,
         onProgress: (done, total) => setProgress({ done, total }),
       });
       if (signal.aborted) return;
-      if (!scan.rows.length) {
+      if (!scan.rows.length || (summary && !scan.report?.hands.length)) {
         setHeroId(null);
-        setFileError('No usable hands for this selection. Choose a different player or file.');
+        setFileError(summary ? 'No playable hands for this player. Remove the hand log to open just the ledger.' :
+          'No usable hands for this selection. Choose a different player or file.');
         return;
       }
       const isAll = id === ALL_PLAYERS;
       const heroLabel = isAll ? 'All players' : players.find(p => p.id === id)?.name;
-      onScreen({ ...scan, fileName, isAll, heroLabel });
-    } catch {
+      onScreen({ ...scan, fileName, isAll, heroLabel, ...(summary && { ledger: summary }) });
+    } catch (err) {
       if (signal.aborted) return;
       setHeroId(null);
-      setFileError('Could not screen this session. Please try again.');
+      setFileError(selection && err.message?.startsWith('The ledger') ? err.message : 'Could not screen this session. Please try again.');
     }
   }
 
   function reset() {
     setParsed(null);
     setHeroId(null);
-    setFileName(null);
+    setLedger(null);
+    setReading(false);
     setFileError(null);
   }
 
@@ -149,20 +171,27 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
           <div>
             <div className="auth-title">Import hand history</div>
             <div className="auth-sub">
-              Choose your player to review the full session in this tab. Only hands you save go to your library.
+              Choose your player to review a session. Only hands you save go to your library.
               {replacing && ' A new session will replace your current unsaved review.'}
             </div>
           </div>
           <button className="modal-x" onClick={onClose} aria-label="Close">×</button>
         </div>
 
-        <div className="share-body">
+        <div className="share-body" onDrop={phase === 'drop' ? undefined : onDrop}
+          onDragOver={e => e.preventDefault()}>
+          <input type="file" multiple hidden ref={fileInputRef}
+            accept=".json,.csv,.txt,application/json,text/csv,text/plain"
+            onChange={e => { handleFiles(e.target.files); e.target.value = ''; }}/>
+          {phase === 'reading' && <p role="status">Reading files…</p>}
+          {phase === 'ledger' && <LedgerImportPanel ledger={ledger} log={parsed} pick={pickPlayer}
+            add={() => fileInputRef.current?.click()} reset={reset}
+            remove={what => { setFileError(null); if (what === 'ledger') setLedger(null); else setParsed(null); }}/>}
           {phase === 'drop' && (
             <DropZone
               isDragging={isDragging}
               hasError={!!fileError}
               fileInputRef={fileInputRef}
-              onPick={handleFile}
               setIsDragging={setIsDragging}
               onDrop={onDrop}
             />
@@ -176,6 +205,8 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
               <span>{fileError}</span>
             </div>
           )}
+
+          {phase === 'drop' && <p className="li-hint">You can also drop a PokerNow ledger CSV on its own or alongside your hand log. Up to 10 MB per file.</p>}
 
           {phase === 'empty' && (
             <>
@@ -212,6 +243,9 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
                 <button className="reset-link" onClick={reset} style={{ marginLeft: 'auto' }}>Different file</button>
               </div>
 
+              {!parsed.other && <button className="link-btn li-add" onClick={() => fileInputRef.current?.click()}>
+                Add PokerNow ledger CSV
+              </button>}
               <div className="upload-hands" style={{ marginBottom: 2 }}>
                 <div className="upload-hands-scroll">
                   <button className="upload-player-row upload-player-all" onClick={() => pickPlayer(ALL_PLAYERS)}>
@@ -259,7 +293,8 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
           )}
 
 
-          {phase === 'screening' && <div className="upload-progress" role="status">
+          {phase === 'screening' && !parsed && <p role="status">Preparing ledger…</p>}
+          {phase === 'screening' && parsed && <div className="upload-progress" role="status">
             Screening {progress.done.toLocaleString()} of {progress.total.toLocaleString()} hands…
             <progress aria-label="Hands screened" value={progress.done} max={progress.total}/>
             <button className="btn btn-ghost" onClick={() => {
@@ -477,7 +512,7 @@ function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags }) 
   );
 }
 
-function DropZone({ isDragging, hasError, fileInputRef, onPick, setIsDragging, onDrop }) {
+function DropZone({ isDragging, hasError, fileInputRef, setIsDragging, onDrop }) {
   return (
     <div
       className={'upload-dropzone' + (isDragging ? ' is-dragging' : '') + (hasError ? ' has-error' : '')}
@@ -501,13 +536,6 @@ function DropZone({ isDragging, hasError, fileInputRef, onPick, setIsDragging, o
       <div className="upload-drop-sub">
         <span className="mono">.json</span>, <span className="mono">.csv</span> or <span className="mono">.txt</span>
       </div>
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".json,.csv,.txt,application/json,text/csv,text/plain"
-        style={{ display: 'none' }}
-        onChange={(e) => { onPick(e.target.files?.[0]); e.target.value = ''; }}
-      />
     </div>
   );
 }

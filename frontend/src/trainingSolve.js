@@ -4,6 +4,7 @@ import { cardsToKey, comboCardsFor, rangeKey } from './solverEngine.js';
 const allKeys = new Set(Array.from({ length: 169 }, (_, i) => rangeKey(Math.floor(i / 13), i % 13)));
 const broad = 'AA KK QQ JJ TT 99 88 77 66 55 44 33 22 AKs AQs AJs ATs A9s A5s A4s KQs KJs KTs QJs QTs JTs T9s 98s 87s 76s 65s 54s AKo AQo AJo KQo KJo QJo'.split(' ');
 const betting = 'AA KK QQ JJ TT 99 88 77 66 55 44 33 22 AKs AQs AJs ATs A5s KQs KJs QJs JTs T9s 98s 87s 76s 65s AKo AQo KQo'.split(' ');
+export { broad as openRange, betting as facingRange };
 const unique = keys => [...new Set(keys)].filter(k => allKeys.has(k));
 const eps = 1e-8;
 

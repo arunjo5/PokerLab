@@ -64,6 +64,18 @@
 .op-block .op-pick:disabled svg { visibility: hidden; }
 .op-block .op-pick:enabled:hover { text-decoration: underline; text-underline-offset: 3px; }
 .op-block > h3 + p { margin-top: 5px; }
+.op-lineup table { margin-bottom: 0; table-layout: fixed; }
+.op-lineup tr > :first-child { width: 32%; }
+.op-lineup :is(td, th) { padding-block: 3px; overflow-wrap: anywhere; }
+.op-lineup .op-pick { text-align: left; max-width: 100%; color: var(--text); }
+.op-lineup .op-pick[aria-pressed="true"] { color: var(--gold); font-weight: 600; }
+.op-lineup .op-pick[aria-pressed="false"] svg { visibility: hidden; }
+@media (max-width: 480px) {
+  .op-lineup.op-block { padding: 10px; }
+  .op-lineup table, .op-lineup thead { font-size: 11.5px; }
+  .op-lineup .op-pick { min-height: 44px; }
+  .op-lineup tr > :first-child { width: 28%; }
+}
 .op-bars { margin-top: 10px; }
 .op-profiles .op-bars button {
   display: grid; align-items: center; width: 100%; grid-template-columns: 110px minmax(0,1fr) 54px 52px; gap: 12px;

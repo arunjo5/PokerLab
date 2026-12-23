@@ -297,3 +297,79 @@ describe('private development account', () => {
     expect((await request(path)).status).toBe(404);
   });
 });
+
+describe('Local Pro bankroll', () => {
+  const ledger = {
+    key: 'a'.repeat(64), label: 'Saturday cash', sessionId: 'session-0', unit: '$', hero: 'Reed',
+    start: '2026-12-19T19:30:00.000Z', end: '2026-12-19T21:00:00.000Z', minutes: 90,
+    buyIn: 5000, buyOut: 6200, stack: 0, net: 1200, opponents: [{ name: 'Taylor', net: -1200 }],
+  };
+  const read = async (query = '') => (await request('/bankroll' + query)).data;
+  const save = (record, version = null) => request('/bankroll', 'POST', { record, version });
+  const remove = version => request('/bankroll', 'DELETE', { key: ledger.key, version });
+
+  it('persists a snapshot, accepts a cash-out and prevents overwriting it with an earlier export', async () => {
+    const active = { ...ledger, stack: 6200, buyOut: 0, end: null, minutes: null };
+    expect((await save(active)).data).toEqual({ saved: true });
+    api = localAccount(file);
+    const initial = await read('?key=' + ledger.key);
+    expect(initial).toMatchObject({ plan: 'pro', records: [active], nextCursor: null });
+    const [first] = initial.records;
+    expect((await save(ledger, first.updatedAt)).status).toBe(200);
+    const [complete] = (await read('?session=session-0')).records;
+    expect(complete).toMatchObject({ ...ledger, createdAt: first.createdAt });
+    expect(Date.parse(complete.updatedAt)).toBeGreaterThan(Date.parse(first.updatedAt));
+    expect((await save(active, complete.updatedAt)).status).toBe(409);
+    expect((await save({ ...ledger, end: '2026-12-19T20:30:00.000Z', minutes: 60 }, complete.updatedAt)).status).toBe(409);
+    api = localAccount(file);
+    expect((await read()).records).toEqual([complete]);
+  });
+
+  it('rejects duplicate session links and stale edits and deletes without affecting saved hands', async () => {
+    const hands = (await request('/billing/status')).data.saved;
+    expect((await save(ledger)).status).toBe(200);
+    const [first] = (await read()).records;
+    expect((await save(ledger)).status).toBe(409);
+    expect((await save({ ...ledger, key: 'b'.repeat(64) })).status).toBe(409);
+    const edit = { ...ledger, label: 'Renamed' };
+    expect((await save(edit, first.updatedAt)).status).toBe(200);
+    expect((await save(ledger, first.updatedAt)).status).toBe(409);
+    expect((await remove(first.updatedAt)).status).toBe(409);
+    const [latest] = (await read()).records;
+    expect(latest).toMatchObject(edit);
+    expect((await remove(latest.updatedAt)).data).toEqual({ deleted: true });
+    api = localAccount(file);
+    expect(await read()).toEqual({ plan: 'pro', records: [], nextCursor: null });
+    expect((await request('/billing/status')).data.saved).toBe(hands);
+  });
+
+  it('paginates by ledger key and rejects malformed or combined lookup filters', async () => {
+    const ledgers = Array.from({ length: 25 }, (_, i) => ({
+      ...ledger, key: i.toString(16).padStart(64, '0'), sessionId: null,
+      updatedAt: ledger.end, createdAt: ledger.end,
+    }));
+    writeFileSync(file, JSON.stringify({ ledgers: [...ledgers].reverse() }));
+    api = localAccount(file);
+    const first = await read();
+    expect(first.nextCursor).toBe(ledgers[23].key);
+    const last = await read('?cursor=' + first.nextCursor);
+    expect(first.records.concat(last.records)).toEqual(ledgers);
+    expect(last.nextCursor).toBeNull();
+    for (const query of ['?key=bad', '?cursor=bad', '?session=', '?session=session-0&key=' + ledger.key]) {
+      expect((await request('/bankroll' + query)).status).toBe(400);
+    }
+  });
+
+  it('rejects unbalanced, oversized, private and signed-out ledger requests', async () => {
+    for (const invalid of [{ net: 1 }, { minutes: 1000 }, { playerId: 'raw-id' }, { opponents: [{ name: 'Lee', net: 1, id: 'raw' }] }]) {
+      expect((await save({ ...ledger, ...invalid })).status).toBe(400);
+    }
+    expect((await save({ ...ledger, label: 'x'.repeat(128 * 1024) })).status).toBe(413);
+    expect((await read()).records).toEqual([]);
+    const form = new URLSearchParams((await request('/auth/csrf')).data);
+    expect((await request('/auth/signout', 'POST', form)).status).toBe(200);
+    expect((await request('/bankroll')).status).toBe(401);
+    expect((await save(ledger)).status).toBe(401);
+    expect((await remove(ledger.end)).status).toBe(401);
+  });
+});

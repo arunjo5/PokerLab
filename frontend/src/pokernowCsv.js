@@ -121,20 +121,21 @@ export function parsePokerNowCsv(text) {
   const rows = parseCsv(String(text).replace(/^\uFEFF/, ''));
   if (!rows.length) throw new Error('NOT_POKERNOW');
   const header = rows[0].map((h) => h.trim().toLowerCase());
-  const iEntry = header.indexOf('entry'), iOrder = header.indexOf('order');
+  const iEntry = header.indexOf('entry'), iOrder = header.indexOf('order'), iTime = header.indexOf('at');
   if (iEntry < 0) throw new Error('NOT_POKERNOW');
   const lines = rows.slice(1)
     .filter((r) => r.length > iEntry && r[iEntry] !== '')
-    .map((r, i) => ({ entry: r[iEntry].trim(), order: iOrder >= 0 ? Number(r[iOrder]) : NaN, i }));
+    .map((r) => ({ entry: r[iEntry].trim(), order: iOrder >= 0 ? Number(r[iOrder]) : NaN, at: r[iTime] }));
   // the download is newest first; the order column is the true sequence
   const ordered = lines.every((l) => Number.isFinite(l.order)) ? lines.sort((a, b) => a.order - b.order) : lines.reverse();
 
   const hands = [];
   let hand = null;
-  for (const { entry } of ordered) {
+  for (const { entry, at } of ordered) {
     let m;
     if ((m = entry.match(START))) {
       hand = { number: m[1], id: m[2], gameType: gameTypeOf(m[3]), dealerId: m[5] || null, players: [], events: [], smallBlind: 0, bigBlind: 0, ante: 0, yourHand: null };
+      if (at) hand.at = at;
       continue;
     }
     if (!hand) continue;

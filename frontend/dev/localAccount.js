@@ -7,6 +7,9 @@ import { Buffer } from 'node:buffer';
 import { STATS_VERSION } from '../src/sessionStats.js';
 import { seedAccount } from './seedAccount.js';
 import {
+  conflict, LEDGER_BYTES, LEDGER_PAGE, olderLedger, superseded, validDelete, validKey, validSave, validSession,
+} from '../../backend/src/lib/bankroll.ts';
+import {
   BANK_PAGE, MAX_TRAINING_BODY, TRAINING_PAGE, nextCursor, readCursor, sameReservation, validOperation,
 } from '../../backend/src/lib/training.ts';
 
@@ -181,9 +184,40 @@ function updateTraining(db, body) {
   return trainingStatus;
 }
 
+function ledgerRequest(db, params, method, body) {
+  const items = db.ledgers || [];
+  if (method === 'GET') {
+    const key = params.get('key'), cursor = params.get('cursor'), session = params.get('session');
+    if ((key !== null && !validKey(key)) || (cursor !== null && !validKey(cursor)) ||
+        (session !== null && !validSession(session)) || [key, cursor, session].filter(Boolean).length > 1) fail(400, 'Invalid bankroll request.');
+    const rows = items.filter(r => (!session || r.sessionId === session) && (!key || r.key === key) && (!cursor || r.key > cursor))
+      .sort((a, b) => a.key.localeCompare(b.key));
+    const records = rows.slice(0, LEDGER_PAGE);
+    return { plan: 'pro', records, nextCursor: records.length < rows.length ? records.at(-1).key : null };
+  }
+  if (method === 'DELETE') {
+    if (!validDelete(body)) fail(400, 'Invalid bankroll request.');
+    db.ledgers = items.filter(r => r.key !== body.key || r.updatedAt !== body.version);
+    if (db.ledgers.length === items.length) fail(409, conflict);
+    return { deleted: true };
+  }
+  if (!validSave(body)) fail(400, 'Invalid bankroll request.');
+  const { record, version } = body;
+  const prior = items.find(r => r.key === record.key);
+  if (prior && olderLedger(prior, record)) fail(409, superseded);
+  if ((prior?.updatedAt ?? null) !== version ||
+      (record.sessionId && items.some(r => r !== prior && r.sessionId === record.sessionId))) fail(409, conflict);
+  const updatedAt = new Date(Math.max(Date.now(), prior ? Date.parse(prior.updatedAt) + 1 : 0)).toISOString();
+  db.ledgers = [...items.filter(r => r !== prior), { ...record, createdAt: prior?.createdAt || updatedAt, updatedAt }];
+  return { saved: true };
+}
+
 function accountRequest(db, { pathname, searchParams }, method, body) {
   const route = method + ' ' + pathname;
   switch (route) {
+    case 'GET /bankroll':
+    case 'POST /bankroll':
+    case 'DELETE /bankroll': return ledgerRequest(db, searchParams, method, body);
     case 'GET /training': return trainingPage(db, searchParams);
     case 'POST /training': return updateTraining(db, body);
     case 'GET /export':
@@ -315,7 +349,8 @@ export function localAccount(file) {
       }
       if (!signedIn) fail(401, 'Please sign in to Local Pro');
       if (req.method === 'GET') return json(accountRequest(db, url, req.method));
-      const body = await readBody(req, route === 'POST /training' ? MAX_TRAINING_BODY : undefined);
+      const body = await readBody(req, route === 'POST /training' ? MAX_TRAINING_BODY :
+        url.pathname === '/bankroll' ? (req.method === 'DELETE' ? 512 : LEDGER_BYTES) : undefined);
       const next = structuredClone(db);
       const response = accountRequest(next, url, req.method, body);
       if (next.training && url.pathname.startsWith('/searches')) {

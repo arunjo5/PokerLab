@@ -13,7 +13,7 @@
       "destination": "/index.html"
     },
     {
-      "source": "/analytics/:section(leaks|performance|opponents)",
+      "source": "/analytics/:section(leaks|performance|opponents|bankroll)",
       "destination": "/index.html"
     },
     {

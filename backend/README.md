@@ -50,9 +50,9 @@ npm run dev               # http://localhost:3000
 
 See [setup.md](./setup.md) for the full auth/DB walkthrough (Google OAuth, Neon, production).
 
-### Upgrading an existing database for training
+### Upgrading an existing database for training and bankroll
 
-Before deploying the training API, point `DATABASE_URL` at the intended database and run the following from `backend/`.
+Before deploying the API, confirm that `DATABASE_URL` targets the intended project, database and branch. Run these commands from `backend/`.
 
 ```bash
 npx prisma validate
@@ -60,7 +60,7 @@ npx prisma db push
 npx prisma generate
 ```
 
-This adds the `TrainingSession` and `TrainingMistake` tables with their indexes and foreign keys. Existing hands and accounts need no data conversion. If Prisma reports a destructive change, stop and check for unrelated schema drift. The build regenerates the client but does not update the database.
+This adds `LedgerEntry` and, on installations without training, `TrainingSession` and `TrainingMistake`. Existing hands and accounts need no data conversion. If Prisma reports a destructive change, stop and check for unrelated schema drift. The build regenerates the client but does not update the database.
 
 ## Scripts
 
@@ -87,6 +87,7 @@ src/
 │   ├── api/ranges/               saved ranges (per-plan cap)
 │   ├── api/solves/               saved solver spots (per-plan cap)
 │   ├── api/stats/                session review, Pro hand stats and backfill
+│   ├── api/bankroll/             account ledger summaries
 │   ├── api/training/             exercise reservations, results and mistake bank
 │   ├── layout.tsx · page.tsx · providers.tsx · theme.ts
 │   └── globals.css
@@ -101,6 +102,7 @@ src/
 │   ├── billing.ts                subscription → user sync used by the webhook
 │   ├── shareLinks.ts             short-link codes, payload validation
 │   ├── library.ts                range-key and solver-spot validation for saved items
+│   ├── bankroll.ts               ledger validation and update rules
 │   ├── training.ts               training request validation and pagination
 │   ├── gate.ts                   csrf + session + rate-limit gate for mutating routes
 │   └── stats.ts                  Pro gate + per-hand stats validation
@@ -116,6 +118,7 @@ Prisma models in `prisma/schema.prisma`:
 - `Search` — a saved hand or replay, LRU-pruned past the plan cap; `(userId, handId)` is unique so an imported hand can only land once
 - `ShareLink` — Pro short links keyed by a public `code`
 - `SavedRange` · `SavedSolve` — the per-account library, each capped by plan
+- `LedgerEntry` — a ledger summary identified by account and opaque key. A saved session ID can link to one ledger per account. Deleting the account removes its ledgers. The ledger and replay library have independent lifetimes.
 - `TrainingSession` — exercise reservations and completed score summaries, keyed by account and run ID
 - `TrainingMistake` — due dates and exercise references, keyed by account and exercise. Deleting a saved hand removes its linked exercises. Deleting the account removes both training tables' rows for that user.
 
@@ -149,6 +152,18 @@ Prisma models in `prisma/schema.prisma`:
 - `GET /api/stats/review?sessions=1` — list the signed-in player's imports. `?session=<id>&cursor=<id>` pages through that import's original replays without the Pro stats. The browser performs the screening and applies the plan preview limit (3 on Free, unlimited on Pro).
 - `PATCH /api/stats/review` — set or clear a player's flag using `{ id, hero, flagged }`. Updates only that seat in the owned replay's `reviewFlags` JSON. No schema migration is required.
 - `GET /api/training` · `POST /api/training` — signed-in training progress and practice sessions.
+
+### Bankroll
+
+All `/api/bankroll` requests use the signed-in account. Send same-origin JSON for writes. The browser parses exports, matches player IDs and computes session scores locally. The API stores only explicitly saved summaries, independently of the hand storage limit.
+
+- `GET /api/bankroll` returns `{ plan, records, nextCursor }` in key order. Pass `?cursor=` for the next page of up to 24 entries. Use either `?key=` or `?session=` alone for a single entry.
+- `POST /api/bankroll` takes `{ record, version }` up to 128 KiB. Use `null` for a new entry or its last `updatedAt` value to replace it.
+- `DELETE /api/bankroll` takes `{ key, version }` using the same `updatedAt` value. This leaves saved hands intact.
+
+Each record includes `key`, optional link `sessionId` (null if unlinked), `label`, `hero`, `unit`, `start`, `end`, `minutes`, `buyIn`, `buyOut`, `stack`, `net` and `opponents`. Use UTC ISO timestamps and null for unknown timing fields. Store money in integer hundredths and chips in whole units. Net must equal buy-out plus remaining stack minus buy-in. Pro can save up to 500 opponent names and net results. Free submits and receives an empty opponent list. Raw ledgers and PokerNow player IDs stay out of the record.
+
+The API returns `403` for Free writes with opponent data and `409` for duplicate keys, conflicting session links, stale versions or attempts to replace a completed result with an older snapshot. Reload the existing entry before retrying.
 
 ### Training
 

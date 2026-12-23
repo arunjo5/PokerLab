@@ -77,17 +77,17 @@ export function useSavedImports(account, pro, enabled, cache) {
   return { ...(state?.key === key ? state : null), reload };
 }
 
-export function useAnalysis(rows, pro) {
+export function useAnalysis(rows, pro, sessionReport = false) {
   const [state, setState] = useState(null);
   useEffect(() => {
     if (!rows) return;
     const ac = new AbortController();
-    runAnalysis(rows, { pro }, ac.signal).then(result => {
+    runAnalysis(rows, { pro, sessionReport }, ac.signal).then(result => {
       if (!ac.signal.aborted) setState({ rows, pro, result });
     }).catch(() => {
       if (!ac.signal.aborted) setState({ rows, pro, error: 'Couldn’t analyze these hands.' });
     });
     return () => ac.abort();
-  }, [rows, pro]);
+  }, [rows, pro, sessionReport]);
   return state && state.rows === rows && state.pro === pro ? state : {};
 }

@@ -16,6 +16,20 @@ Under **Analytics → Review** (`/analytics/review`), choose an import and revie
 
 Free shows up to three picks per session. Pro includes all picks and on-demand analysis. The UI applies this limit to the user's own replay data using the plan and the API's preview limit. Cash and chips stay separate. Pot odds exclude rake and further betting. Revealed hands are labeled as hindsight. For supported heads-up rivers, Compare EV uses the existing solver worker with the recorded sizing and known cards or an explicitly chosen range. Off-tree actions do not receive an EV estimate.
 
+### PokerNow imports and bankroll
+
+1. Open **Import** and choose a PokerNow replayer JSON or game log CSV, a ledger CSV, or both together. Each file can be up to 10 MiB. You can add the second file before choosing a player.
+2. Check the units and select your player. PokerLab matches player IDs and checks table IDs and play times when available. If only player IDs match, verify the session yourself. Paired imports use the log’s currency or chips. Check the amount preview because integer ledger values can represent either cents or whole currency units.
+3. A pair opens **Session report** with any difference between the net from hands and the ledger result. A ledger alone opens **Analytics → Bankroll** (`/analytics/bankroll`). Choose **Save to bankroll** to keep the session name, player name, timing and amounts. Pro also saves other players’ names and net results. Use **Save hands** separately to keep replays.
+
+Both plans track net results, buy-ins, cumulative results and session history. Bankroll uses only saved ledger totals, with each currency and whole chips tracked separately. An active stack keeps a session out of totals until you update it with the final export. Pro adds date filters, a UTC calendar, drawdowns, shared table results and hourly rates. Hourly uses total net divided by table hours across completed, timed sessions. Gaps between stints are excluded.
+
+### Pro session reports
+
+The report uses every playable hand for your seat in the current file, including unsaved hands. Reopened library sessions use only saved hands. Review VPIP, PFR, 3-bet opportunities, opponent tendencies and recurring patterns, compare earlier sessions or start a related drill.
+
+The score averages supported decisions on a 100-point scale. It requires five graded decisions overall and three for each street score. Preflop uses a position and hand-strength guide. Flop and turn check heads-up all-in calls and folds against two example ranges. Only the first supported heads-up river decision per hand can contribute solver-estimated EV loss. The browser starts up to eight postflop checks, largest pots first. Choose **Analyze remaining** to finish the queue. Missing cards and inconclusive checks stay ungraded. Read the coverage and confidence alongside the score. Results depend on the assumed ranges and available bet sizes.
+
 ## Cross-session analysis
 
 Analytics reads saved imports from the account’s paginated review endpoint and separates cash currencies from tournament chips. Unsaved hands stay in Session review. A worker checks the selected group after the last page arrives. The tabs and Training share the loaded hands in memory for up to two minutes. Refresh, edits to saved hands and account changes invalidate the cache.
@@ -129,6 +143,7 @@ frontend/
     ├── solver.css          solver styles
     ├── pokernowImport.js   parse PokerNow JSON exports into replayable hands
     ├── pokernowCsv.js      parse the PokerNow .csv text log into the same raw hands
+    ├── ledgerImport.js     Parse PokerNow ledgers and match players to hand logs
     ├── handHistory.js      parse PokerStars and GGPoker text histories into the same raw hands
     ├── scenario.js         scenario <-> URL state
     ├── shareCodec.js       compact share-link encoding (lz-string)
@@ -142,6 +157,9 @@ frontend/
     ├── statsHands.js       loads every imported hand for stats and opponent profiles
     ├── StatsView.jsx       Session stats page (Pro)
     ├── ReviewView.jsx      Session selection, ranked decisions and manual flags
+    ├── SessionReport.jsx   Playing stats, score, linked ledger and opponents
+    ├── sessionGrading.js   Supported decision checks and score coverage
+    ├── BankrollView.jsx    Ledger previews, saved results and deletion
     ├── reviewSession.js    Replay paging, player identities and hand ranking
     ├── handReview.js       Decision screening using pre-action replay state
     ├── DecisionAnalysis.jsx  Equity, range selection and EV comparisons

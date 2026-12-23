@@ -39,6 +39,7 @@ const safeJson = async (r) => { try { return await r.json(); } catch { return nu
 const TrainingView = React.lazy(() => import('./TrainingView.jsx'));
 const ReviewView = React.lazy(() => import('./ReviewView.jsx'));
 const CoachingView = React.lazy(() => import('./CoachingView.jsx'));
+const BankrollView = React.lazy(() => import('./BankrollView.jsx'));
 const safeFetchJson = async (url) => { try { const r = await fetch(url, { credentials: 'include' }); return r.ok ? await safeJson(r) : null; } catch { return null; } };
 const HISTORY_PAGE = 60;
 
@@ -153,6 +154,7 @@ export default function App() {
   const returnView = useRef('review');
   const [training, setTraining] = useState({});
   const [coaching, setCoaching] = useState({});
+  const [ledgerDraft, setLedgerDraft] = useState(null);
   const savedImports = useRef(null);
   const practiceImport = useRef(false);
   const [reviewOrigin, setReviewOrigin] = useState(null);
@@ -238,7 +240,7 @@ export default function App() {
       solverDraft.current = replayDraft.current = null;
       reviewTool.current = null;
       setReviewOrigin(null); setReviewSelection({});
-      setTraining({}); setCoaching({}); practiceImport.current = false;
+      setTraining({}); setCoaching({}); setLedgerDraft(null); practiceImport.current = false;
       savedImports.current = null;
       invalidateStatsHands();
       setReplayHand(null); setHistory([]); setHistoryCursor(null); setLinks(null);
@@ -728,12 +730,21 @@ export default function App() {
 
   function onScreen(scan) {
     setUploadOpen(false);
+    if (scan.ledgerOnly) {
+      practiceImport.current = false;
+      setLedgerDraft(scan.ledger);
+      setView('bankroll');
+      return;
+    }
     discardTemporaryPractice();
     const session = startReview(scan);
     if (practiceImport.current) {
       practiceImport.current = false;
       setReviewSelection({ session });
       startPractice({ temporary: true });
+    } else if (scan.ledger) {
+      setReviewSelection({ session, section: 'report' });
+      setView('review');
     } else openReview(session);
   }
 
@@ -1182,6 +1193,17 @@ export default function App() {
       onNavigate={navigate} onReview={openReview}/>
     {sharedOverlays}
   </>;
+  if (view === 'bankroll' && user) return <>
+    <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading bankroll…</div></>}>
+      <BankrollView key={accountId} header={header} pro={isPro} draft={ledgerDraft}
+        clearDraft={() => setLedgerDraft(current => current === ledgerDraft ? null : current)}
+        navigate={navigate} onImport={openUpload} temporary={temporary} onReview={session => {
+          setReviewSelection({ session, section: 'report', saved: session !== temporary?.session.id });
+          setView('review');
+        }}/>
+    </React.Suspense>
+    {sharedOverlays}
+  </>;
   if (coachingViews.includes(view) && user) return <>
     <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading analytics…</div></>}>
       <CoachingView key={accountId} header={header} view={view} account={accountId} pro={isPro}
@@ -1206,6 +1228,7 @@ export default function App() {
   if (view === 'review' && user) return <>
     <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading review…</div></>}>
       <ReviewView header={header} account={accountId} onPractice={startPractice} trainingActive={!!training.run}
+        onTarget={showPractice}
         temporary={temporary && { ...temporary, close: () => { discardTemporaryPractice(); closeReview(); } }}
         isPro={isPro} selection={reviewSelection} select={setReviewSelection}
         onImport={openUpload} navigate={navigate} onReplay={replayDecision} onSolver={draft => reviewInTool('solver', draft)}/>
