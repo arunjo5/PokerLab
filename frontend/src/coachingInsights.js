@@ -2,7 +2,7 @@
 // describe results only. They never determine which actions get flagged.
 import { screenHand } from './handReview.js';
 import { ReplayEngine } from './replayerEngine.js';
-import { handLabel, sessionKey, sessionName } from './sessionStats.js';
+import { aggregate, analyzeHand, handLabel, sessionKey, sessionName } from './sessionStats.js';
 import { cardsToKey } from './solverEngine.js';
 
 const streets = ReplayEngine.STREET_NAMES;
@@ -205,7 +205,7 @@ function collect(performance, row, hand, pro) {
   }
 }
 
-export function analyzeCoaching(rows, { pro = false, practiceOnly = false } = {}) {
+export function analyzeCoaching(rows, { pro = false, practiceOnly = false, sessionReport = false } = {}) {
   const samples = Object.fromEntries(rules.map(rule => [rule.id, bucket()]));
   const sizing = streets.map(street => ({ street, small: bucket(), large: bucket() }));
   const performance = {
@@ -213,14 +213,19 @@ export function analyzeCoaching(rows, { pro = false, practiceOnly = false } = {}
     aggression: streets.map(street => ({ street, decisions: 0, aggressive: 0 })),
   };
   let hands = 0;
+  const items = [];
   for (const row of rows) {
     const hand = row && readHand(row);
     if (!hand) continue;
     hands++;
     observe(samples, sizing, hand, row.replay, practiceOnly);
-    if (!practiceOnly) collect(performance, row, hand, pro);
+    if (sessionReport) {
+      const stats = analyzeHand(row.replay);
+      if (stats) items.push({ stats });
+    } else if (!practiceOnly) collect(performance, row, hand, pro);
   }
   const output = { hands, skipped: rows.length - hands, ...findingsFor(samples, sizing, pro, practiceOnly) };
+  if (sessionReport) return { ...output, stats: aggregate(items) };
   if (practiceOnly) return output;
   return {
     ...output, total: performance.total, aggression: performance.aggression,

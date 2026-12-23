@@ -18,6 +18,7 @@ const count = n => n.toLocaleString('en-US');
 const plural = n => count(n) + (n === 1 ? ' hand' : ' hands');
 const street = d => ReplayEngine.STREET_NAMES[d.street];
 const PAGE = 20;
+const SessionReport = React.lazy(() => import('./SessionReport.jsx'));
 
 function Empty({ title, children, action, onClick }) {
   return <div className="stats-empty">
@@ -92,7 +93,7 @@ function Decision({ row, decision: d, choose, canPreview, pro, onReplay, onSolve
   </>;
 }
 
-function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onSolver, navigate, flagEdits, setFlagEdits, temporary, report, onPractice, trainingActive }) {
+function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onSolver, navigate, flagEdits, setFlagEdits, temporary, report, onPractice, trainingActive, account, session, onTarget }) {
   const { hands, ranked, absent, skipped: unreadable } = useMemo(
     () => report || screenSession(rows, player), [rows, player, report]);
   const skipped = unreadable + (temporary?.scan.skipped || 0);
@@ -103,11 +104,11 @@ function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onS
   const list = useRef(null);
   const mobile = () => window.matchMedia?.('(max-width: 800px)').matches;
   const unit = selection.unit || hands[0]?.unit;
-  const inUnit = r => r.unit === unit;
-  const inPlay = hands.filter(inUnit);
+  const inPlay = useMemo(() => hands.filter(r => r.unit === unit), [hands, unit]);
+  const showingReport = selection.section === 'report';
   const eligible = new Set((pro ? ranked : ranked.slice(0, FREE_PICKS)).map(r => r.id));
-  const picks = ranked.filter(r => eligible.has(r.id) && inUnit(r));
-  const keyCount = ranked.filter(inUnit).length;
+  const picks = ranked.filter(r => eligible.has(r.id) && r.unit === unit);
+  const keyCount = ranked.filter(r => r.unit === unit).length;
   const marked = inPlay.filter(flagged);
   const tab = selection.tab || (picks.length ? 'key' : 'all');
   const query = selection.search || '';
@@ -130,11 +131,11 @@ function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onS
   const toList = changes => update({ hand: null, frame: null, detail: false, search: '', ...changes });
   function open(r, changes = {}) {
     if (!r) return;
-    update({ hand: r.id, frame: null, detail: true, ...changes });
-    if (mobile()) requestAnimationFrame(() => {
+    update({ hand: r.id, frame: null, detail: true, section: 'hands', ...changes });
+    if (mobile() || showingReport) requestAnimationFrame(() => {
       const target = changes.detail === false ? list.current : detail.current;
       target?.focus({ preventScroll: true });
-      target?.scrollIntoView({ block: 'start' });
+      target?.scrollIntoView?.({ block: 'start' });
     });
   }
   async function toggle(r) {
@@ -165,12 +166,18 @@ function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onS
   </Empty>;
 
   return <>
-    {practice && practiceRows.length > 0 && <div className="rv-practice">
+    <div className="rv-sections">
+      <div className="rv-switch" role="group" aria-label="Session view">
+        <button aria-pressed={!showingReport} onClick={() => update({ section: 'hands' })}>Hand review</button>
+        <button aria-pressed={showingReport} onClick={() => update({ section: 'report' })}>Session report</button>
+      </div>
+      {practice && practiceRows.length > 0 && <div className="rv-practice">
       <button className="btn" onClick={() => practice(practiceRows)}><Play size={14}/>
         {trainingActive ? 'Resume training' : tab === 'flags' ? 'Practice flagged hands' : 'Practice session'}</button>
       <span>{trainingActive ? 'End your current practice before starting another set.' :
         'Play key decisions with the outcome hidden.'}</span>
-    </div>}
+      </div>}
+    </div>
     <div className="rv-kpis">
       <div><span>Hands played</span><strong>{count(inPlay.length)}</strong>
         <small>{hero} · {temporary ? count(temporary.scan.total) + ' in file' : count(rows.length) + ' imported'}</small></div>
@@ -187,6 +194,11 @@ function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onS
       absent && plural(absent) + ' without this player at the table',
       skipped && plural(skipped) + ' without a usable action history',
     ].filter(Boolean).join(' · ')} excluded.</p>}
+    {showingReport ? <React.Suspense fallback={<p role="status" className="rv-note">Preparing session report…</p>}>
+      <SessionReport key={unit} hands={inPlay} handNet={net} {...{ account, session, temporary, unit, pro, navigate, onSolver }}
+        onTarget={trainingActive ? null : onTarget}
+        onDecision={(hand, d) => open(hand, { tab: 'all', search: '', sort: 'recent', frame: d?.frame ?? null })}/>
+    </React.Suspense> : <>
     {failure && <div className="rv-failure" role="alert">{failure}</div>}
     <div className={'rv-workspace' + (selection.detail && row ? ' rv-open' : '')}>
       <section ref={list} tabIndex={-1} className="rv-list st-card" aria-label="Review queue">
@@ -253,6 +265,7 @@ function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onS
           canPreview={canPreview} pro={pro} onReplay={onReplay} onSolver={onSolver} navigate={navigate}/>
       </section>}
     </div>
+    </>}
   </>;
 }
 
@@ -310,19 +323,19 @@ function SessionData({ session, rows, previewLimit, selection, select, isPro, te
   return <>
     {(!players.hero || units.length > 1) && <div className="rv-settings">
       {!players.hero && <label>Review as
-        <select aria-label="Review as" value={player?.key || ''} onChange={e => select({ session: session.id, player: e.target.value })}>
+        <select aria-label="Review as" value={player?.key || ''} onChange={e => select({ session: session.id, section: selection.section, player: e.target.value })}>
           <option value="">Choose your player</option>
           {players.choices.map(p => <option key={p.key} value={p.key}>{p.label} · {plural(p.count)}</option>)}
         </select>
       </label>}
       {units.length > 1 && <label>Results in
-        <select aria-label="Results in" value={unit} onChange={e => select({ session: session.id, player: player?.key, unit: e.target.value })}>
+        <select aria-label="Results in" value={unit} onChange={e => select({ session: session.id, section: selection.section, player: player?.key, unit: e.target.value })}>
           {units.map(u => <option key={u} value={u}>{u === 'chips' ? 'Chips' : 'Cash (' + u + ')'}</option>)}
         </select>
       </label>}
     </div>}
     {hero ? <Queue key={player?.key || 'imported'} rows={rows} player={player?.key} hero={hero}
-      report={report} temporary={temporary}
+      report={report} temporary={temporary} session={session}
       flagEdits={temporary?.flags || flagEdits} setFlagEdits={temporary?.setFlags || setFlagEdits}
       selection={{ ...selection, session: session.id, unit }} select={select}
       pro={isPro && previewLimit === null} {...props}/> :
@@ -387,7 +400,7 @@ function ReviewContent({ selection, select, navigate, onImport, reload, resume, 
         <div className="stats-sub">Start with the biggest decisions or flag a hand to revisit.</div>
       </div>
       {session && <div className="stats-controls">
-        <Menu label="Session" value={session.id} onChange={id => select({ session: id })}
+        <Menu label="Session" value={session.id} onChange={id => select({ session: id, section: selection.section })}
           options={sessions.map(s => ({ value: s.id, label: sessionName(s), count: plural(s.hands) }))}/>
         <button className="icon-btn" onClick={reload} aria-label="Refresh sessions" title="Refresh sessions"><RotateCw size={15}/></button>
       </div>}
@@ -412,8 +425,8 @@ export default function ReviewView({ header, account, temporary, ...props }) {
     {header}
     <main className="stats review">
       {temporary && !props.selection.saved && props.selection.session === temporary.session.id
-        ? <TemporaryReview key={temporary.session.id} temporary={temporary} {...props}/>
-        : <ReviewContent key={[account, props.isPro, revision, refresh].join(':')} reload={() => setRefresh(n => n + 1)}
+        ? <TemporaryReview key={temporary.session.id} temporary={temporary} account={account} {...props}/>
+        : <ReviewContent account={account} key={[account, props.isPro, revision, refresh].join(':')} reload={() => setRefresh(n => n + 1)}
             {...props} select={value => props.select({ ...value, saved: true })}
             resume={temporary && (() => props.select({ session: temporary.session.id }))}/>}
     </main>

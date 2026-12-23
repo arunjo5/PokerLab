@@ -1,4 +1,5 @@
 import { expandRangeKey, makeDeck, RANK, SUITS } from './pokerEngine.js';
+import { band, openLimit, defendLimit } from './preflopGuide.js';
 import { ReplayEngine } from './replayerEngine.js';
 import { rangeKey } from './solverEngine.js';
 import { defaults, profiles, ratesFor, titleCase } from './training.js';
@@ -86,27 +87,6 @@ function strategy(value, detail, size) {
   return { category: 'strategy', value, size, target, detail };
 }
 
-// A deliberately simple, pure-action teaching baseline. Wider bands include
-// progressively weaker kickers and suited connectors. No claim of GTO mixes.
-function band(key) {
-  const a = RANK[key[0]], b = RANK[key[1]], suited = key[2] === 's';
-  if (a === b) return a >= 12 ? 0 : a >= 10 ? 1 : a >= 7 ? 2 : a >= 5 ? 3 : 4;
-  if (a === 14 && b === 13) return 0;
-  if (['AQs','AQo','AJs','KQs'].includes(key)) return 1;
-  if (['AJo','KQo','ATs','KJs','QJs','JTs','KTs','QTs','A5s'].includes(key)) return 2;
-  if (suited) {
-    if (a === 14 || b >= 9 || (a - b === 1 && b >= 6)) return 3;
-    if (b >= 8 || (a - b <= 2 && b >= 5) || key === '54s') return 4;
-    if (a === 13 && b >= 6 || b >= 7 || a - b <= 3 && b >= 4) return 5;
-    return a >= 12 || a - b <= 3 ? 6 : 7;
-  }
-  if (['ATo','KJo','QJo'].includes(key)) return 3;
-  if (b >= 10) return 4;
-  if (a === 14 && b >= 8 || b >= 9) return 5;
-  if (a === 14 || b >= 8 || a - b === 1 && b >= 6) return 6;
-  return a === 13 || b >= 5 || a - b <= 2 && b >= 4 ? 7 : 8;
-}
-
 function preflop(row, config, rand, seed, cycle) {
   const { seats: count, decision, stack, difficulty } = config;
   const positions = ReplayEngine.positionsForCount(count);
@@ -139,7 +119,7 @@ function preflop(row, config, rand, seed, cycle) {
   const tier = band(row.key);
   let line, rule;
   if (!facing) {
-    const limit = count === 2 ? 7 : Math.max(2, 8 - Math.max(2, left));
+    const limit = openLimit(count, left);
     const weakDraw = short && row.key.endsWith('s') && RANK[row.key[0]] <= 9;
     line = tier <= limit && !(weakDraw && left > 2) ? 'raise' : 'fold';
     rule = 'With ' + left + (left === 1 ? ' player' : ' players') + ' behind, use a ' +
@@ -151,9 +131,7 @@ function preflop(row, config, rand, seed, cycle) {
       ? ' Closing the action, you need ' + round(100 * call / (pot + call)) + '% equity before rake.'
       : ' Players yet to act can still wake up with a strong hand.');
   } else {
-    const pricePenalty = open >= 4 ? 2 : open >= 3 ? 1 : 0;
-    const bbLimit = loose ? (open === 2 ? 7 : 6) : 5;
-    const defend = pos === 'BB' ? bbLimit - pricePenalty : Math.max(1, (loose ? 4 : 2) - pricePenalty);
+    const defend = defendLimit(pos, loose, open);
     line = tier <= (loose ? 1 : 0) ? 'raise' : tier <= defend ? 'call' : 'fold';
     if (pos === 'SB' && line === 'call') line = tier <= (loose ? 3 : 1) ? 'raise' : 'fold';
     rule = pos === 'BB' ? 'Your posted blind reduces the call to ' + call + ' bb. Consider how much equity you can realize after the flop.' :

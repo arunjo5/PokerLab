@@ -53,8 +53,24 @@ model User {
   savedSolves   SavedSolve[]
   trainingSessions TrainingSession[]
   trainingMistakes TrainingMistake[]
+  ledgerEntries    LedgerEntry[]
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
+}
+
+// Account-owned session totals. Hands are optional and can be deleted
+// independently. A newer export of the same game replaces its snapshot.
+model LedgerEntry {
+  userId    String
+  key       String
+  sessionId String?
+  summary   Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, key])
+  @@unique([userId, sessionId])
 }
 
 model VerificationToken {

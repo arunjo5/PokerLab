@@ -26,7 +26,7 @@ export function RouteLink({ to, navigate, children, ...rest }) {
 }
 
 const tabs = { calc: 'Calculator', replayer: 'Replayer', solver: 'Solver', training: 'Training', stats: 'Analytics', library: 'Library' };
-const analytics = { stats: 'Overview', review: 'Review', leaks: 'Leaks', performance: 'Performance', opponents: 'Opponents' };
+const analytics = { stats: 'Overview', review: 'Review', leaks: 'Leaks', performance: 'Performance', opponents: 'Opponents', bankroll: 'Bankroll' };
 export function AnalyticsNav({ view, navigate }) {
   const nav = useRef(null);
   useEffect(() => {

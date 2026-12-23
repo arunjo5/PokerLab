@@ -19,7 +19,7 @@ export function useSessionImport(plan, onSaved) {
     const session = {
       id: 's' + Date.now().toString(36),
       label: sessionLabel(scan.fileName),
-      at: new Date().toISOString(),
+      at: scan.ledger?.start || new Date().toISOString(),
     };
     setCurrent({ scan, session, stored: new Map(), flags: new Map() });
     return session.id;

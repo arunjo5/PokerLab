@@ -182,23 +182,42 @@ function PlayerStudy({ profile, onSolver, onOpenHand }) {
   </>;
 }
 
-export function OpponentProfiles({ rows, selected, onSelect, onSolver, onOpenHand }) {
+function Lineup({ players, current, select }) {
+  return <div className="op-block op-lineup">
+    <p>Select an opponent to see their decisions in the hands you played together.</p>
+    <table aria-label="Opponents this session">
+      <thead><tr><th>Player</th><th>Hands</th><th>VPIP</th><th>PFR</th><th>3-bet</th></tr></thead>
+      <tbody>{players.map(p => <tr key={p.name}>
+        <th scope="row"><button className="op-pick" type="button" aria-pressed={p.name === current}
+          onClick={() => select(p.name)}>{p.name}<ChevronRight size={13}/></button></th>
+        <td>{count(p.hands)}</td><td>{rate(p.vpip, p.hands)}</td>
+        <td>{rate(p.pfr, p.hands)}</td><td>{rate(p.threeBet, p.chances)}</td>
+      </tr>)}</tbody>
+    </table>
+  </div>;
+}
+
+export function OpponentProfiles({ rows, selected, onSelect, onSolver, onOpenHand, sessionOnly = false }) {
   const players = useMemo(() => opponentProfiles(rows), [rows]);
   const [name, setName] = useState('');
   const profile = players.find(p => p.name === (selected ?? name)) || players[0];
+  const lineup = sessionOnly && players.length > 1 && players.length <= 12;
+  const select = value => { setName(value); onSelect?.(value); };
   if (!profile) return <div className="stats-empty">
     <div className="stats-empty-title">No identifiable opponents</div>
-    <div className="stats-empty-sub">Use saved hands that identify your seat and at least one named opponent.</div>
+    <div className="stats-empty-sub">Use hands that identify your seat and at least one named opponent.</div>
   </div>;
   return <div className="op-profiles">
+    {lineup && <Lineup players={players} current={profile.name} select={select}/>}
     <div className="op-row op-heading">
       <div>
         <h2>{profile.name}</h2>
         <p>{plural(profile.hands, 'hand')} together · {plural(profile.sessions.size, 'session')}</p>
       </div>
-      {players.length > 1 && <PlayerPicker players={players} current={profile.name} select={value => { setName(value); onSelect?.(value); }}/>}
+      {players.length > 1 && !lineup && <PlayerPicker players={players} current={profile.name} select={select}/>}
     </div>
     <PlayerStudy key={profile.name} profile={profile} onSolver={onSolver} onOpenHand={onOpenHand}/>
-    <p>Profiles group matching display names across saved sessions. Different people can share a name. If a name appears twice in one deal, it’s excluded from that session.</p>
+    <p>{sessionOnly ? 'These reads use only hands you played in this session.' :
+      'Profiles group matching display names across saved sessions. Different people can share a name.'} If a name appears twice in one deal, it’s excluded from that session.</p>
   </div>;
 }

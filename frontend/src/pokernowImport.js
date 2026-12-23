@@ -310,6 +310,7 @@ export function parsePokerNowLog(jsonText) {
     throw new Error('NOT_POKERNOW');
   }
   return {
+    gameId: data.gameId ?? data.tableId,
     exportHeroId: data.playerId ?? null,
     players: rosterFromHands(data.hands),
     rawHands: data.hands,

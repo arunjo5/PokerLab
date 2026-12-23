@@ -1,0 +1,30 @@
+.lp-actions, .lp-title, .lp-inputs { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.lp-title { justify-content: space-between; }
+.lp-panel, .lp-form { display: grid; gap: 14px; min-width: 0; }
+.lp-panel, .lp-dialog, .lp-page .stats-head { overflow-wrap: anywhere; }
+.lp-panel { font-variant-numeric: tabular-nums; }
+.lp-title h2, .lp-dialog h2 { font-size: 18px; font-weight: 570; letter-spacing: -.025em; margin: 0; }
+.lp-note, .lp-title span, .lp-panel p, .lp-dialog p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--text-dim); }
+.lp-panel dl { margin: 0; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(126px,100%),1fr)); gap: 15px; }
+.lp-panel dt, .lp-inputs label { font-size: 13px; color: var(--text-dim); }
+.lp-panel dd { margin: 4px 0 0; font-size: clamp(18px,2vw,24px); font-weight: 550; letter-spacing: -.025em; }
+.lp-panel .lp-form { border-top: 1px solid var(--border); padding-top: 16px; }
+.lp-inputs label { display: grid; gap: 7px; flex: 1 1 230px; min-width: 0; }
+.lp-inputs :is(select,input) {
+  background-color: var(--bg-elev-2); border: 1px solid var(--border-2); border-radius: 9px;
+  color: var(--text); width: 100%; min-width: 0; min-height: 42px; padding: 8px 12px; font: inherit; font-size: 15px;
+}
+.lp-actions .link-btn { display: inline-flex; align-items: center; gap: 5px; }
+.lp-actions .btn { min-height: 40px; }
+.lp-panel .lp-warning { color: var(--gold); }
+.lp-dialog { max-width: min(90vw,420px); margin: auto; border-radius: 16px; padding: 24px; color: var(--text); background: var(--bg-elev); border: 1px solid var(--border); }
+.lp-dialog::backdrop { background: rgb(0 0 0 / 50%); }
+.lp-dialog p { margin: 14px 0; }
+.lp-dialog .lp-actions { justify-content: flex-end; }
+.lp-dialog .lp-remove, .lp-panel [role=alert], .lp-dialog [role=alert] { color: var(--red); }
+@media (max-width: 620px) {
+  .lp-inputs :is(select,input) { font-size: 16px; min-height: 44px; }
+  .lp-actions .btn { min-height: 44px; justify-content: center; }
+  .lp-panel .lp-actions .btn { flex: 1 0 auto; }
+  .lp-panel dl { grid-template-columns: repeat(2, minmax(0,1fr)); }
+}

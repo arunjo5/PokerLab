@@ -11,6 +11,7 @@ const pages = {
   leaks: ['/analytics/leaks', 'Leak detection'],
   performance: ['/analytics/performance', 'Performance'],
   opponents: ['/analytics/opponents', 'Opponent profiles'],
+  bankroll: ['/analytics/bankroll', 'Bankroll'],
   library: ['/library', 'Hand library'],
   plans: ['/pricing', 'Plans & pricing'],
   demo: ['/demo', 'Sample hands'],
@@ -24,7 +25,7 @@ const pages = {
 };
 
 export const pathFor = view => pages[view]?.[0] || '/';
-export const coachingViews = ['leaks', 'performance', 'opponents'];
+export const coachingViews = ['leaks', 'performance', 'opponents', 'bankroll'];
 
 function currentPage() {
   const { pathname = '/', hash = '', search = '' } = window.location;
