@@ -1,11 +1,11 @@
 # PokerLab — Frontend
 
-Texas Hold'em analytics: Monte Carlo equity, range analysis, pot odds/MDF, a heads-up river CFR solver (GTO or exploit mode against imported opponent tendencies), and a hand replayer fed by PokerNow, PokerStars and GGPoker hand histories.
+PokerLab runs equity calculations, hand replay, session review, and interactive training in the browser. Import hands from PokerNow, PokerStars, or GGPoker, track results with PokerNow ledgers, and study heads-up rivers with the GTO and exploit solver.
 
 ## Stack
 
 - Vite + React 18 (JavaScript)
-- The poker engine runs in-browser (Monte Carlo in a Web Worker). Accounts, saved hands, and billing talk to the backend over `/api`.
+- Web Workers handle Monte Carlo equity, CFR+ river solves, hand screening, and scoring. Accounts, saved data, and billing use the backend over `/api`.
 - The server enforces storage and library caps and reports them via `/api/billing/status`. Both plans screen the entire file (up to 10 MiB). Storage is separate, with 25 hands on Free and 5,000 on Pro by default.
 
 ## Session review
@@ -26,7 +26,7 @@ Both plans track net results, buy-ins, cumulative results and session history. B
 
 ### Pro session reports
 
-The report uses every playable hand for your seat in the current file, including unsaved hands. Reopened library sessions use only saved hands. Review VPIP, PFR, 3-bet opportunities, opponent tendencies and recurring patterns, compare earlier sessions or start a related drill.
+The report uses every playable hand for your seat in the current file, including unsaved hands. Reopened sessions use only saved hands. The session date comes from the selected player’s ledger start time when available, otherwise from the import time. Review VPIP, PFR, 3-bet opportunities, opponent tendencies and recurring patterns, compare earlier sessions or start a related drill.
 
 The score averages supported decisions on a 100-point scale. It requires five graded decisions overall and three for each street score. Preflop uses a position and hand-strength guide. Flop and turn check heads-up all-in calls and folds against two example ranges. Only the first supported heads-up river decision per hand can contribute solver-estimated EV loss. The browser starts up to eight postflop checks, largest pots first. Choose **Analyze remaining** to finish the queue. Missing cards and inconclusive checks stay ungraded. Read the coverage and confidence alongside the score. Results depend on the assumed ranges and available bet sizes.
 
@@ -36,7 +36,7 @@ Analytics reads saved imports from the account’s paginated review endpoint and
 
 - **Leaks** (`/analytics/leaks`) checks five recurring patterns. Each check uses the available opportunities and a minimum sample size. Open the supporting hands to verify the context or choose Practice for a related set. Free shows the leading pattern.
 - **Performance** (`/analytics/performance`) previews aggression and showdown rates. Pro adds results by position, a starting hand matrix, session trends and on-demand EV comparisons for eligible heads-up river decisions. The EV gap uses editable ranges and the available actions. It is independent of the recorded payout.
-- **Opponents** (`/analytics/opponents`) shows Pro players the actions, opportunities, positions and sizing behind a player's observed frequencies. Open the exploit solver to study a river against those tendencies.
+- **Opponents** (`/analytics/opponents`) groups opponents by display name in saved hands shared with the selected player. Pro shows positions, bet sizes, and observed frequencies. Open the exploit solver to test a response to their river tendencies.
 
 ## Training
 
@@ -52,7 +52,7 @@ On supported heads-up rivers the solver worker starts at the decision with assum
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
@@ -118,6 +118,7 @@ npm run preview    # serves the production build locally
 frontend/
 ├── index.html              entry HTML, loads /src/main.jsx
 ├── vite.config.js
+├── dev/                    Local Pro server and sample account
 └── src/
     ├── main.jsx            ReactDOM.createRoot
     ├── App.jsx             top-level layout, state, modals
@@ -154,10 +155,11 @@ frontend/
     ├── LibraryContext.jsx  account library state (ranges, solves, caps)
     ├── SolverSaved.jsx     saved-solves panel + save control
     ├── sessionStats.js     hero stats + opponent river tendencies from imported replays
-    ├── statsHands.js       loads every imported hand for stats and opponent profiles
+    ├── statsHands.js       paginated stats for Overview and the solver
     ├── StatsView.jsx       Session stats page (Pro)
     ├── ReviewView.jsx      Session selection, ranked decisions and manual flags
     ├── SessionReport.jsx   Playing stats, score, linked ledger and opponents
+    ├── sessionGradeWorker.js  runs session checks off the main thread
     ├── sessionGrading.js   Supported decision checks and score coverage
     ├── BankrollView.jsx    Ledger previews, saved results and deletion
     ├── reviewSession.js    Replay paging, player identities and hand ranking
@@ -165,6 +167,7 @@ frontend/
     ├── DecisionAnalysis.jsx  Equity, range selection and EV comparisons
     ├── reviewAnalysis.js   River solver setup and decision mapping
     ├── CoachingView.jsx    Saved patterns, performance and opponent profiles
+    ├── opponentProfiles.js Player tendencies and exploit solver setup
     ├── coachingInsights.js Cross-session screening and result calculations
     ├── TrainingView.jsx    Practice sessions, mistake bank and reporting
     ├── dailyPractice.js    Targeted drills and due reviews
@@ -182,7 +185,8 @@ frontend/
     ├── PlansView.jsx       Free vs Pro plans page
     ├── UpgradePrompt.jsx   shown once when a free account fills its history
     ├── ShareModal.jsx      share-link modal
-    ├── UploadModal.jsx     hand-history import (PokerNow, PokerStars, GGPoker); hands go up in
-    │                       batches and are deduped by the site's hand id
+    ├── UploadModal.jsx     hand history and ledger file selection
+    ├── sessionScreenWorker.js  hand conversion and screening
+    ├── saveSession.js      batch saves and retries
     └── AuthContext.jsx     session, plan, and billing state from the backend
 ```

@@ -1,6 +1,6 @@
 # PokerLab — Backend
 
-Auth and persistence for PokerLab. Equity is computed client-side in the frontend; this service handles accounts, the saved-hand API (LRU-capped per user, by plan), Pro billing, and rate limiting.
+PokerLab’s Next.js API handles accounts, saved hands, ranges, solves, training progress, bankroll entries, and billing. The [frontend](../frontend/README.md) runs the poker engines and screens imported files in the browser.
 
 ## Stack
 
@@ -13,10 +13,10 @@ Auth and persistence for PokerLab. Equity is computed client-side in the fronten
 ## Setup
 
 ```bash
-npm install
+npm ci
 ```
 
-Create `.env`:
+Create `.env` in `backend/` and point `DATABASE_URL` at your development database.
 
 ```env
 DATABASE_URL="postgresql://user:password@localhost:5432/pokerlab"
@@ -32,8 +32,8 @@ GOOGLE_CLIENT_SECRET=""
 UPSTASH_REDIS_REST_URL=""
 UPSTASH_REDIS_REST_TOKEN=""
 
-# Pro plan via Stripe (optional — Pro stays hidden in the UI until the secret key
-# and both price ids are set; the webhook secret is only needed to sync subscriptions)
+# Stripe Checkout needs the secret key and both price IDs.
+# Subscription updates also require the webhook signing secret.
 STRIPE_SECRET_KEY=""
 STRIPE_WEBHOOK_SECRET=""
 STRIPE_PRICE_MONTHLY=""
@@ -41,7 +41,7 @@ STRIPE_PRICE_YEARLY=""
 APP_URL="http://localhost:5173"   # where Stripe sends users back
 ```
 
-Then:
+Apply the schema and start the API.
 
 ```bash
 npx prisma db push        # create the schema
@@ -81,6 +81,7 @@ src/
 │   ├── api/searches/             saved-hand list + create (LRU-capped)
 │   ├── api/searches/[id]/        favorite, rename, touch, or delete one
 │   ├── api/searches/import/      bulk hand-history import, deduped by the site's hand id
+│   ├── api/export/               paginated export of saved hands
 │   ├── api/billing/              status, Stripe Checkout + Customer Portal sessions
 │   ├── api/webhooks/stripe/      signed webhook that mirrors subscriptions onto users
 │   ├── api/share/                Pro short links: create + list, resolve/rename/delete one
@@ -104,7 +105,8 @@ src/
 │   ├── library.ts                range-key and solver-spot validation for saved items
 │   ├── bankroll.ts               ledger validation and update rules
 │   ├── training.ts               training request validation and pagination
-│   ├── gate.ts                   csrf + session + rate-limit gate for mutating routes
+│   ├── credentialVersion.ts      session invalidation on password reset
+│   ├── gate.ts                   cross-site, session, and rate-limit checks
 │   └── stats.ts                  Pro gate + per-hand stats validation
 └── types/next-auth.d.ts
 ```
@@ -115,7 +117,7 @@ Prisma models in `prisma/schema.prisma`:
 
 - `User` — account, plan, and Stripe customer/subscription fields
 - `Account` · `Session` · `VerificationToken` — Auth.js tables
-- `Search` — a saved hand or replay, LRU-pruned past the plan cap; `(userId, handId)` is unique so an imported hand can only land once
+- `Search` — saved calculator scenarios and replays. The unique `(userId, handId)` pair prevents duplicate imports. The default limits are 25 hands on Free and 5,000 on Pro.
 - `ShareLink` — Pro short links keyed by a public `code`
 - `SavedRange` · `SavedSolve` — the per-account library, each capped by plan
 - `LedgerEntry` — a ledger summary identified by account and opaque key. A saved session ID can link to one ledger per account. Deleting the account removes its ledgers. The ledger and replay library have independent lifetimes.
@@ -124,7 +126,7 @@ Prisma models in `prisma/schema.prisma`:
 
 ## API
 
-- `GET /api/health` — liveness check; a daily Vercel cron hits it so Neon and Upstash never idle out
+- `GET /api/health` — the daily cron checks the database and exercises the rate limiter, which can fall back to memory
 - `POST /api/auth/signup` — create a username/password account
 - `POST /api/recovery` — issue or redeem a one-time code for a username/password account
 - `GET /api/searches` — list saved hands, newest first, in pages (`?limit=60&cursor=<id>`, `?starred=1`); rows are previews, so range key lists and replay action logs are omitted
@@ -147,9 +149,9 @@ Prisma models in `prisma/schema.prisma`:
 - `PATCH /api/ranges/[id]` · `DELETE /api/ranges/[id]` — rename or replace keys / delete
 - `GET /api/solves` · `POST /api/solves` — list / save a solver spot (`{ name, config, summary }`)
 - `PATCH /api/solves/[id]` · `DELETE /api/solves/[id]` — rename / delete
-- `GET /api/stats/hands` — imported hands with their stored per-hand stats (Pro; rows never analysed, or analysed by an older stats version, come back with the full replay so the client can re-analyse them)
+- `GET /api/stats/hands` — saved replays and hand stats for Pro, up to 100 per page. Missing or outdated stats include a full replay for recalculation.
 - `POST /api/stats/backfill` — store client-computed stats on older imported hands (Pro)
-- `GET /api/stats/review?sessions=1` — list the signed-in player's imports. `?session=<id>&cursor=<id>` pages through that import's original replays without the Pro stats. The browser performs the screening and applies the plan preview limit (3 on Free, unlimited on Pro).
+- `GET /api/stats/review?sessions=1` — list saved imports, most recently saved first. Use `/api/stats/review` to page through saved replays or add `?session=<id>` for one session. The browser screens the hands and shows up to three key hands on Free or all on Pro.
 - `PATCH /api/stats/review` — set or clear a player's flag using `{ id, hero, flagged }`. Updates only that seat in the owned replay's `reviewFlags` JSON. No schema migration is required.
 - `GET /api/training` · `POST /api/training` — signed-in training progress and practice sessions.
 
