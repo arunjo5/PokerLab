@@ -1,17 +1,23 @@
 ## PokerLab
 
-#### Texas Hold'Em analytics platform with hand/range equity, hand-history replay, and a CFR solver.
+#### Texas Hold’em analytics with session review, interactive training, and a heads-up river solver.
 
 <p>
-  <img src="pokerlab-calculator.png" width="49%" alt="PokerLab equity calculator" />
-  <img src="pokerlab-solver.png" width="49%" alt="PokerLab heads-up river solver" />
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="pokerlab-calculator-light.png" />
+    <img src="pokerlab-calculator.png" width="49%" alt="Three-way flop equity in PokerLab" />
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="pokerlab-solver-light.png" />
+    <img src="pokerlab-solver.png" width="49%" alt="River strategy grid with pocket kings selected" />
+  </picture>
 </p>
 
-PokerLab lets you choose each player’s hole cards or range and set the board. It then uses a Monte Carlo simulation to calculate each player’s equity. A side panel helps you work out pot odds and MDF for the current spot, while a heads-up river solver uses CFR to find a GTO strategy for a single river decision between two ranges.
+[PokerLab](https://pokerlab.dev) uses Monte Carlo simulation to calculate equity for up to nine players. Set each player’s cards or range and compare equity with pot odds. The river solver uses CFR+ to estimate a GTO strategy for your chosen bet sizes.
 
-With Pro, you can find the best response to an opponent’s river tendencies based on how often they bet, fold, and raise in your imported hands. With fewer hands, the estimates stay closer to GTO. The solver shows how much you gain over GTO play and what you risk giving up if your opponent adjusts.
+Import a PokerNow, PokerStars, or GGPoker hand history to screen the full session in your browser. Replay key hands or practice decisions with the outcome hidden. Pair a PokerNow log with its ledger CSV to track your bankroll.
 
-You can also import hand histories from PokerNow (.json or .csv), PokerStars, and GGPoker into the replayer, share exact board states or replays, and revisit past hands from your profile page.
+Pro adds session scores, opponent profiles, custom drills, and hourly results. The exploit solver uses an opponent’s river tendencies to estimate the gain over GTO play and the risk if they adjust. [Try sample hands](https://pokerlab.dev/demo).
 
 ## Architecture
 
@@ -27,10 +33,10 @@ You can also import hand histories from PokerNow (.json or .csv), PokerStars, an
 +----------------------------------------------------------+
 |              Frontend  ·  Vite + React SPA               |
 |                                                          |
-|     Equity Calculator · Hand Replayer · River Solver     |
-|    GTO + exploit solves · session stats · share links    |
-|       Hand-history import · saved history · plans        |
-|      Web Workers · Monte Carlo + CFR (client-side)       |
+|     Equity calculator · Hand replayer · River solver     |
+|     Session review · Analytics · Bankroll · Training     |
+|         Hand history imports · Library · Sharing         |
+|  Web Workers · Monte Carlo · CFR+ · Screening · Scoring  |
 +----------------------------------------------------------+
                              |
                 /api/*  ·  same-origin proxy
@@ -39,9 +45,9 @@ You can also import hand histories from PokerNow (.json or .csv), PokerStars, an
 |                 Backend  ·  Next.js API                  |
 |                                                          |
 |         NextAuth v5 · Credentials + Google · JWT         |
-|     /api/searches · hands, bulk import, dedupe by id     |
-|   /api/share · /api/ranges · /api/solves · /api/stats    |
-|     /api/billing · Stripe Checkout · webhook-synced      |
+|        /api/searches · /api/stats · /api/bankroll        |
+|        /api/training · /api/ranges · /api/solves         |
+|     /api/share · /api/billing · /api/webhooks/stripe     |
 +----------------------------------------------------------+
                              |
                              |
@@ -49,30 +55,34 @@ You can also import hand histories from PokerNow (.json or .csv), PokerStars, an
 |                     Data & Services                      |
 |                                                          |
 |  Neon Postgres (Prisma) · Upstash Redis · Google OAuth   |
+|             Stripe Checkout · Billing portal             |
 +----------------------------------------------------------+
 ```
 
 ## Quick start guide
 
+With Node.js 20, [configure the backend](./backend/README.md#setup) and run each server in a separate terminal from the repository root.
+
 ```bash
 # Frontend (Vite + React)
 cd frontend
-npm install
+npm ci
 npm run dev          # http://localhost:5173
 
 # Backend (Next.js, NextAuth, Prisma)
 cd backend
-npm install
+npm ci
+npx prisma db push   # development database
 npm run dev          # http://localhost:3000
 ```
 
-The frontend proxies `/api` to the backend on port 3000, so run both to sign in or save hands.
+For a standalone Pro preview with sample hands, run `npm run dev:pro` in `frontend/`.
 
 ## Tests
 
 ```bash
-cd frontend && npm test     # 1,163 tests — engines, solver, import parsers, UI flows
-cd backend  && npm test     # 663 tests — routes, auth gates, plan limits, billing
+npm --prefix frontend test     # poker engines, imports, analytics, training, and UI
+npm --prefix backend test      # API routes, authentication, plan limits, and billing
 ```
 
 See [`frontend/README.md`](./frontend/README.md) and [`backend/README.md`](./backend/README.md) for details, and [`backend/setup.md`](./backend/setup.md) for the auth, database, rate-limiting, and deployment walkthrough.
