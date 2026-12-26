@@ -1,3 +1,4 @@
+import { chooseOption } from './testDropdown.js';
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -99,7 +100,7 @@ describe('PokerNow ledger picker', () => {
   it('opens a standalone ledger with explicit units and no invented hands', async () => {
     const { pick, accept } = open();
     pick(ledgerFile());
-    fireEvent.change(await screen.findByRole('combobox', { name: 'Unit' }), { target: { value: 'chips' } });
+    chooseOption(await screen.findByRole('combobox', { name: 'Unit' }), 'chips');
     expect(await accept()).toMatchObject({ ledgerOnly: true, ledger: { unit: 'chips', net: 200 } });
   });
 
@@ -120,7 +121,7 @@ describe('PokerNow ledger picker', () => {
     await screen.findByText('Add PokerNow hand log');
     pick(logFile());
     await screen.findByText('Use log only');
-    fireEvent.change(screen.getByRole('combobox', { name: 'Ledger amounts' }), { target: { value: 'major' } });
+    chooseOption(screen.getByRole('combobox', { name: 'Ledger amounts' }), 'major');
     expect((await accept()).ledger).toMatchObject({ net: 20000 });
   });
 

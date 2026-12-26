@@ -1,9 +1,11 @@
+import { chooseOption } from './testDropdown.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { SessionGrade } from './SessionGrade.jsx';
 import { screenSession } from './reviewSession.js';
 import { exampleReplay } from './playgroundExample.js';
 import { AUTO_CHECKS, gradeSummary, gradingInputs, planGrades, runChecks } from './sessionGrading.js';
+import { screenFile } from './sessionScreen.js';
 
 const handsOf = (...games) => screenSession(games.map((replay, i) => ({
   replay, name: 'Hand #' + (i + 1), id: 'h' + i,
@@ -40,15 +42,66 @@ function run(hands, start = 0, count = 8) {
 }
 
 describe('Session benchmarks', () => {
+  it('scores an actual heads-up PokerNow import with spectators alongside a larger game', async () => {
+    const rawHands = Array.from({ length: 6 }, (_, i) => ({
+      number: i + 1, gameType: 'th', dealerSeat: 0, smallBlind: 1, bigBlind: 2,
+      players: [
+        { seat: 0, stack: 100, id: 'a', hand: i === 5 ? null : ['As', 'Ah'] },
+        { seat: 1, stack: 100, id: 'c', sittingOut: true },
+        { seat: 2, stack: 100, id: 'b' },
+      ],
+      events: [{ payload: { type: 11, seat: 0 } }, { payload: { type: 10, seat: 2, value: 2 } }],
+    }));
+    const { report } = await screenFile({ rawHands }, 'a');
+    const { entries, totals, unknown } = planGrades(gradingInputs([
+      ...report.hands, ...handsOf(open('BTN', 'AsAh', 'raise')),
+    ]));
+    expect(totals).toEqual([7, 0, 0, 0]);
+    expect(unknown).toBe(1);
+    expect(gradeSummary({ entries, totals }).formats).toMatchObject([
+      { format: 'heads-up', graded: 5, score: 0 },
+      { format: 'short-handed', graded: 1, score: null },
+    ]);
+    vi.stubGlobal('Worker', undefined);
+    render(<SessionGrade hands={report.hands} pro={false}/>);
+    expect(await screen.findByText('5 of 6 decisions graded')).toBeInTheDocument();
+    expect(screen.queryByText(/Review decisions/)).toBeNull();
+    expect(screen.queryByText(/Est. river EV loss/)).toBeNull();
+  });
+
+  it('distinguishes HU limps, isolation raises, calls, 3-bets and 4-bets at the actual depth and price', () => {
+    const headsUp = (hero, key, actions, stack = 200) => ({
+      hero, board: [], actions, setup: { sb: 1, bb: 2,
+        seats: ['BTN', 'BB'].map((pos, i) => ({ pos, stack, cards: i === hero ? cards(key) : null })) },
+    });
+    const limp = decide(0, 0, 'call'), raise = decide(0, 0, 'raise', 5), reraise = decide(0, 1, 'raise', 16);
+    const { entries } = planGrades(fixture(
+      headsUp(0, 'Kc9s', [limp], 40), headsUp(0, 'Kc9s', [limp]),
+      headsUp(1, 'KcKh', [limp, decide(0, 1, 'raise', 7)]),
+      headsUp(1, 'KcKh', [raise, reraise]), headsUp(1, 'KcKh', [raise, decide(0, 1, 'call')]),
+      headsUp(0, 'AsAd', [raise, reraise, decide(0, 0, 'raise', 40)]),
+      headsUp(0, 'AcAd', [decide(0, 0, 'raise', 22)]),
+      headsUp(0, 'Kc9s', [limp], 12),
+    ));
+    expect(entries.map(({ target, points }) => [target, points])).toEqual([
+      ['Limp', 100], ['Open raise', 50], ['Raise over limp', 100], ['3-bet', 100],
+      ['3-bet', 50], ['Open raise', 100], ['4-bet', 100], ['Open raise', 50],
+    ]);
+    expect(entries[0].explanation).toContain('20 bb effective');
+    expect(entries[4].played).toBe('Call');
+    expect(entries[7].explanation).toContain('size falls outside');
+  });
+
   it('uses the position, price and strength band for first-in decisions and single opens', () => {
     const hands = fixture(
       open('UTG', 'AsAd', 'fold'), open('UTG', '2c7d', 'raise'), open('UTG', 'AdTs', 'fold'),
       open('BTN', 'AdTs', 'fold'), open('BB', 'AsKd', 'call', 5), open('BB', '2c7d', 'call', 5),
     );
     const { entries } = planGrades(hands);
-    expect(entries.map(e => e.points)).toEqual([0, 0, 50, 0, 100, 0]);
+    expect(entries.map(e => e.points)).toEqual([0, 0, 50, 0, 50, 0]);
     expect(entries[4].explanation).toMatch(/BB facing a 2.5 bb open from BTN/);
-    expect(entries[0].target).toBe('Continue');
+    expect(entries[0].target).toBe('Open raise');
+    expect(entries[4]).toMatchObject({ played: 'Call', target: '3-bet' });
   });
 
   it('excludes missing cards, short stacks, antes, limps and oversized opens from the preflop score', () => {
@@ -92,7 +145,7 @@ describe('Session benchmarks', () => {
 
   it('leaves the decision ungraded when the range can change the right call', () => {
     const close = structuredClone(allIn(2));
-    close.setup.seats[0].cards = cards('7s6s');
+    close.setup.seats[0].cards = cards('6s6c');
     const [, result] = run(fixture(close));
     expect(result.entry).toMatchObject({ street: 2, points: null, target: null });
     expect(result.entry.explanation).toContain('ranges disagree');
@@ -146,13 +199,13 @@ describe('Report controls', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('background analysis');
     expect(screen.getByText('Retry analysis')).toBeEnabled();
     fireEvent.click(screen.getByText('Scoring method'));
-    expect(screen.getByText(/Narrower · AA KK QQ/)).toBeVisible();
+    expect(screen.getAllByText(/Narrower · AA KK QQ/)).toHaveLength(2);
     fireEvent.click(screen.getByText(/Review decisions/));
     const decision = screen.getAllByRole('article')[0];
     fireEvent.click(within(decision).getByRole('button', { name: 'Review decision' }));
     expect(onDecision).toHaveBeenCalledWith(hands[0], hands[0].decisions[0]);
     fireEvent.click(screen.getByRole('button', { name: 'Next explanations' }));
-    fireEvent.change(screen.getByLabelText('Filter score explanations'), { target: { value: 'notes' } });
+    chooseOption(screen.getByLabelText('Filter score explanations'), 'notes');
     expect(screen.getAllByText('Ungraded')).toHaveLength(2);
   });
 

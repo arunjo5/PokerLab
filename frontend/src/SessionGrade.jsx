@@ -1,7 +1,9 @@
+import { Dropdown } from './Dropdown.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Play } from 'lucide-react';
 import { cardsToKey } from './solverEngine.js';
-import { openRange, facingRange } from './trainingSolve.js';
+import { studyRanges } from './trainingSolve.js';
+import { formatLabel, handFormat } from './handFormat.js';
 import { AUTO_CHECKS, MIN_SCORE, MIN_STREET, gradeSummary, gradingInputs, runChecks } from './sessionGrading.js';
 import './sessionGrade.css';
 
@@ -83,15 +85,20 @@ function useReport(hands) {
   return { report, pause, analyze };
 }
 
-function Method() {
+function Method({ hands }) {
+  const formats = useMemo(() => [...new Set(hands.map(h => handFormat(h.replay)).filter(Boolean))], [hands]);
   return <details className="sg-method">
     <summary>Scoring method <ChevronDown size={16}/></summary>
     <p>Each graded decision counts equally toward the average. Winnings, opponents’ hole cards and later actions
       have no effect. A session needs {MIN_SCORE} graded decisions and each street needs {MIN_STREET} for its own score.</p>
-    <p><b>Preflop.</b> The training guide groups hands into nine strength bands. Compare entering or folding
-      based on position, players behind and opening size. A match earns 100 points. A difference in either band at
-      the cutoff earns 50, larger differences earn 0. Covers first-in decisions and a single 2–4 bb open,
-      with stacks of at least 20 bb and no antes. Calls and raises both count as continuing.</p>
+    <p><b>Preflop.</b> A nine-band study guide compares your action with a baseline for position, price and effective stack.
+      We check first-in decisions, responses to a single 2–4 bb open, the opener’s response to a single 3-bet
+      up to five times the open, and big blind play against a heads-up limp. This requires at least
+      12 bb effective heads up or 20 bb at larger tables, with no antes.</p>
+    <p>Matching the action earns 100. A different way of continuing, a fold or play near the cutoff,
+      or a matching raise outside the usual size range earns 50. Clear disagreements earn 0.
+      Open raises above 4 bb, 3-bets above five times the open and 4-bets above four times the 3-bet
+      are sizing exceptions. Other strategies may also be reasonable.</p>
     <p><b>Flop and turn.</b> For heads-up all-in calls or folds, compare the price before rake with equity
       over every legal runout against each example range. Both must favor the same choice by at least three
       percentage points. That choice earns 100 points, the other earns 0. Other prices are for review only.</p>
@@ -101,8 +108,15 @@ function Method() {
       Estimated EV loss adds the gaps for solved decisions before rake. The solver compares only the sizes shown.</p>
     <p><b>Example ranges.</b> Every legal combination has equal weight. On the river, your range includes the wider
       set plus your hand. The opponent uses the narrower set when you face a bet and the wider set otherwise.</p>
-    <p>Wider · {openRange.join(' ')}</p>
-    <p>Narrower · {facingRange.join(' ')}</p>
+    <p>The starting table determines the example ranges. Two players are heads-up, three to six are short-handed and seven or more are full ring. A fold does not change the format.</p>
+    {formats.map(format => {
+      const { narrow, wide } = studyRanges(format);
+      return <div key={format}>
+        <b>{formatLabel(format)}</b>
+        <p>Wider · {wide.join(' ')}</p>
+        <p>Narrower · {narrow.join(' ')}</p>
+      </div>;
+    })}
     <p><b>Confidence.</b> Based on sample size and coverage. Moderate starts at 20 graded decisions and 25%
       coverage, higher at 50 and 50%. Selectively saving hands can skew results.</p>
   </details>;
@@ -122,21 +136,21 @@ function Evidence({ entries, hands, onDecision }) {
     <summary>Review decisions ({count(entries.length)}) <ChevronDown size={16}/></summary>
     <div className="sg-row">
       <span>Lowest scores first</span>
-      <select aria-label="Filter score explanations" value={filter}
+      <Dropdown aria-label="Filter score explanations" value={filter}
         onChange={e => { setFilter(e.target.value); setPage(0); }}>
         <option value="all">All decisions</option>
         {streetNames.map((street, i) => <option key={street} value={i}>{street}</option>)}
         <option value="notes">Ungraded notes</option>
-      </select>
+      </Dropdown>
     </div>
     {!filtered.length && <p>No checks for this selection.</p>}
     {filtered.slice(index * pageSize, (index + 1) * pageSize).map(item => {
       const row = hands[item.index];
       const d = row.decisions.find(d => d.frame === item.frame);
-      const played = item.values?.find(a => a.played)?.label || d.type[0].toUpperCase() + d.type.slice(1);
+      const played = item.played || item.values?.find(a => a.played)?.label || d.type[0].toUpperCase() + d.type.slice(1);
       return <article key={item.index + '-' + item.frame}>
         <div className="sg-row">
-          <b>{row.label} · {cardsToKey(...row.seat.cards)} · {streetNames[item.street]}</b>
+          <b>{row.label} · {formatLabel(item.format)} · {cardsToKey(...row.seat.cards)} · {streetNames[item.street]}</b>
           <span>{item.points == null ? 'Ungraded' : item.points + ' / 100'}</span>
         </div>
         <p>Played <span>{played}</span>{item.target && <> · Benchmark <span>{item.target}</span></>}</p>
@@ -156,14 +170,14 @@ function Evidence({ entries, hands, onDecision }) {
   </details>;
 }
 
-export function SessionGrade({ hands, onDecision }) {
+export function SessionGrade({ hands, onDecision, pro = true }) {
   const { report, pause, analyze } = useReport(hands);
   if (!report?.totals) return <p role="status" className="rv-note">Checking your decisions…</p>;
-  const { score, graded, total, streets, confidence, solved, loss, coverage, complete } = gradeSummary(report);
+  const { score, graded, total, streets, formats, confidence, solved, loss, coverage, complete } = gradeSummary(report);
   const { queued, checked, unknown, failed, error, busy, entries } = report;
   const left = queued - checked;
   return <section className="st-card sg-grade" aria-label="Session score">
-    <div className="sg-overview">
+    <div className={pro ? 'sg-overview' : 'sg-overview sg-summary'}>
       <div>
         <h3>Session score{!complete && ' · Partial'}</h3>
         <strong>{score ?? '—'} <small>/ 100</small></strong>
@@ -174,20 +188,26 @@ export function SessionGrade({ hands, onDecision }) {
         <strong>{total ? coverage + '%' : '—'}</strong>
         <p>{count(graded)} of {count(total)} decisions graded</p>
       </div>
-      <div>
+      {pro && <div>
         <h3>Est. river EV loss</h3>
         <strong>{solved ? bb(loss) : '—'}</strong>
         <p>{solved ? count(solved) + (solved === 1 ? ' decision' : ' decisions') + ' solved' : 'No completed solves'}</p>
-      </div>
+      </div>}
     </div>
     <p>The score measures how closely your decisions match study benchmarks. Only supported spots count. River estimates use example ranges.</p>
-    <div className="sg-streets">
+    {pro && formats.length > 1 && <div className="sg-formats">
+      {formats.map(f => <div key={f.format}>
+        <b>{f.label} · {f.score ?? '—'}</b>
+        <small>{count(f.graded)} graded</small>
+      </div>)}
+    </div>}
+    {pro && <div className="sg-streets">
       {streets.map(s => <div key={s.street}>
         <div className="sg-row"><b>{s.street}</b><b>{s.score ?? '—'}</b></div>
         <div className="sg-track"><i style={{ width: (s.score ?? 0) + '%' }}/></div>
         <span>{count(s.graded)} of {count(s.total)} graded</span>
       </div>)}
-    </div>
+    </div>}
     {!!unknown && <p>{count(unknown)} {unknown === 1 ? 'decision lacks' : 'decisions lack'} recorded hole cards.</p>}
     {!!failed && <p>{count(failed)} {failed === 1 ? 'comparison was' : 'comparisons were'} unavailable and excluded.</p>}
     {error && <p role="alert">Couldn’t run background analysis. Your completed checks are still available.</p>}
@@ -196,7 +216,7 @@ export function SessionGrade({ hands, onDecision }) {
       {busy ? <button className="btn" onClick={pause}>Pause</button> :
         <button className="btn" onClick={() => analyze(left)}>{error ? 'Retry analysis' : 'Analyze remaining ' + count(left)}</button>}
     </div>}
-    <Method/>
-    <Evidence key={hands[0]?.id} {...{ hands, entries, onDecision }}/>
+    <Method hands={hands}/>
+    {pro && <Evidence key={hands[0]?.id} {...{ hands, entries, onDecision }}/>}
   </section>;
 }

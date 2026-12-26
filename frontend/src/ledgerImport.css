@@ -13,12 +13,12 @@
 .li-add { align-self: flex-start; }
 .li-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px),1fr)); gap: 12px; }
 .li-settings label { display: grid; gap: 6px; font-size: 13px; align-content: end; }
-.li-settings select, .li-settings span {
+.li-settings .dropdown, .li-settings label > span {
   font: inherit; font-size: 14px; min-height: 42px; color: var(--text);
 }
-.li-settings span { display: flex; align-items: center; }
-.li-settings select {
-  width: 100%; padding: 8px 34px 8px 10px; background-color: var(--bg-elev-2);
+.li-settings label > span { display: flex; align-items: center; }
+.li-settings .dropdown {
+  width: 100%; padding: 8px 10px; background-color: var(--bg-elev-2);
   border: 1px solid var(--border-2); border-radius: 8px;
 }
 .li-player { font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -33,7 +33,7 @@
   .li-files > div { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; padding: 6px 0; }
   .li-files b { grid-column: 1 / -1; padding: 0 0 5px; }
   .li-files .link-btn { grid-column: 2; grid-row: 1; }
-  .li-settings select { font-size: 16px; }
-  .li-settings span { min-height: auto; }
+  .li-settings .dropdown { font-size: 16px; }
+  .li-settings label > span { min-height: auto; }
   .li-player { gap: 6px; }
 }

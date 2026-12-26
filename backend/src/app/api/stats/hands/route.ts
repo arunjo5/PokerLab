@@ -1,8 +1,12 @@
+import { canonicalRows } from '@/lib/playerStore'
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
 import { limit } from '@/lib/rateLimit'
-import { requirePro, STATS_VERSION } from '@/lib/stats'
+import { newestPlayed } from '@/lib/handStorage'
+import { validRef } from '@/lib/players'
+import { getPlan } from '@/lib/plan'
+import { STATS_VERSION } from '@/lib/stats'
 
 const PAGE = 100
 
@@ -19,18 +23,17 @@ export async function GET(request: NextRequest) {
     if (!rl.ok) {
       return NextResponse.json({ error: 'Too many requests' }, { status: 429, headers: { 'Retry-After': String(rl.retryAfter) } })
     }
-    const gate = await requirePro(userId)
-    if (gate) return gate
+    const { plan } = await getPlan(userId)
 
     const cursor = request?.url ? new URL(request.url).searchParams.get('cursor') : null
     const rows = await prisma.search.findMany({
       where: { userId, isReplay: true },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      orderBy: newestPlayed,
       take: PAGE + 1,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      select: { id: true, name: true, createdAt: true, replay: true },
+      select: { id: true, name: true, createdAt: true, playedAt: true, replay: true },
     })
-    const page = rows.slice(0, PAGE)
+    const page = await canonicalRows(rows.slice(0, PAGE), userId)
     const hands = page.map((r) => {
       const rep = r.replay && typeof r.replay === 'object' && !Array.isArray(r.replay) ? (r.replay as Record<string, unknown>) : null
       const stats = rep && rep.stats && typeof rep.stats === 'object' ? (rep.stats as Record<string, unknown>) : null
@@ -38,10 +41,14 @@ export async function GET(request: NextRequest) {
       return {
         id: r.id,
         name: r.name,
-        createdAt: r.createdAt,
+        ...(plan === 'pro' && validRef(rep?.observationKey) && { observationKey: rep.observationKey }),
+        createdAt: r.createdAt, importedAt: r.createdAt, playedAt: r.playedAt ?? null,
         session: rep && rep.session && typeof rep.session === 'object' ? rep.session : null,
-        stats,
-        replay: current ? undefined : rep,
+        stats: plan === 'pro' || !stats ? stats : Object.fromEntries(
+          ['v', 'hero', 'players', 'format', 'vpip', 'pfr', 'tb', 'tbOpp', 'bb', 'net', 'cents', 'currency']
+            .map(k => [k, stats[k]])),
+        replay: current ? undefined : plan === 'pro' || !rep ? rep :
+          Object.fromEntries(Object.entries(rep).filter(([k]) => !['stats', 'opp'].includes(k))),
       }
     })
     return NextResponse.json({ hands, nextCursor: rows.length > PAGE ? page[page.length - 1].id : null })

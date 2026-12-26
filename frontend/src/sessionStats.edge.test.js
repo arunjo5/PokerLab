@@ -72,7 +72,7 @@ describe('analyzeHand edge cases', () => {
     expect(alice.pot).toBe(20000);
 
     const bob = analyzeHand(heroHand(allInLog(RUNOUT, [[0, 20000]]), 'p_bob').replay);
-    expect(bob).toMatchObject({ sd: true, wsd: false, tbOpp: true, tb: false, calls: 1 });
+    expect(bob).toMatchObject({ sd: true, wsd: false, tbOpp: false, tb: false, calls: 1 });
     expect(bob.net).toBe(-10000);
   });
 

@@ -51,7 +51,7 @@ const cardlessReplay = () => ({
   setup: { ...REPLAY.setup, seats: REPLAY.setup.seats.map(s => ({ ...s, cards: null })) },
 });
 
-const scored = (id) => ({ id, name: 'hand ' + id, createdAt: '2026-09-01T10:00:00Z', stats: { v: 2, hero: 0, net: 1, opp: {} } });
+const scored = (id) => ({ id, name: 'hand ' + id, createdAt: '2026-09-01T10:00:00Z', stats: { v: 3, hero: 0, net: 1, opp: {} } });
 const stale = (id, replay = REPLAY) => ({ id, name: 'old ' + id, createdAt: '2026-08-01T00:00:00Z', replay });
 
 beforeEach(() => { mockFetch(); });
@@ -107,7 +107,7 @@ describe('loadStatsHands analysis', () => {
     const items = await loadStatsHands(nextKey());
 
     expect('replay' in items[1]).toBe(false);
-    expect(items[1].stats).toMatchObject({ v: 2, hero: 0, pos: 'BTN', bb: 100, cents: true });
+    expect(items[1].stats).toMatchObject({ v: 3, hero: 0, pos: 'BTN', bb: 100, cents: true });
     expect(items[1].stats.opp).toEqual({ bob: [1, 0, 0, 0, 0, 0, 0] });
 
     const body = bodyOf('/api/stats/backfill');
@@ -119,7 +119,7 @@ describe('loadStatsHands analysis', () => {
     const row = { ...stale('L1'), stats: { v: 1, stale: true } };
     mockFetch({ '/api/stats/hands': ok({ hands: [row] }), '/api/stats/backfill': ok({}) });
     const items = await loadStatsHands(nextKey());
-    expect(items[0].stats.v).toBe(2);
+    expect(items[0].stats.v).toBe(3);
     expect(items[0].stats.stale).toBeUndefined();
     expect(bodyOf('/api/stats/backfill').items.map(i => i.id)).toEqual(['L1']);
   });
@@ -150,7 +150,7 @@ describe('loadStatsHands analysis', () => {
   it('keeps the hands even when the backfill post fails', async () => {
     mockFetch({ '/api/stats/hands': ok({ hands: [stale('L1')] }), '/api/stats/backfill': fail(500) });
     const items = await loadStatsHands(nextKey());
-    expect(items[0].stats.v).toBe(2);
+    expect(items[0].stats.v).toBe(3);
   });
 });
 

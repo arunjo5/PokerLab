@@ -1,9 +1,10 @@
+import { Dropdown } from './Dropdown.jsx';
 import { useState } from 'react';
 import { ArrowRight, Check, ChevronRight, Clock3, Play, Trash2 } from 'lucide-react';
-import { accuracy, answerLabel, allowed, countLabel, modeName, reasonFor, reasonLabels, titleCase } from './training.js';
+import { accuracy, answerLabel, allowed, countLabel, modeName, reasonFor, reasonLabels, titleCase, FREE_BANK, FREE_HISTORY } from './training.js';
 import { TrainingTable } from './TrainingExercise.jsx';
 
-const date = iso => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const date = iso => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 const pace = summary => (summary.ms / summary.count / 1000).toFixed(1) + 's';
 
 function Breakdown({ title, rows, pro }) {
@@ -109,7 +110,7 @@ export function History({ history, more, pro, home, upgrade }) {
   const total = history.reduce((sum, r) => sum + r.count, 0);
   return <>
     <div className="tr-between tr-wrap">
-      <div><h2>{pro ? 'Training history' : 'Last session'}</h2>
+      <div><h2>{pro ? 'Training history' : 'Last ' + FREE_HISTORY + ' sessions'}</h2>
         <p>{countLabel(total)} across {countLabel(history.length, 'session')}{more ? ' loaded' : ''}</p></div>
       {!pro && <button className="tr-text" onClick={upgrade}>Full history with Pro <ArrowRight size={14}/></button>}
     </div>
@@ -145,12 +146,12 @@ export function Bank({ bank, pro, remaining, busy, start, remove, upgrade, home 
   return <>
     <div className="tr-between tr-wrap">
       <div><h2>Mistake bank</h2>
-        <p>{due.length} due · {bank.length} saved{!pro && ' · Free keeps 10 spots'}</p></div>
+        <p>{due.length} due · {bank.length} saved{!pro && ' · Free keeps ' + FREE_BANK + ' spots'}</p></div>
       <div className="tr-row">
-        <select className="tr-select" aria-label="Filter mistakes" value={filter} onChange={e => setFilter(e.target.value)}>
+        <Dropdown className="tr-select" aria-label="Filter mistakes" value={filter} onChange={e => setFilter(e.target.value)}>
           <option value="all">All spots</option><option value="due">Due now</option>
           {Object.entries(reasonLabels).map(([v, name]) => <option key={v} value={v}>{name}</option>)}
-        </select>
+        </Dropdown>
         <button className="btn btn-primary" disabled={!eligible.length || busy || !limit}
           onClick={() => launch(eligible.slice(0, limit))}><Play size={13} fill="currentColor"/>Practice mistakes</button>
       </div>

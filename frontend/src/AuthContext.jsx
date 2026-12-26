@@ -6,14 +6,14 @@ const AuthContext = createContext(null);
 
 // mirrors PLAN_LIMITS on the backend until /api/billing/status answers
 export const DEFAULT_LIMITS = {
-  free: { saveCap: 25, shareLinks: 0, ranges: 3, solves: 3 },
+  free: { saveCap: 500, shareLinks: 0, ranges: 10, solves: 10 },
   pro: { saveCap: 5000, shareLinks: 500, ranges: 200, solves: 200 },
 };
 // production assumes billing is on so the Pro button paints before the status call returns;
 // the response still hides it if stripe isn't configured
-const EMPTY_PLAN = { plan: 'free', interval: null, expiresAt: null, saveCap: 25, saved: 0, hasCustomer: false, billingEnabled: !import.meta.env.DEV, limits: DEFAULT_LIMITS };
+const EMPTY_PLAN = { plan: 'free', interval: null, expiresAt: null, saveCap: 500, saved: 0, hasCustomer: false, billingEnabled: !import.meta.env.DEV, limits: DEFAULT_LIMITS };
 // last known plan per device, so a returning pro user isn't shown upgrade prompts during the fetch
-const PLAN_CACHE_KEY = 'pokerlab_plan_v1';
+const PLAN_CACHE_KEY = 'pokerlab_plan_v2';
 function readPlanCache() {
   try {
     const raw = localStorage.getItem(PLAN_CACHE_KEY);

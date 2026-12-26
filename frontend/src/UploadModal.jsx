@@ -1,13 +1,16 @@
+import { PlayerMatch } from './PlayerMatch.jsx';
+import { assignments, groupPlayers, identifyPlayers, markHands, OBSERVE, prepareDirectory } from './playerDirectory.js';
+import { handDate, timestamp } from './historyDates.js';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { CardChip } from './Cards.jsx';
 import { isHoldemDeal, parsePokerNowLog } from './pokernowImport.js';
 import { parsePokerNowCsv, isPokerNowCsv } from './pokernowCsv.js';
 import { parseHandHistory, isHandHistoryText } from './handHistory.js';
 import { screenFile } from './sessionScreen.js';
-import { isLedger, parseLedger, ledgerSummary } from './ledgerImport.js';
+import { isLedger, parseLedger, ledgerSummary, linkedLedger, matchLedger } from './ledgerImport.js';
 import { LedgerImportPanel } from './LedgerImportPanel.jsx';
 
-const MAX_BYTES = 10 * 1024 * 1024;
+const MAX_BYTES = 25 * 1024 * 1024;
 const ALL_PLAYERS = '__all__';
 const PAGE = 60;
 
@@ -40,7 +43,11 @@ function readFile(file, ref) {
 }
 
 // File intake never writes to history. Only the separate save picker has a cap.
-function UploadModal({ open, onClose, onScreen, replacing }) {
+function UploadModal({ open, onClose, onScreen, replacing, account }) {
+  const [directory, setDirectory] = useState(null);
+  const [edits, setEdits] = useState({});
+  const [manual, setManual] = useState('');
+  const [warning, setWarning] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [ledger, setLedger] = useState(null);
   const [reading, setReading] = useState(false);
@@ -64,7 +71,23 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
   }, [open]);
 
   const fileName = parsed?.fileName || ledger?.fileName;
-  const players = parsed?.players || [];
+  const resolved = useMemo(() => {
+    try {
+      const members = assignments(directory, edits);
+      return { members, sheet: linkedLedger(ledger, members) };
+    } catch (e) {
+      return { members: new Map(), sheet: ledger, error: e.message };
+    }
+  }, [directory, edits, ledger]);
+  const { members, sheet } = resolved;
+  const players = groupPlayers(parsed?.players || [], members);
+  const knownSelf = players.find(p => p.self);
+  // The exporter might be a friend. Their ID can seed a local review,
+  // but it must never establish an account link on an All hands import.
+  const differentOwner = !knownSelf && (directory?.profiles.some(p => p.isSelf) ||
+    members.get(String(parsed?.exportHeroId))?.profileId != null);
+  const pivot = knownSelf?.id ?? (differentOwner ? null : parsed?.exportHeroId);
+  const missingDate = useMemo(() => parsed?.rawHands.some(h => isHoldemDeal(h) && !handDate(h)), [parsed]);
   const totalHands = useMemo(() => parsed?.rawHands.filter(isHoldemDeal).length || 0, [parsed]);
   const phase = reading ? 'reading' : heroId != null ? 'screening' : ledger ? 'ledger' :
     !parsed ? 'drop' : !players.length ? 'empty' : 'player';
@@ -84,7 +107,7 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
         return;
       }
       if (file.size > MAX_BYTES) {
-        setFileError('That file is unexpectedly large. Choose a file up to 10 MB.');
+        setFileError('That file is unexpectedly large. Choose a file up to 25 MB.');
         return;
       }
     }
@@ -102,14 +125,40 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
         sheet ||= result.ledger;
       }
       if (log?.other && sheet) throw new Error('A PokerNow ledger can only be paired with a PokerNow log.');
-      setParsed(log);
-      setLedger(sheet);
+      await loadFiles(log, sheet);
     } catch (e) {
       if (readerRef.current) setFileError(e.message);
     } finally {
       if (readerRef.current) setReading(false);
       readerRef.current = null;
     }
+  }
+
+  async function loadFiles(log, sheet) {
+    setDirectory(null);
+    setWarning('');
+    if (account && !log?.other && (log || sheet)) {
+      const controller = new AbortController();
+      request.current = controller;
+      try {
+        const next = await prepareDirectory(log, sheet, account, controller.signal);
+        if (controller.signal.aborted) return;
+        setDirectory(next);
+      } catch {
+        if (controller.signal.aborted) return;
+        setWarning('Player matching unavailable. You can still review hands.');
+      }
+    }
+    setParsed(log);
+    setLedger(sheet);
+  }
+
+  async function removeFile(what) {
+    setReading(true);
+    setEdits({});
+    setFileError(null);
+    await loadFiles(what === 'log' ? null : parsed, what === 'ledger' ? null : ledger);
+    setReading(false);
   }
 
   function onDrop(e) {
@@ -119,6 +168,7 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
   }
 
   async function pickPlayer(id, selection) {
+    if (resolved.error) return;
     const controller = new AbortController();
     request.current?.abort();
     request.current = controller;
@@ -127,13 +177,28 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
     setHeroId(id);
     setProgress({ done: 0, total: totalHands });
     try {
-      const summary = selection && await ledgerSummary(ledger, selection.player, selection.unit, selection.scale);
+      const summary = selection && await ledgerSummary(sheet, selection.player, selection.unit, selection.scale);
       if (signal.aborted) return;
+      if (summary && !summary.start && timestamp(manual)) {
+        summary.start = timestamp(manual);
+        if (summary.end && summary.start > summary.end) {
+          setHeroId(null);
+          setFileError('The playing date must be on or before the end of the session.');
+          return;
+        }
+      }
       if (!parsed) {
         onScreen({ fileName, ledger: summary, ledgerOnly: true });
         return;
       }
-      const scan = await screenFile(parsed, id, {
+      const observe = id === OBSERVE || (id === ALL_PLAYERS && !!differentOwner);
+      const selected = id === ALL_PLAYERS ? pivot : id;
+      const tableStart = observe && sheet && !matchLedger(parsed, sheet).error &&
+        sheet.players.map(p => p.start).filter(Boolean).sort()[0];
+      const fallback = timestamp(parsed.startedAt) || summary?.start || tableStart || timestamp(manual);
+      const identity = { members, observe, fallback, gameId: parsed.gameId };
+      const scan = await screenFile({ ...parsed, exportHeroId: pivot }, id, {
+        identity,
         signal,
         onProgress: (done, total) => setProgress({ done, total }),
       });
@@ -146,7 +211,11 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
       }
       const isAll = id === ALL_PLAYERS;
       const heroLabel = isAll ? 'All players' : players.find(p => p.id === id)?.name;
-      onScreen({ ...scan, fileName, isAll, heroLabel, ...(summary && { ledger: summary }) });
+      if (scan.table?.length) await markHands(scan.table, account, signal);
+      if (signal.aborted) return;
+      const people = identifyPlayers(members, selected, observe || isAll);
+      onScreen({ ...scan, fileName, isAll, heroLabel, people,
+        sameHand: directory?.sameHand, profiles: directory?.profiles, ...(summary && { ledger: summary }) });
     } catch (err) {
       if (signal.aborted) return;
       setHeroId(null);
@@ -155,6 +224,10 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
   }
 
   function reset() {
+    setDirectory(null);
+    setWarning('');
+    setEdits({});
+    setManual('');
     setParsed(null);
     setHeroId(null);
     setLedger(null);
@@ -184,9 +257,18 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
             accept=".json,.csv,.txt,application/json,text/csv,text/plain"
             onChange={e => { handleFiles(e.target.files); e.target.value = ''; }}/>
           {phase === 'reading' && <p role="status">Reading files…</p>}
-          {phase === 'ledger' && <LedgerImportPanel ledger={ledger} log={parsed} pick={pickPlayer}
+          {(phase === 'player' || phase === 'ledger') && <>
+            {warning && <p className="li-hint">{warning}</p>}
+            <PlayerMatch directory={directory} edits={edits} change={setEdits}/>
+            {resolved.error && <p role="alert" className="upload-error">{resolved.error}</p>}
+            {(missingDate && !timestamp(parsed.startedAt) || sheet?.players.some(p => !p.start)) && <label className="pl-missing">Missing dates
+              <input type="date" aria-label="Fallback playing date" value={manual} onChange={e => setManual(e.target.value)}/>
+              <small>Optional · after file and ledger dates</small></label>}
+            {parsed && directory?.people.size > 0 && <button className="link-btn pl-watch" onClick={() => pickPlayer(OBSERVE)}>I didn’t play · Study opponents only</button>}
+          </>}
+          {phase === 'ledger' && <LedgerImportPanel ledger={sheet} log={parsed} pivot={pivot} pick={pickPlayer}
             add={() => fileInputRef.current?.click()} reset={reset}
-            remove={what => { setFileError(null); if (what === 'ledger') setLedger(null); else setParsed(null); }}/>}
+            remove={removeFile}/>}
           {phase === 'drop' && (
             <DropZone
               isDragging={isDragging}
@@ -206,7 +288,7 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
             </div>
           )}
 
-          {phase === 'drop' && <p className="li-hint">You can also drop a PokerNow ledger CSV on its own or alongside your hand log. Up to 10 MB per file.</p>}
+          {phase === 'drop' && <p className="li-hint">You can also drop a PokerNow ledger CSV on its own or alongside your hand log. Up to 25 MB per file.</p>}
 
           {phase === 'empty' && (
             <>
@@ -254,7 +336,7 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
                         <rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" />
                         <rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" />
                       </svg>
-                      All hands
+                      All hands{differentOwner && ' · Observe only'}
                     </span>
                     <span className="upload-player-count">{totalHands} hand{totalHands === 1 ? '' : 's'}</span>
                     <span className="upload-player-go" aria-hidden="true">
@@ -267,16 +349,16 @@ function UploadModal({ open, onClose, onScreen, replacing }) {
               </div>
 
               <div className="upload-label">
-                <span>Or pick a player</span>
-                <span className="count">just their hands</span>
+                <span>Or choose your seat</span>
+                <span className="count">personal review</span>
               </div>
               <div className="upload-hands">
                 <div className="upload-hands-scroll">
                   {players.map((p) => (
                     <PlayerRow
                       key={p.id}
-                      player={p}
-                      isYou={p.id === parsed.exportHeroId}
+                      player={p} duplicate={players.some(other => other.id !== p.id && other.name === p.name)}
+                      isYou={p.self || p.id === pivot || p.ids?.includes(pivot)}
                       onPick={() => pickPlayer(p.id)}
                     />
                   ))}
@@ -540,11 +622,11 @@ function DropZone({ isDragging, hasError, fileInputRef, setIsDragging, onDrop })
   );
 }
 
-function PlayerRow({ player, isYou, onPick }) {
+function PlayerRow({ player, isYou, onPick, duplicate }) {
   return (
     <button className="upload-player-row" onClick={onPick}>
       <span className="upload-player-name">
-        {player.name}
+        {player.name}{duplicate && ' · …' + String(player.id).slice(-5)}
         {isYou && <span className="upload-player-you">you</span>}
       </span>
       <span className="upload-player-count">{player.count} hand{player.count === 1 ? '' : 's'}</span>

@@ -13,7 +13,7 @@
 .sr-report summary::-webkit-details-marker { display: none; }
 .sr-report details[open] > summary svg { transform: rotate(180deg); }
 .sr-compare, .sr-table .op-profiles { margin-top: 16px; }
-.sr-compare select { max-width: 100%; }
+.sr-compare .dropdown { max-width: 100%; }
 .sr-compare table { font-size: 14px; width: 100%; margin: 12px 0; border-collapse: collapse; text-align: right; }
 .sr-compare :is(td,th) { padding: 9px 4px; font-weight: 460; border-bottom: 1px solid var(--border); }
 .sr-compare th:first-child { text-align: left; padding-left: 0; }
@@ -29,7 +29,7 @@
 @media (max-width: 640px) {
   .sr-report { gap: 14px; }
   .sr-rates dl { grid-template-columns: repeat(2, minmax(0,1fr)); }
-  .sr-compare select { width: 100%; font-size: 16px; min-height: 44px; }
+  .sr-compare .dropdown { width: 100%; font-size: 16px; min-height: 44px; }
   .sr-compare :is(td,th) { font-size: clamp(11.5px,3vw,13px); padding-inline: 2px; }
   .sr-focus .link-btn { min-height: 40px; }
   .sr-rates summary, .sr-table > summary { min-height: 40px; }

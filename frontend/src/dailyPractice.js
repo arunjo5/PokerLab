@@ -21,7 +21,10 @@ function missedSkill(history, pro) {
 
 const names = { preflop: 'Preflop', equity: 'Equity', river: 'River decisions', exploit: 'Exploit practice' };
 function topic(mode, config = {}) {
-  const title = config.position === 'BB' ? 'Big blind defense' : config.position === 'SB' ? 'Small blind defense' :
+  const title = config.decision === 'vs3bet' ? 'Button vs 3-bet' :
+    config.decision === 'vsLimp' ? 'Big blind vs limp' :
+    config.position === 'BTN' ? 'Button opens' :
+    config.position === 'BB' ? 'Big blind defense' : config.position === 'SB' ? 'Small blind defense' :
     mode === 'river' && config.decision === 'facing' ? 'Facing a river bet' :
     mode === 'river' && config.decision === 'leading' ? 'River value bets' : names[mode] || modes[mode].group;
   return { mode, title, config };
@@ -47,8 +50,12 @@ export function dailyPlan({ pro, remaining, focus, goal, history, bank, now = Da
   const basics = ['preflop', 'odds', 'equity'];
   const first = basics[Math.floor(now / 86400000) % basics.length];
   // Free includes a single river example and basic exercises only.
+  const config = focus?.config;
+  const basic = config?.decision === 'vs3bet' ? { position: 'BTN', decision: 'leading' } :
+    config?.decision === 'vsLimp' ? { position: 'BB', decision: 'facing' } : config;
   const primary = focus && (!modes[focus.mode].pro || pro)
-    ? topic(focus.mode, focus.config) : topic(focus ? 'odds' : goalMode || weak?.mode || first);
+    ? topic(focus.mode, pro ? config : basic)
+    : topic(focus ? 'odds' : goalMode || weak?.mode || first);
   const next = [goalMode, weak?.mode, primary.mode === 'river' ? 'odds' : 'equity', ...basics]
     .find(m => m && m !== primary.mode && (pro || m !== 'river' || !rivers));
   const available = limit - due.length;

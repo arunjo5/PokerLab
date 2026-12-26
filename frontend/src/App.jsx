@@ -11,6 +11,7 @@ import { PlayerSeat } from './Seat.jsx';
 import { sampleHand } from './sampleHand.js';
 import { useAuth } from './AuthContext.jsx';
 import { useFlash } from './hooks.js';
+import { historyHero } from './handFormat.js';
 import { HistoryDrawer } from './HistoryDrawer.jsx';
 import { ShareModal } from './ShareModal.jsx';
 import { UploadModal } from './UploadModal.jsx';
@@ -156,6 +157,7 @@ export default function App() {
   const [coaching, setCoaching] = useState({});
   const [ledgerDraft, setLedgerDraft] = useState(null);
   const savedImports = useRef(null);
+  const playerCache = useRef(null);
   const practiceImport = useRef(false);
   const [reviewOrigin, setReviewOrigin] = useState(null);
   const [reviewSelection, setReviewSelection] = useState({});
@@ -241,7 +243,7 @@ export default function App() {
       reviewTool.current = null;
       setReviewOrigin(null); setReviewSelection({});
       setTraining({}); setCoaching({}); setLedgerDraft(null); practiceImport.current = false;
-      savedImports.current = null;
+      savedImports.current = playerCache.current = null;
       invalidateStatsHands();
       setReplayHand(null); setHistory([]); setHistoryCursor(null); setLinks(null);
       setShowHistory(false); setUploadOpen(false); setShowShare(false);
@@ -738,7 +740,10 @@ export default function App() {
     }
     discardTemporaryPractice();
     const session = startReview(scan);
-    if (practiceImport.current) {
+    if (scan.observe) {
+      practiceImport.current = false;
+      openReview(session);
+    } else if (practiceImport.current) {
       practiceImport.current = false;
       setReviewSelection({ session });
       startPractice({ temporary: true });
@@ -1156,7 +1161,7 @@ export default function App() {
       {showHistory && view !== 'library' && historyPanel()}
       {overCap && view !== 'account' && <div className="cap-alert">Saving paused. Your history exceeds this plan’s limit. <button className="link-btn" onClick={() => setView('account')}>View storage</button></div>}
       <ShareModal open={showShare} onClose={() => setShowShare(false)} url={shareUrl} short={shareShort} />
-      {uploadOpen && <UploadModal open onClose={() => { practiceImport.current = false; setUploadOpen(false); }} onScreen={onScreen}
+      {uploadOpen && <UploadModal open account={accountId} onClose={() => { practiceImport.current = false; setUploadOpen(false); }} onScreen={onScreen}
         replacing={temporary && temporary.stored.size < temporary.scan.rows.length} />}
       <UpgradePrompt
         open={limitPrompt}
@@ -1206,7 +1211,7 @@ export default function App() {
   </>;
   if (coachingViews.includes(view) && user) return <>
     <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading analytics…</div></>}>
-      <CoachingView key={accountId} header={header} view={view} account={accountId} pro={isPro}
+      <CoachingView playerCache={playerCache} key={accountId} header={header} view={view} account={accountId} pro={isPro}
         selection={coaching} update={setCoaching} navigate={navigate} onImport={openUpload} savedImports={savedImports}
         onReplay={(row, frame) => reviewInTool('replayer', {
           hand: { ...row.replay, savedId: row.id, favorited: !!row.favorite }, idx: frame, savedId: row.id, favorited: !!row.favorite,
@@ -1227,7 +1232,7 @@ export default function App() {
   </>;
   if (view === 'review' && user) return <>
     <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading review…</div></>}>
-      <ReviewView header={header} account={accountId} onPractice={startPractice} trainingActive={!!training.run}
+      <ReviewView playerCache={playerCache} header={header} account={accountId} onPractice={startPractice} trainingActive={!!training.run}
         onTarget={showPractice}
         temporary={temporary && { ...temporary, close: () => { discardTemporaryPractice(); closeReview(); } }}
         isPro={isPro} selection={reviewSelection} select={setReviewSelection}
@@ -1527,12 +1532,13 @@ function toHistoryItem(s) {
     const rep = s.replay;
     const seats = (rep.setup && rep.setup.seats) || [];
     const repBoard = Array.isArray(rep.board) ? rep.board : [];
-    // imports say who the hero is; older rows fall back to the first seat holding cards
-    const heroSeat = rep.hero != null && seats[rep.hero] && seats[rep.hero].cards ? rep.hero : seats.findIndex(x => x && x.cards && x.cards.length === 2);
+    const heroSeat = historyHero(rep);
     const nameOf = (i) => (seats[i] && (seats[i].name || seats[i].pos)) || `Player ${i + 1}`;
     return {
       id: s.id,
-      ts: s.createdAt ? new Date(s.createdAt).getTime() : Date.now(),
+      playedAt: s.playedAt || rep.playedAt || null,
+      importedAt: rep.session?.importedAt || s.importedAt || s.createdAt,
+      ts: new Date(s.playedAt || rep.playedAt || s.createdAt || Date.now()).getTime(),
       name: s.name || null,
       isReplay: true,
       replay: rep,

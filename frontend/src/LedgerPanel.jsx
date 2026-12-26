@@ -1,3 +1,4 @@
+import { Dropdown } from './Dropdown.jsx';
 import { useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { formatAmount, formatDuration, snapshot, timed } from './bankroll.js';
@@ -9,7 +10,7 @@ const date = start => new Date(start).toLocaleDateString('en-US', {
   month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
 });
 
-export function LedgerTotals({ ledger, pro, handNet, handUnit }) {
+export function LedgerTotals({ ledger, handNet, handUnit }) {
   const { hero, unit, buyIn, buyOut, stack, net, minutes, start } = ledger;
   const show = value => formatAmount(value, unit, false);
   const diff = handNet == null || handUnit !== unit ? null : net - handNet;
@@ -24,8 +25,8 @@ export function LedgerTotals({ ledger, pro, handNet, handUnit }) {
       {stack > 0 && <div><dt>At table</dt><dd>{show(stack)}</dd></div>}
       <div><dt>Ledger net</dt><dd>{formatAmount(net, unit)}</dd></div>
       <div><dt>Time played</dt><dd>{formatDuration(minutes)}</dd></div>
-      {pro && <div><dt>{unit === 'chips' ? 'Chips / hour' : 'Hourly'}</dt>
-        <dd>{timed(ledger) ? formatAmount(net * 60 / minutes, unit) : '—'}</dd></div>}
+      <div><dt>{unit === 'chips' ? 'Chips / hour' : 'Hourly'}</dt>
+        <dd>{timed(ledger) ? formatAmount(net * 60 / minutes, unit) : '—'}</dd></div>
     </dl>
     {snapshot(ledger) ? <p>There are still chips at the table. Import the final ledger after cashing out to include this result in your bankroll.</p>
       : !timed(ledger) && <p>The ledger has no complete playing time. This result won’t count toward your hourly rate.</p>}
@@ -63,17 +64,17 @@ export function SaveLedger({ ledger, prior, pro, sessionId, sessions, onSaved, c
     <div className="lp-inputs">
       <label>Session name<input value={label} maxLength={100} required onChange={e => setLabel(e.target.value)}/></label>
       {sessionId && prior?.sessionId && prior.sessionId !== sessionId && <label>Link to hands
-        <select value={choice} onChange={e => choose(e.target.value)}>
+        <Dropdown aria-label="Link to hands" value={choice} onChange={e => choose(e.target.value)}>
           <option value={prior.sessionId}>Keep previous link</option>
           <option value={sessionId}>Use current import</option>
-        </select>
+        </Dropdown>
       </label>}
       {!sessionId && (!!sessions?.length || choice) && <label>Link to saved hands
-        <select value={choice} onChange={e => choose(e.target.value)}>
+        <Dropdown aria-label="Link to saved hands" value={choice} onChange={e => choose(e.target.value)}>
           <option value="">Ledger only</option>
           {missing && <option value={choice}>Keep previous link</option>}
           {sessions?.map(s => <option value={s.id} key={s.id}>{sessionName(s)} · {s.hands} hands</option>)}
-        </select>
+        </Dropdown>
       </label>}
     </div>
     <p>Save {pro && ledger.opponents.length ? 'your totals and the other players’ names and results' : 'your totals'} to your account.

@@ -1,4 +1,5 @@
 import { ReplayEngine as E } from './replayerEngine.js';
+import { dealtIn, handFormat } from './handFormat.js';
 
 const bb = amount => Number(amount.toFixed(3)) + ' bb';
 const capitalize = name => name[0].toUpperCase() + name.slice(1);
@@ -69,11 +70,12 @@ export function personalDrill(row, frame = row?.best?.frame) {
   if (values.length < 2 || !values.includes(original.type)) return null;
   const seats = setup.seats.map((seat, i) => ({
     name: seat.name || E.posLabel(setup, i), pos: E.posLabel(setup, i),
+    ...(!dealtIn(seat) && { sittingOut: true }),
     stack: units(state.stacks[i]), folded: state.folded[i], bet: units(state.streetContrib[i]),
     ...(i === hero && { cards: seat.cards }),
   }));
   return {
-    mode: 'personal', kind: 'action', title: E.STREET_NAMES[d.street] + ' decision',
+    mode: 'personal', kind: 'action', format: handFormat(row.replay), title: E.STREET_NAMES[d.street] + ' decision',
     prompt: 'What would you do here?', street: E.STREET_NAMES[d.street].toLowerCase(),
     pot: units(state.pot), call: units(legal.callAmt), eligiblePot: units(d.eligiblePot ?? state.pot),
     board: d.board, seats, hero, villain, history, chipsPerBb: setup.bb, river,

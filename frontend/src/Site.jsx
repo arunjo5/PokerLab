@@ -182,7 +182,7 @@ export function AccessPage({ view, signIn, navigate }) {
     <h1>{library ? 'Hand library' : account ? 'Account settings' : view === 'training' ? 'Training' : view === 'review' ? 'Session review' :
       coachingViews.includes(view) ? analytics[view] : 'Session analytics'}</h1>
     <p>{library ? 'Save hands, revisit replays, and manage your share links across devices.' :
-      view === 'training' ? 'Practice decisions from your own sessions or start with ten free exercises a day. Sign in to keep your results.' :
+      view === 'training' ? 'Practice decisions from your own sessions or start with 20 free exercises a day. Sign in to keep your results.' :
       account ? 'Sign in to manage your plan and account.' : 'Import a session to review key decisions and replay hands. Pro also tracks results by position and session.'}</p>
     <div className="action-row"><button className="action primary" onClick={signIn}>Sign in to continue</button>
       <RouteLink className="action" to="demo" navigate={navigate}>Try Pro</RouteLink>

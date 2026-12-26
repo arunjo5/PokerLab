@@ -78,20 +78,23 @@ describe('review access', () => {
 })
 
 describe('review data', () => {
-  it('indexes only owned imports, grouping legacy hands by date with a valid timestamp', async () => {
+  it('indexes only owned imports, keeping a missing playing date distinct from the upload date', async () => {
     const session = { id: 'cash', label: 'Cash', at: '2026-01-12T09:00:00.000Z', hands: 18 }
     const old = { id: 'day:2025-10-10', label: null, at: null, hands: 12 }
-    read.mockResolvedValue([{ ...session, latest }, { ...old, latest }])
+    read.mockResolvedValue([{ ...session, playedAt: new Date(session.at), latest }, { ...old, playedAt: null, latest }])
     const res = await get('?sessions=1&userId=other')
     expect(res.headers.get('cache-control')).toBe('private, no-store')
     expect(await res.json()).toEqual({
-      previewLimit: null, sessions: [session, { ...old, at: latest.toISOString() }],
+      previewLimit: null, sessions: [
+        { ...session, playedAt: session.at, importedAt: latest.toISOString() },
+        { ...old, playedAt: null, importedAt: latest.toISOString() },
+      ],
     })
     const { sql, values } = statement(read)
     expect(sql).toContain('"userId" = ? AND "isReplay" = true')
     expect(sql).toContain('"handId" IS NOT NULL OR')
     expect(sql).toContain("'day:' || to_char")
-    expect(sql).toContain('GROUP BY 1 ORDER BY latest DESC')
+    expect(sql).toContain('GROUP BY 1 ORDER BY min("playedAt") DESC NULLS LAST, latest DESC')
     expect(values).toEqual(['owner'])
   })
 
@@ -102,24 +105,24 @@ describe('review data', () => {
     const res = await get('?session=cash&userId=other')
     expect(res.headers.get('cache-control')).toBe('private, no-store')
     expect(await res.json()).toEqual({
-      hands: [{ ...row, createdAt: latest.toISOString() }], nextCursor: null, previewLimit: 3,
+      hands: [{ ...row, createdAt: latest.toISOString(), importedAt: latest.toISOString(), playedAt: null }], nextCursor: null, previewLimit: 5,
     })
     expect(getPlan).toHaveBeenCalledWith('owner')
     const { sql, values } = statement(read)
     expect(sql).toContain("replay - 'stats' - 'opp' AS replay")
     expect(sql).toContain('"userId" = ? AND "isReplay" = true')
     expect(sql).toContain('END = ?')
-    expect(sql).toContain('ORDER BY "createdAt" DESC, id DESC LIMIT ?')
+    expect(sql).toContain('ORDER BY "playedAt" DESC NULLS LAST, "createdAt" DESC, id DESC LIMIT ?')
     expect(values).toEqual(['owner', 'cash', 101])
     read.mockResolvedValue([])
-    expect(await (await get('?sessions=1')).json()).toEqual({ sessions: [], previewLimit: 3 })
+    expect(await (await get('?sessions=1')).json()).toEqual({ sessions: [], previewLimit: 5 })
   })
 
   it('scopes both the cursor lookup and page to the same owner for legacy sessions', async () => {
     const res = await get('?cursor=foreign&session=day%3A2026-01-12')
     expect(await res.json()).toEqual({ hands: [], nextCursor: null, previewLimit: null })
     const { sql, values } = statement(read)
-    expect(sql).toContain('("createdAt", id) < ( SELECT "createdAt", id FROM "Search" WHERE id = ? AND "userId" = ?')
+    expect(sql).toContain(`(coalesce("playedAt", '-infinity'::timestamp), "createdAt", id) < ( SELECT coalesce("playedAt", '-infinity'::timestamp), "createdAt", id FROM "Search" WHERE id = ? AND "userId" = ?`)
     expect(values).toEqual(['owner', 'day:2026-01-12', 'foreign', 'owner', 101])
   })
 
@@ -156,13 +159,14 @@ describe('review flags', () => {
     expect(sql).toContain('WHERE id = ? AND "userId" = ? AND "isReplay" = true')
     expect(sql).toContain("jsonb_typeof(replay #> ARRAY['setup','seats',?::text]) = 'object'")
     expect(sql).not.toContain('favorite')
-    expect(values).toEqual(['0', flagged ? '{"0":true}' : '{}', 'row-1', 'owner', '0'])
+    expect(sql).toContain("'{flaggedAt}'")
+    expect(values).toEqual(['0', flagged ? '{"0":true}' : '{}', '0', flagged ? expect.stringMatching(/^\{"0":"20.*Z"\}$/) : '{}', 'row-1', 'owner', '0'])
     expect(read).not.toHaveBeenCalled()
   })
 
   it('rejects invalid and oversized edits without touching any rows', async () => {
     for (const data of [null, {}, { ...flag, id: {} }, { ...flag, id: '' }, { ...flag, flagged: 1 },
-      ...[-1, 9, 0.1, '0', null].map(hero => ({ ...flag, hero }))]) {
+      ...[-1, 10, 0.1, '0', null].map(hero => ({ ...flag, hero }))]) {
       expect((await patch(data)).status).toBe(400)
     }
     expect((await patch({ ...flag, pad: 'x'.repeat(1024) })).status).toBe(413)

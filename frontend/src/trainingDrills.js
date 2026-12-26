@@ -14,7 +14,7 @@ export function personalSet(rows, pro, temporary) {
   const entries = [];
   const seen = new Set();
   for (const row of (pro ? rows : rows.slice(0, FREE_PICKS))) {
-    if (!row.best || row.seat?.cards?.length !== 2 || row.hero > 8) continue;
+    if (!row.best || row.seat?.cards?.length !== 2 || row.hero > 9) continue;
     const handId = temporary ? temporary.stored.get(row.id)?.id : row.id;
     if (!handId && !temporary) continue;
     const key = [handId || temporary.session.id + ':' + row.id, row.hero, row.best.frame].join(':');

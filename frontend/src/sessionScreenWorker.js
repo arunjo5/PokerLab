@@ -1,3 +1,5 @@
+import { dealtIn } from './handFormat.js';
+import { handDate, timestamp } from './historyDates.js';
 import { convertHand, isHoldemDeal } from './pokernowImport.js';
 import { sessionScreener } from './reviewSession.js';
 
@@ -14,7 +16,7 @@ async function processBatches(items, visit, { signal, onProgress, yieldBetweenBa
   signal?.throwIfAborted();
 }
 
-function readHand(hand, pivot, roster) {
+function readHand(hand, pivot, roster, members) {
   try {
     if (hand.players.some(p => !p || (p.name != null && typeof p.name !== 'string'))) return null;
     // A malformed deal with an unbounded turn would make replay try to
@@ -22,7 +24,7 @@ function readHand(hand, pivot, roster) {
     for (const { payload } of hand.events) {
       if (payload.type === 9 && Array.isArray(payload.cards) && ![1, 2, 3].includes(payload.turn)) return null;
     }
-    return convertHand(hand, pivot, roster);
+    return convertHand(hand, pivot, roster, members);
   } catch {
     return null;
   }
@@ -35,9 +37,13 @@ export async function runScreen(input, options = {}) {
     return screener.finish();
   }
 
-  const { rawHands, exportHeroId, heroId } = input;
+  const { rawHands, exportHeroId, heroId, identity } = input;
+  const { members, observe, fallback, gameId } = identity || {};
+  const table = [], seen = new Set();
+  let duplicates = 0;
   const all = heroId === '__all__' || heroId == null;
-  const pivot = all ? exportHeroId ?? null : heroId;
+  const pivot = observe ? null : all ? exportHeroId ?? null : heroId;
+  const group = members?.get(String(pivot))?.group;
   const screener = pivot == null ? null : sessionScreener();
   // Anonymous logs use one roster for the entire file, even when players
   // switch seats between batches or share a display name.
@@ -50,16 +56,27 @@ export async function runScreen(input, options = {}) {
   let absent = 0, skipped = 0;
   await processBatches(indices, i => {
     const hand = rawHands[i];
-    if (!all && !hand.players.some(p => p?.id === pivot)) { absent++; return; }
-    const h = readHand(hand, pivot, roster);
+    const player = group && hand.players.find(p => dealtIn(p) && members.get(String(p.id))?.group === group);
+    const seatId = player?.id ?? pivot;
+    const included = all || observe || hand.players.some(p => p?.id === seatId && (!members?.size || dealtIn(p)));
+    if (!included && !members?.size) { absent++; return; }
+    const h = readHand(hand, seatId, roster, members);
     if (!h?.valid || !Number.isFinite(h.number)) { skipped++; return; }
-    const row = { ...h, handId: h.id || null, id: 'local-' + i, name: 'Hand #' + h.number };
+    const playedAt = handDate(hand) || timestamp(fallback);
+    const key = h.id || (gameId ? String(gameId) + ':' + h.number : null);
+    if (key && seen.has(key)) { duplicates++; return; }
+    if (key) seen.add(key);
+    const row = { ...h, handId: key, id: 'local-' + i, name: 'Hand #' + h.number };
+    if (identity || playedAt) row.replay.playedAt = playedAt;
+    if (members?.size) table.push(row);
+    if (!included) { absent++; return; }
     rows.push(row);
     screener?.add(row);
   }, options);
   const report = screener?.finish() ?? null;
   if (report) report.absent += absent;
-  return { rows, report, skipped, total: indices.length };
+  return { rows, report, skipped, total: indices.length,
+    ...(identity && { table, duplicates, observe }) };
 }
 
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {

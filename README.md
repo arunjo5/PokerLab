@@ -17,7 +17,7 @@
 
 Import a PokerNow, PokerStars, or GGPoker hand history to screen the full session in your browser. Replay key hands or practice decisions with the outcome hidden. Pair a PokerNow log with its ledger CSV to track your bankroll.
 
-Pro adds session scores, opponent profiles, custom drills, and hourly results. The exploit solver uses an opponent’s river tendencies to estimate the gain over GTO play and the risk if they adjust. [Try sample hands](https://pokerlab.dev/demo).
+Track your results and study up to three opponents for free. Pro adds session comparisons, detailed grades, unlimited opponent profiles, and custom drills. The exploit solver uses an opponent’s river tendencies to estimate the gain over GTO play and the risk if they adjust. [Try sample hands](https://pokerlab.dev/demo).
 
 ## Architecture
 

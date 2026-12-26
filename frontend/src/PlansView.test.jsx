@@ -2,7 +2,7 @@ import { render, screen, fireEvent, act, within } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { PlansView, FeatureList, PRO_FEATURES } from './PlansView.jsx';
 
-const FREE = { plan: 'free', interval: null, saveCap: 25, saved: 0, hasCustomer: false, billingEnabled: true };
+const FREE = { plan: 'free', interval: null, saveCap: 500, saved: 0, hasCustomer: false, billingEnabled: true };
 const PRO = { ...FREE, plan: 'pro', interval: 'year', hasCustomer: true };
 const USER = { name: 'Arun', email: 'a@b.c' };
 
@@ -198,7 +198,7 @@ describe('PlansView chrome', () => {
   it('each card lists its own features', () => {
     renderPlans();
     PRO_FEATURES.forEach((f) => expect(proCard().getByText(f)).toBeInTheDocument());
-    expect(freeCard().getByText('25 saved hands')).toBeInTheDocument();
+    expect(freeCard().getByText('500 saved hands')).toBeInTheDocument();
     expect(freeCard().getByText('GTO river solver')).toBeInTheDocument();
     expect(freeCard().queryByText('Exploit solver')).toBeNull();
     const info = proCard().getByRole('button', { name: /exploit solver/i });

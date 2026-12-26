@@ -1,3 +1,4 @@
+import { chooseOption } from './testDropdown.js';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { Bankroll } from './Bankroll.jsx';
@@ -22,7 +23,7 @@ const games = [
   game('2026-01-12', -320, { unit: 'chips' }),
 ];
 const open = { onOpen: vi.fn(), onDelete: vi.fn(), onImport: vi.fn(), onUpgrade: vi.fn() };
-const pick = (name, value) => fireEvent.change(screen.getByRole('combobox', { name }), { target: { value } });
+const pick = (name, value) => chooseOption(screen.getByRole('combobox', { name }), value);
 
 describe('Ledger calculations', () => {
   it('weights hourly by actual table time and computes drops from the historical peak', () => {
@@ -60,6 +61,10 @@ describe('Ledger calculations', () => {
     const week = periodResults(rows, '7', Date.parse('2026-01-07T20:30:00Z'));
     expect(week.current).toEqual(rows.slice(3, 5));
     expect(week.previous).toEqual(rows.slice(1, 3));
+    expect(periodResults(rows, { from: '2026-01-01', through: '2026-01-07' })).toMatchObject({
+      current: week.current, previous: week.previous, priorDates: ['2025-12-25', '2025-12-31'],
+    });
+    expect(periodResults(rows, '2026')).toMatchObject({ current: rows.slice(3), previous: rows.slice(0, 3) });
   });
 
   it('distinguishes full table results from the hero share and omits repeated display names', () => {
@@ -95,12 +100,35 @@ describe('Bankroll dashboard', () => {
     expect(within(screen.getByLabelText('Ledger totals')).getByText('Hourly').nextElementSibling).toHaveTextContent('+$1.00');
     rerender(<Bankroll {...open} records={games} pro={false}/>);
     expect(within(screen.getByLabelText('Ledger totals')).getByText('Net result').nextElementSibling).toHaveTextContent('+$22.00');
-    for (const name of ['Calendar', 'Hourly', 'Shared tables', 'Max drawdown']) expect(screen.queryByText(name)).toBeNull();
+    expect(within(screen.getByLabelText('Ledger totals')).getByText('Hourly').nextElementSibling).toHaveTextContent('+$3.67');
+    for (const name of ['Calendar', 'Shared tables', 'Max drawdown']) expect(screen.queryByText(name)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'See Pro' }));
     expect(open.onUpgrade).toHaveBeenCalledOnce();
     pick('Results unit', 'chips');
     expect(screen.queryByText('+$22.00')).toBeNull();
     expect(screen.getAllByText('−320').length).toBeGreaterThan(0);
+  });
+
+  it('compares custom dates and resets the calendar, history, and selected day together', () => {
+    render(<Bankroll {...open} records={[...games, game('2025-04-04', 1000), game('?', 1600, { start: null, end: null })]} pro/>);
+    const net = () => within(screen.getByLabelText('Ledger totals')).getByText('Net result').nextElementSibling;
+    pick('Report period', '2026');
+    expect(net()).toHaveTextContent('+$22.00');
+    expect(screen.getByText('+$12.00 vs. previous year')).toBeVisible();
+    pick('Report period', 'custom');
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-04-10' } });
+    fireEvent.change(screen.getByLabelText('Through'), { target: { value: '2026-04-15' } });
+    expect(net()).toHaveTextContent('−$12.00');
+    expect(screen.getByText('−$42.00 vs. prior period')).toBeVisible();
+    expect(screen.getByText(/Prior period Apr 4, 2026 – Apr 9, 2026/)).toBeVisible();
+    expect(screen.queryByText('Game 2026-04-08')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Apr 15, 2026, 1 session/ }));
+    expect(screen.queryByText('Game 2026-04-12')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Through'), { target: { value: '2026-04-09' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('end date');
+    fireEvent.click(screen.getByRole('button', { name: 'Reset filters' }));
+    expect(net()).toHaveTextContent('+$48.00');
+    expect(screen.getByText('Game 2026-04-12')).toBeVisible();
   });
 
   it('inspects the net chart, selects a day, reviews a linked session and requests deletion', () => {

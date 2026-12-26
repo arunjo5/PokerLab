@@ -72,6 +72,11 @@ describe('riverActions', () => {
     expect(rv(['  bob  '], [river(0, 'bet', 200)])).toEqual({ bob: [1, 1, 1, 0, 0, 0, 0] });
   });
 
+  it('never joins two active seats by display name in a legacy hand', () => {
+    const out = rv(['  bob  ', 'bob', 'carol'], [river(0, 'bet', 200), river(1, 'call'), river(2, 'fold')]);
+    expect(out).toEqual({ carol: [1, 0, 0, 1, 1, 0, 0] });
+  });
+
   it('ignores flop and turn action', () => {
     const out = rv(['bob', 'amy'], [
       { seat: 0, type: 'bet', street: 1, amount: 100 }, { seat: 1, type: 'call', street: 1 },
@@ -119,10 +124,10 @@ const riverReplay = () => ({
 });
 
 describe('analyzeHand opponents', () => {
-  it('stamps version 2 and attaches opponent rows without the hero', () => {
+  it('stamps version 3 and attaches opponent rows without the hero', () => {
     const s = analyzeHand(riverReplay());
-    expect(STATS_VERSION).toBe(2);
-    expect(s.v).toBe(2);
+    expect(STATS_VERSION).toBe(3);
+    expect(s.v).toBe(3);
     expect(Object.keys(s.opp).sort()).toEqual(['fish', 'villain']);
     expect(s.opp.villain).toEqual([1, 1, 1, 0, 0, 0, 0]);
     expect(s.opp.fish).toEqual([1, 0, 0, 1, 1, 0, 0]);

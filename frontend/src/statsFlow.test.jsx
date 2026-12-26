@@ -83,7 +83,7 @@ async function saveHands(nums, fileName) {
   fireEvent.click(screen.getByRole('button', { name: 'Import hand history' }));
   const dialog = screen.getByRole('dialog', { name: 'Import hand history' });
   dropPnLog(dialog, pnAbLog(nums), fileName);
-  fireEvent.click((await screen.findByText('alice')).closest('button'));
+  fireEvent.click((await screen.findByText('alice', { selector: '.upload-player-name' })).closest('button'));
   fireEvent.click(await screen.findByRole('button', { name: 'Save hands' }));
   const picker = within(screen.getByRole('dialog', { name: 'Save hands' }));
   fireEvent.click(picker.getByRole('button', { name: 'Select all' }));
@@ -149,7 +149,7 @@ describe('import pipeline carries the hero seat and the file name', () => {
     const log = pnAbLog([7]);
     log.hands[0].id = 'pn-7';
     dropPnLog(container, log, 'friday-cash.json');
-    fireEvent.click((await screen.findByText('alice')).closest('button'));
+    fireEvent.click((await screen.findByText('alice', { selector: '.upload-player-name' })).closest('button'));
     await waitFor(() => expect(onScreen).toHaveBeenCalledTimes(1));
     expect(onScreen.mock.calls[0][0]).toMatchObject({
       fileName: 'friday-cash.json', heroLabel: 'alice', rows: [{ handId: 'pn-7', replay: { hero: 0 } }],
@@ -167,11 +167,13 @@ describe('an import tags every hand with one session and its own stats', () => {
     expect(sessions[0].id).toMatch(/^s[0-9a-z]+$/);
     expect(sessions[1]).toEqual(sessions[0]); // one import, one session
     expect(sessions[0].label).toBe('friday-cash');
-    expect(sessions[0].at >= before).toBe(true);
-    expect(new Date(sessions[0].at).toISOString()).toBe(sessions[0].at);
+    expect(sessions[0].at).toBeNull();
+    expect(sessions[0].playedAt).toBeNull();
+    expect(sessions[0].importedAt >= before).toBe(true);
+    expect(new Date(sessions[0].importedAt).toISOString()).toBe(sessions[0].importedAt);
 
     for (const p of posts) {
-      expect(p.replay.stats).toMatchObject({ v: 2, hero: 0, pos: 'BTN', players: 2, bb: 100, cents: true, net: 100 });
+      expect(p.replay.stats).toMatchObject({ v: 3, hero: 0, pos: 'BTN', players: 2, bb: 100, cents: true, net: 100 });
       expect(p.replay.setup).toBeTruthy(); // the replay itself still rides along
     }
   });
@@ -255,16 +257,20 @@ describe('the stats page inside the app', () => {
     expect(screen.queryByText('Hand Replayer')).toBeNull();
   });
 
-  it('a free account is shown the Pro pitch and can jump to the plans page', async () => {
+  it('a free account gets basic preflop stats and can jump to the plans page for deeper analysis', async () => {
     mockFetch({
       '/api/auth/session': ok({ user: nextUser() }),
-      '/api/billing/status': ok({ plan: 'free', saveCap: 25, saved: 0, billingEnabled: true }),
+      '/api/billing/status': ok({ plan: 'free', saveCap: 500, saved: 1, billingEnabled: true }),
+      '/api/stats/hands': ok({ hands: [statsRow('h1')] }),
     });
     renderApp();
     fireEvent.click(await findChip());
     fireEvent.click(screen.getByText('Session stats'));
-    expect(await screen.findByText('Session stats is a Pro feature')).toBeInTheDocument();
-    expect(callsTo('/api/stats/hands')).toHaveLength(0);
+    expect(await screen.findByText('VPIP')).toBeInTheDocument();
+    expect(screen.getByText('PFR')).toBeInTheDocument();
+    expect(screen.getByText('3-bet')).toBeInTheDocument();
+    expect(screen.queryByText('By position')).toBeNull();
+    expect(callsTo('/api/stats/hands')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'See Pro' }));
     expect(await screen.findByRole('heading', { name: 'Plans & pricing' })).toBeInTheDocument();
   });

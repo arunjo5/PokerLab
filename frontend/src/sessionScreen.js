@@ -1,7 +1,7 @@
 import { runScreen } from './sessionScreenWorker.js';
 
 export function screenFile(parsed, heroId, options) {
-  return screen({ rawHands: parsed.rawHands, exportHeroId: parsed.exportHeroId, heroId }, options);
+  return screen({ rawHands: parsed.rawHands, exportHeroId: parsed.exportHeroId, heroId, identity: options?.identity }, options);
 }
 
 export function screenRows(rows, player, options) {

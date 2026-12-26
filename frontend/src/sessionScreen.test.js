@@ -41,8 +41,10 @@ describe('local session screening', () => {
   });
 
   it('distinguishes missing players, sit-outs, unreadable hands and unscreenable replays', async () => {
-    const sittingOut = hand(3);
-    sittingOut.players[0].sittingOut = true;
+    const sittingOut = hand(3, 'b', 'c');
+    sittingOut.players.push({ id: 'a', name: 'Sam', seat: 2, stack: 100, sittingOut: true });
+    const singlePlayer = hand(12);
+    singlePlayer.players[0].sittingOut = true;
     const invalid = hand(4);
     invalid.events[1].payload.value = 70;
     const badCards = hand(5);
@@ -50,10 +52,11 @@ describe('local session screening', () => {
     const rawHands = [
       hand(1), hand(2, 'b', 'c'), sittingOut, invalid, badCards,
       { ...hand(6), events: [null] }, { ...hand(7), gameType: 'plo' }, null,
-      { ...hand(8), players: [] }, { ...hand(1), id: null, cents: false }, { ...hand(9), currency: '€' },
+      { ...hand(8), players: [] }, { ...hand(1), id: null, cents: false }, { ...hand(9), currency: '€' }, singlePlayer,
     ];
     const { rows, report, total, skipped } = await screenFile({ rawHands, exportHeroId: 'b' }, 'a');
-    expect([total, skipped, report.absent, report.skipped]).toEqual([8, 2, 2, 1]);
+    expect([total, skipped, report.absent, report.skipped]).toEqual([9, 3, 2, 1]);
+    expect(rows[1].replay.setup.seats[2]).toMatchObject({ sittingOut: true });
     expect(rows).toHaveLength(5);
     expect(report.hands.map(h => h.unit)).toEqual(['$', 'chips', '€']);
     expect(report.hands.map(h => h.id)).toEqual(['local-0', 'local-9', 'local-10']);

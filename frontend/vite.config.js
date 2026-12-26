@@ -3,6 +3,12 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
+  // Keep the stable runtime cached when a release changes the study tools.
+  build: {
+    rollupOptions: {
+      output: { manualChunks: { react: ['react', 'react-dom'] } },
+    },
+  },
   server: {
     port: 5173,
     open: true,

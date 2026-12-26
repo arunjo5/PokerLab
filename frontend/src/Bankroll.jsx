@@ -1,3 +1,4 @@
+import { Dropdown } from './Dropdown.jsx';
 import { useId, useMemo, useState } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Trash2 } from 'lucide-react';
 import { Info } from './Info.jsx';
@@ -6,6 +7,7 @@ import {
   previousMonth, sharedTables, snapshot, timed,
 } from './bankroll.js';
 import './bankroll.css';
+import './people.css';
 
 const sessions = n => n.toLocaleString('en-US') + (n === 1 ? ' session' : ' sessions');
 const tone = n => n > 0 ? 'bk-up' : n < 0 ? 'bk-down' : '';
@@ -38,11 +40,11 @@ function Totals({ stats, unit, pro, previous, label }) {
       detail={<>{stats.wins} of {sessions(stats.count)} profitable{comparison(stats.net, prior?.net)}</>}/>
     <Metric label="Buy-ins" value={formatAmount(stats.buyIn, unit, false)}
       detail={'Cashed out ' + formatAmount(stats.buyOut, unit, false)}/>
-    {pro && <>
       <Metric label="Hourly" hint="Net from completed, timed sessions divided by their total table hours. Playing two tables simultaneously adds time for both."
         value={amount(stats.hourly)} detail={stats.timedCount
           ? <>{formatDuration(stats.minutes)} · {stats.timedCount} of {sessions(stats.count)}{comparison(stats.hourly, prior?.hourly)}</>
           : 'No timed sessions'}/>
+    {pro && <>
       <Metric label="Max drawdown" hint="Largest drop from a prior peak in your cumulative result, starting at zero for the selected period. Only dated sessions count."
         value={amount(stats.maxDrop == null ? null : -stats.maxDrop)}
         detail={stats.currentDrop == null ? 'No dated sessions' : 'Current ' + amount(-stats.currentDrop)}/>
@@ -125,9 +127,9 @@ function Calendar({ days, unit, allDays, onDay, selected }) {
   return <section className="st-card bk-calendar">
     <div className="bk-row stats-controls">
       <h2>Calendar</h2>
-      <select aria-label="Calendar month" value={month} onChange={e => { setChosen(e.target.value); onDay(''); }}>
+      <Dropdown aria-label="Calendar month" value={month} onChange={e => { setChosen(e.target.value); onDay(''); }}>
         {options.map(m => <option key={m} value={m}>{monthName(m)}</option>)}
-      </select>
+      </Dropdown>
     </div>
     <div className="bk-days">
       {['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map(d => <span key={d}>{d}</span>)}
@@ -184,7 +186,7 @@ function History({ rows, unit, onDelete, onOpen, selected, onDay, pro }) {
           <div><dt>Buy-out</dt><dd>{amount(row.buyOut)}</dd></div>
           <div><dt>Stack</dt><dd>{amount(row.stack)}</dd></div>
           {pro && <div><dt>Played</dt><dd>{timed(row) ? formatDuration(row.minutes) : '—'}</dd></div>}
-          {pro && <div><dt>Hourly</dt><dd>{timed(row) ? formatAmount(row.net * 60 / row.minutes, unit) : '—'}</dd></div>}
+          <div><dt>Hourly</dt><dd>{timed(row) ? formatAmount(row.net * 60 / row.minutes, unit) : '—'}</dd></div>
         </dl>
         <div className="bk-row">
           {row.sessionId && <button className="link-btn" onClick={() => onOpen(row)}>Review hands <ArrowUpRight size={14}/></button>}
@@ -224,52 +226,69 @@ function Opponents({ rows, unit }) {
 function LedgerResults({ records, unit, units, onUnit, pro, onUpgrade, onOpen, onDelete }) {
   const [alias, setAlias] = useState('');
   const [period, setPeriod] = useState('all');
+  const [dates, setDates] = useState({ from: '', through: '' });
   const [day, setDay] = useState('');
   const rows = useMemo(() => orderedLedgers(records, unit), [records, unit]);
   const aliases = [...new Set(rows.map(r => r.hero))];
   const hero = pro && aliases.includes(alias) ? alias : '';
   const pool = hero ? rows.filter(r => r.hero === hero) : rows;
   const months = [...new Set(pool.map(row => playDay(row).slice(0, 7)))].reverse();
-  const filter = pro && (windows.includes(period) || months.includes(period) ||
+  const years = [...new Set(months.filter(Boolean).map(month => month.slice(0, 4)))];
+  const filter = pro && (period === 'custom' || windows.includes(period) || months.includes(period) || years.includes(period) ||
     (months.includes('') && period === 'undated')) ? period : 'all';
-  const { current, previous, label } = periodResults(pool, filter);
+  const custom = filter === 'custom';
+  const invalid = custom && dates.from && dates.through && dates.through < dates.from;
+  const field = key => ({ value: dates[key], onChange: e => {
+    setDates({ ...dates, [key]: e.target.value });
+    setDay('');
+  } });
+  const { current, previous, label, priorDates } = periodResults(pool, custom ? dates : filter);
+  const scope = custom ? [filter, dates.from, dates.through].join(':') : filter;
   const stats = bankrollSummary(current);
   const selected = pro && stats.days.has(day) ? day : '';
   const snapshots = current.length - stats.count;
   return <div className="bk">
     <div className="stats-controls bk-filters">
-      {units.length > 1 ? <select value={unit} aria-label="Results unit" onChange={e => onUnit(e.target.value)}>
+      {units.length > 1 ? <Dropdown value={unit} aria-label="Results unit" onChange={e => onUnit(e.target.value)}>
         {units.map(u => <option value={u} key={u}>{u === 'chips' ? 'Chips' : 'Cash (' + u + ')'}</option>)}
-      </select> : <span>{unit === 'chips' ? 'Chips' : 'Cash (' + unit + ')'}</span>}
-      {pro && aliases.length > 1 && <select value={hero} aria-label="Your player name"
+      </Dropdown> : <span>{unit === 'chips' ? 'Chips' : 'Cash (' + unit + ')'}</span>}
+      {pro && aliases.length > 1 && <Dropdown value={hero} aria-label="Your player name"
         onChange={e => { setAlias(e.target.value); setPeriod('all'); setDay(''); }}>
         <option value="">All my names</option>
         {aliases.map(name => <option value={name} key={name}>{name}</option>)}
-      </select>}
-      {pro && <select aria-label="Report period" value={filter} onChange={e => { setPeriod(e.target.value); setDay(''); }}>
+      </Dropdown>}
+      {pro && <Dropdown aria-label="Report period" value={filter} onChange={e => { setPeriod(e.target.value); setDay(''); }}>
         <option value="all">All dates</option>
         {windows.map(n => <option key={n} value={n}>Last {n} days</option>)}
+        <option value="custom">Custom dates</option>
+        {years.map(y => <option key={y} value={y}>{y}</option>)}
         {months.map(m => m ? <option key={m} value={m}>{monthName(m)}</option> : <option key="undated" value="undated">Undated</option>)}
-      </select>}
+      </Dropdown>}
       {pro && (hero || filter !== 'all') && <button className="link-btn" onClick={() => {
-        setAlias(''); setPeriod('all'); setDay('');
+        setAlias(''); setPeriod('all'); setDates({ from: '', through: '' }); setDay('');
       }}>Reset filters</button>}
     </div>
+    {custom && <div className="pl-filters">
+      <label>From<input type="date" {...field('from')} max={dates.through || undefined}/></label>
+      <label>Through<input type="date" {...field('through')} min={dates.from || undefined}/></label>
+      {invalid ? <small role="alert">Choose an end date on or after the start date.</small> :
+        <small>UTC · Undated sessions excluded{priorDates && ' · Prior period ' + priorDates.map(formatDate).join(' – ')}</small>}
+    </div>}
     {!!snapshots && <p>{sessions(snapshots)} with chips still at the table. Snapshots appear only in session history.</p>}
     {stats.series.length < stats.count && <p>Undated results count toward totals. Charts and drawdowns use dated sessions only.</p>}
     {stats.count > 0 && <Totals {...{ stats, unit, pro, previous, label }}/>}
-    {!current.length && <p>No sessions in this period. Choose another date range or reset your filters.</p>}
-    {!!stats.series.length && <div className="bk-grid" key={hero + ':' + filter}>
+    {!invalid && !current.length && <p>No sessions in this period. Choose another date range or reset your filters.</p>}
+    {!!stats.series.length && <div className="bk-grid" key={hero + ':' + scope}>
       <ResultChart series={stats.series} {...{ unit, pro }}/>
       {pro && <Calendar days={stats.days} allDays={filter === 'all' ? stats.days : filter.includes('-') ? bankrollSummary(pool).days : null}
         unit={unit} onDay={setDay} selected={selected}/>}
     </div>}
     {!!current.length && <div className="bk-grid">
-      <History rows={current} {...{ pro, unit, onDelete, onOpen, selected }} onDay={setDay} key={JSON.stringify([filter, hero, selected])}/>
+      <History rows={current} {...{ pro, unit, onDelete, onOpen, selected }} onDay={setDay} key={JSON.stringify([scope, hero, selected])}/>
       {pro && stats.count > 0 && <Opponents rows={current} unit={unit}/>}
     </div>}
     {!pro && <div className="bk-row">
-      <p>Pro adds hourly results, drawdowns, date filters, a calendar and shared table results.</p>
+      <p>Pro adds drawdowns, date filters, a calendar and shared table results.</p>
       <button className="btn" onClick={onUpgrade}>See Pro</button>
     </div>}
   </div>;

@@ -84,10 +84,10 @@ describe('personal hands', () => {
   const replay = { ...exampleReplay, hero: 0 };
   const rows = Array.from({ length: 6 }, (_, i) => ({ id: 'id-' + i, name: 'private-name', replay }));
   const { ranked } = screenSession(rows);
-  it('keeps the free preview at the top three and excludes unknown cards and absent players', () => {
-    expect(personalSet(ranked, false)).toHaveLength(3);
+  it('keeps the free preview at the top five and excludes unknown cards and absent players', () => {
+    expect(personalSet(ranked, false)).toHaveLength(5);
     expect(personalSet(ranked, true)).toHaveLength(6);
-    expect(personalSet([{ ...ranked[0], seat: {} }, ...ranked.slice(1)], false)).toHaveLength(2);
+    expect(personalSet([{ ...ranked[0], seat: {} }, ...ranked.slice(1)], false)).toHaveLength(4);
     expect(personalSet(screenSession([{ replay: { ...replay, heroAbsent: true } }]).ranked, true)).toHaveLength(0);
   });
 
@@ -98,7 +98,7 @@ describe('personal hands', () => {
     const { body, local } = submit('personal', records);
     expect(validOperation(body)).toBe(true);
     expect(body.changes).toHaveLength(1);
-    expect(local).toHaveLength(2);
+    expect(local).toHaveLength(4);
     expect(JSON.stringify(body)).not.toMatch(/unsaved-session|private-name|replay|cards|original/);
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ search: { replay } }) })));
     expect(await loadExercise(body.changes[0].item)).toEqual(records[0].drill);

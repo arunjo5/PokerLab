@@ -23,7 +23,7 @@ const count = asMock(prisma.savedRange.count)
 const create = asMock(prisma.savedRange.create)
 
 const SELECT = { id: true, name: true, keys: true, createdAt: true, updatedAt: true }
-const FREE = { plan: 'free', interval: null, expiresAt: null, saveCap: 25, limits: PLAN_LIMITS.free, hasCustomer: false }
+const FREE = { plan: 'free', interval: null, expiresAt: null, saveCap: 500, limits: PLAN_LIMITS.free, hasCustomer: false }
 const PRO = { plan: 'pro', interval: 'year', expiresAt: null, saveCap: 5000, limits: PLAN_LIMITS.pro, hasCustomer: true }
 
 const AT = new Date('2026-01-15T12:00:00.000Z')
@@ -179,20 +179,20 @@ describe('ranges POST validation', () => {
 })
 
 describe('ranges POST cap', () => {
-  it('409 once a free user holds three ranges', async () => {
+  it('409 once a free user holds ten ranges', async () => {
     count.mockResolvedValue(PLAN_LIMITS.free.ranges)
     const res = await POST(req(valid) as never)
     expect(res.status).toBe(409)
     expect(await res.json()).toEqual({
-      error: 'Saved range limit reached (3 on Free)',
+      error: 'Saved range limit reached (10 on Free)',
       code: 'limit_reached',
       plan: 'free',
-      cap: 3,
+      cap: 10,
     })
     expect(create).not.toHaveBeenCalled()
   })
 
-  it('lets a free user save the third range', async () => {
+  it('lets a free user save the tenth range', async () => {
     count.mockResolvedValue(PLAN_LIMITS.free.ranges - 1)
     expect((await POST(req(valid) as never)).status).toBe(200)
     expect(create).toHaveBeenCalledTimes(1)

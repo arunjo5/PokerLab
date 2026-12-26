@@ -48,7 +48,7 @@ function seatOrder(players, dealerSeat) {
   return phys.slice(i).concat(phys.slice(0, i));
 }
 
-export function convertHand(h, heroId, roster) {
+export function convertHand(h, heroId, roster, members) {
   if (h.gameType && h.gameType !== 'th') return null; // Hold'em only
   const players = h.players || [];
   if (players.length < 2) return null;
@@ -72,7 +72,7 @@ export function convertHand(h, heroId, roster) {
     }
   }
   // the text log's "Your hand is" names no one; it belongs to whoever the user says they are
-  const heroP = players.find((p) => p.id === heroId);
+  const heroP = heroId == null ? undefined : players.find((p) => p.id === heroId);
   if (heroP && !cardsBySeat.has(heroP.seat) && Array.isArray(h.yourHand) && h.yourHand.length === 2) {
     cardsBySeat.set(heroP.seat, [toCard(h.yourHand[0]), toCard(h.yourHand[1])]);
   }
@@ -80,7 +80,7 @@ export function convertHand(h, heroId, roster) {
   const seats = order.map((physSeat, i) => {
     const p = bySeat.get(physSeat);
     return {
-      name: p.name || '',
+      name: members?.get(String(p.id))?.name || p.name || '',
       ...(p.sittingOut || p.sitOut || p.dealtIn === false ? { sittingOut: true } : {}),
       stack: p.stack || 0,
       pos: labels[i],
@@ -97,6 +97,9 @@ export function convertHand(h, heroId, roster) {
     ...(['€', '£', '¥'].includes(h.currency) ? { currency: h.currency } : {}),
     seats,
   };
+  if (seats.some(s => s.sittingOut || !s.stack)) {
+    seats.forEach((s, i) => { s.pos = ReplayEngine.posLabel(setup, i); });
+  }
   // a big-blind ante is posted by one seat, so it rides per seat
   if (h.antes) setup.antes = order.map((physSeat) => Number(h.antes[physSeat]) || 0);
 
@@ -202,13 +205,13 @@ export function convertHand(h, heroId, roster) {
   }
 
   // summary for the picker list; the hero's seat index rides on the replay for stats
-  const heroSeat = players.find((p) => p.id === heroId);
+  const heroSeat = heroId == null ? undefined : players.find((p) => p.id === heroId);
   const heroIdx = heroSeat ? physToIdx.get(heroSeat.seat) : null;
   const heroCards = heroSeat ? cardsBySeat.get(heroSeat.seat) || null : null;
   const names = [];
-  if (heroSeat) names.push(heroSeat.name);
+  if (heroSeat) names.push(seats[heroIdx].name);
   for (const s of order) {
-    const nm = bySeat.get(s).name;
+    const nm = seats[physToIdx.get(s)].name;
     if (!heroSeat || s !== heroSeat.seat) names.push(nm);
   }
 
@@ -226,6 +229,7 @@ export function convertHand(h, heroId, roster) {
     },
     replay: { setup, actions, board, board2, won: wonBySeat, runResults, hero: heroIdx == null ? null : heroIdx,
       ...(heroId != null && heroIdx == null && { heroAbsent: true }),
+      ...(members?.size && { refs: order.map(n => members.get(String(bySeat.get(n).id))?.ref || null) }),
       ...(roster && { roster: order.map(phys => {
         const id = bySeat.get(phys).id;
         if (id == null) return null;
@@ -248,7 +252,7 @@ export function rosterFromHands(rawHands) {
     if (!isHoldemDeal(h)) continue;
     const seen = new Set();
     for (const p of h.players) {
-      if (!p || p.id == null || seen.has(p.id)) continue;
+      if (!p || p.sittingOut || p.sitOut || p.dealtIn === false || p.stack === 0 || p.id == null || !String(p.id).trim() || seen.has(p.id)) continue;
       seen.add(p.id);
       let rec = byId.get(p.id);
       if (!rec) { rec = { id: p.id, count: 0, names: new Map() }; byId.set(p.id, rec); }
@@ -311,6 +315,7 @@ export function parsePokerNowLog(jsonText) {
   }
   return {
     gameId: data.gameId ?? data.tableId,
+    startedAt: data.startedAt ?? data.sessionStartAt ?? data.createdAt,
     exportHeroId: data.playerId ?? null,
     players: rosterFromHands(data.hands),
     rawHands: data.hands,

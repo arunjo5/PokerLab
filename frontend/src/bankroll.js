@@ -38,11 +38,34 @@ export function previousMonth(month) {
   return iso(Date.parse(month + '-01') - day).slice(0, 7);
 }
 
+// Date inputs include the last UTC day. Compare it with the same number
+// of complete calendar days immediately before the selection.
+export function precedingDates(from, through) {
+  const start = Date.parse(from), end = Date.parse(through);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  const length = end - start + day;
+  return [iso(start - length), iso(start - day)];
+}
+
 // Give the current and comparison period identical filters. Empty periods
 // have no comparison baseline, even if a real session could have netted zero.
 export function periodResults(rows, period, today = Date.now()) {
   if (period === 'all') return { current: rows };
   if (period === 'undated') return { current: rows.filter(row => !playDay(row)) };
+  if (typeof period === 'object') {
+    const { from, through } = period;
+    const within = (start, end) => rows.filter(row => {
+      const date = playDay(row);
+      return !!date && (!start || date >= start) && (!end || date <= end);
+    });
+    const current = within(from, through);
+    const previous = precedingDates(from, through);
+    return previous ? { current, previous: within(...previous), label: 'prior period', priorDates: previous } : { current };
+  }
+  if (/^\d{4}$/.test(period)) {
+    const inYear = year => rows.filter(row => playDay(row).startsWith(year + '-'));
+    return { current: inYear(period), previous: inYear(Number(period) - 1), label: 'previous year' };
+  }
   if (period.includes('-')) {
     const inMonth = month => rows.filter(row => playDay(row).startsWith(month));
     return { current: inMonth(period), previous: inMonth(previousMonth(period)), label: 'previous month' };

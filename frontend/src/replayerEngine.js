@@ -1,5 +1,6 @@
 // Replayer engine — pure poker betting logic + playback frame derivation.
 // No React, no DOM.
+import { dealtIn } from './handFormat.js';
 
 // Seat order ALWAYS starts at the button (index 0), going clockwise:
 // BTN, SB, BB, then early→late. Labels chosen per table size.
@@ -12,6 +13,7 @@ const POS_BY_COUNT = {
   7: ['BTN', 'SB', 'BB', 'UTG', 'MP', 'HJ', 'CO'],
   8: ['BTN', 'SB', 'BB', 'UTG', 'UTG1', 'MP', 'HJ', 'CO'],
   9: ['BTN', 'SB', 'BB', 'UTG', 'UTG1', 'MP', 'LJ', 'HJ', 'CO'],
+  10: ['BTN', 'SB', 'BB', 'UTG', 'UTG1', 'UTG2', 'MP', 'LJ', 'HJ', 'CO'],
 };
 
 const STREET_NAMES = ['Preflop', 'Flop', 'Turn', 'River'];
@@ -22,6 +24,14 @@ function positionsForCount(n) {
 }
 function blindSeats(n) {
   return n === 2 ? { sb: 0, bb: 1 } : { sb: 1, bb: 2 };
+}
+
+// Keep action and payout indices stable when the export includes spectators.
+// If the button is vacant, position the button at the prior active seat.
+function dealtOrder(setup) {
+  const order = setup.seats.flatMap((seat, i) => dealtIn(seat) ? [i] : []);
+  if (order.length && order[0] !== 0) order.unshift(order.pop());
+  return order;
 }
 
 function postBlind(st, seat, amt) {
@@ -35,12 +45,14 @@ function postBlind(st, seat, amt) {
 
 function initState(setup) {
   const N = setup.seats.length;
+  const order = dealtOrder(setup);
   const st = {
     N,
+    button: order[0] ?? 0,
     stacks: setup.seats.map(s => Number(s.stack) || 0),
     committed: Array(N).fill(0),
     streetContrib: Array(N).fill(0),
-    folded: Array(N).fill(false),
+    folded: setup.seats.map(seat => !dealtIn(seat)),
     allin: Array(N).fill(false),
     acted: Array(N).fill(false),
     street: 0,
@@ -56,6 +68,7 @@ function initState(setup) {
   const ante = Number(setup.ante) || 0;
   if (antes || ante > 0) {
     for (let i = 0; i < N; i++) {
+      if (st.folded[i]) continue;
       const want = antes ? Number(antes[i]) || 0 : ante;
       if (want <= 0) continue;
       const a = Math.min(want, st.stacks[i]);
@@ -63,7 +76,13 @@ function initState(setup) {
       if (st.stacks[i] === 0) st.allin[i] = true;
     }
   }
-  const { sb, bb } = blindSeats(N);
+  if (order.length < 2) {
+    st.handOver = true;
+    st.nextSeat = null;
+    return st;
+  }
+  const blinds = blindSeats(order.length);
+  const sb = order[blinds.sb], bb = order[blinds.bb];
   postBlind(st, sb, Number(setup.sb) || 0);
   postBlind(st, bb, Number(setup.bb) || 0);
   st.toCall = Number(setup.bb) || 0;
@@ -210,7 +229,7 @@ function advanceStreet(st, _board) {
   st.toCall = 0;
   st.lastRaiseSize = 1;
   st.aggressor = null;
-  st.nextSeat = findNext(st, 0); // postflop: first live seat clockwise from button
+  st.nextSeat = findNext(st, st.button); // postflop: first live seat clockwise from button
 }
 
 function snapshot(st, meta) {
@@ -230,6 +249,10 @@ function snapshot(st, meta) {
 }
 
 function posLabel(setup, seat) {
+  if (setup.seats.some(s => !dealtIn(s))) {
+    const order = dealtOrder(setup);
+    return POS_BY_COUNT[order.length]?.[order.indexOf(seat)] || 'Out';
+  }
   return (setup.seats[seat] && setup.seats[seat].pos) || `P${seat + 1}`;
 }
 function nameOrPos(setup, seat) {
@@ -324,7 +347,7 @@ function liveState(setup, actions, board) {
 
 export const ReplayEngine = {
   POS_BY_COUNT, STREET_NAMES, STREET_BOARD,
-  positionsForCount, blindSeats,
+  positionsForCount, blindSeats, dealtOrder,
   initState, applyAction, advanceStreet, streetComplete,
   legalOptions, liveState, buildReplay,
   activeCount, liveActorCount, needsAction, findNext,

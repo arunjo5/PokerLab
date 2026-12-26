@@ -1,0 +1,8 @@
+.st-period-toggle { margin-left: auto; }
+.st-periods { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 14px; }
+.st-periods > div:first-child { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; margin-bottom: 8px; }
+.st-periods .st-table td:first-child { min-width: 105px; max-width: 30vw; white-space: normal; }
+@media (max-width: 500px) {
+  .st-period-toggle { margin-left: 0; flex-basis: 100%; }
+  .st-periods .dropdown { width: 100%; }
+}

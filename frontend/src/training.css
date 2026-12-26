@@ -67,7 +67,7 @@
 .tr-session-fields > :only-child { grid-column: 1 / -1; }
 .tr-session-fields { grid-template-columns: minmax(76px,.6fr) minmax(135px,1fr) minmax(168px,1.3fr); }
 .tr-field { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; font-size: 13px; color: var(--text-dim); min-width: 0; }
-.tr-field :is(select,input), .tr-select, .tr-percent input[type=number], .tr-bet input[type=number] {
+.tr-field :is(.dropdown,input), .tr-select, .tr-percent input[type=number], .tr-bet input[type=number] {
   font: inherit; color: var(--text); padding: 9px 12px; min-height: 42px; border: 1px solid var(--border-2); border-radius: 8px;
   font-size: 14px; background: var(--bg-elev); min-width: 0; max-width: 100%; width: 100%;
 }
@@ -247,7 +247,7 @@
   .tr-personal-mark { display: none; }
   .training h2 { font-size: 20px; }
   .tr-question, .tr-feedback, .tr-setup, .tr-decision { gap: 13px; }
-  .tr-field :is(input,select), .tr-select, .tr-bet input[type=number] { font-size: 16px; min-height: 44px; }
+  .tr-field :is(input,.dropdown), .tr-select, .tr-bet input[type=number] { font-size: 16px; min-height: 44px; }
   .tr-heading button, .training :is(.tr-toggles, .tr-bet, .tr-bank) button { min-height: 36px; }
   .tr-heading button { white-space: nowrap; }
   .tr-between:has(.tr-select) .tr-row, .tr-report-actions { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }

@@ -38,9 +38,7 @@
 /* Stats, including long labels in history imports. */
 .stats-controls { flex-wrap: wrap; max-width: 100%; }
 .stats-controls .st-menu-wrap, .stats-controls .st-menu-trigger { min-width: 0; max-width: min(300px, 100%); }
-.stats-controls select.stats-unit { color: var(--text); background-color: var(--bg-elev); }
-.st-menu { max-height: min(370px, 45dvh); overflow-y: auto; overscroll-behavior: contain; }
-.st-menu .st-menu-item { flex-shrink: 0; }
+.stats-controls .dropdown.stats-unit { color: var(--text); background-color: var(--bg-elev); }
 .st-scroll { overflow-x: auto; overscroll-behavior-inline: contain; }
 .st-chart svg { touch-action: pan-y; }
 .st-chart .st-chart-tip { z-index: 1; width: max-content; max-width: min(210px, 100%); white-space: normal; overflow-wrap: anywhere; }
@@ -99,7 +97,6 @@
   .stats-controls { width: 100%; }
   .stats-controls .st-menu-wrap { flex: 1 1 124px; }
   .stats-controls .st-menu-trigger { width: 100%; justify-content: space-between; }
-  .stats-controls .st-menu { left: 0; right: auto; min-width: 100%; width: min(320px, calc(100vw - 36px)); }
   .stats-controls .stats-unit { flex-basis: 100%; }
   .picker-range .rg-grid { gap: 2px; padding-inline: 7px; }
   .picker-range .rg-cell { font-size: clamp(8px, 2.35vw, 11px); letter-spacing: -0.04em; }

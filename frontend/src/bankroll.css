@@ -8,14 +8,14 @@
 .bk small { display: block; margin-top: 3px; }
 .bk dl, .bk dd, .bk p { margin: 0; }
 .bk .link-btn { display: inline-flex; align-items: center; gap: 5px; min-height: 38px; font-size: 13px; }
-.bk select, .bk input[type=search] {
+.bk .dropdown, .bk input[type=search] {
   min-height: 40px; min-width: 0; max-width: 100%; font: inherit; color: var(--text);
   border: 1px solid var(--border-2); border-radius: 8px; padding: 8px 12px; background-color: var(--bg-elev);
 }
 .stats-page .bk .stats-controls, .bk-row { display: flex; width: 100%; align-items: center; gap: 6px 12px; flex-wrap: wrap; }
 .bk-row { justify-content: space-between; }
 .bk .bk-filters { gap: 8px; }
-.bk-filters select { max-width: min(100%, 300px); }
+.bk-filters .dropdown { max-width: min(100%, 300px); }
 .bk-filters > span { color: var(--text-dim); margin-right: 6px; }
 .bk-up { color: var(--green); }
 .bk-down { color: var(--red); }
@@ -50,7 +50,7 @@
 }
 .bk-readout { font-size: 13px; gap: 6px; margin-bottom: 3px; }
 .bk-readout strong { font-size: 16px; }
-.bk-calendar .bk-row select { font-size: 13px; }
+.bk-calendar .bk-row .dropdown { font-size: 13px; }
 .bk-calendar .bk-row { min-height: 38px; }
 .bk-days {
   display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px;
@@ -117,8 +117,8 @@
 }
 @media (max-width: 550px) {
   .bk { gap: 12px; }
-  .bk select, .bk input[type=search], .bk-calendar .bk-row select { font-size: 16px; min-height: 44px; }
-  .bk-filters select { max-width: 100%; flex: auto; }
+  .bk .dropdown, .bk input[type=search], .bk-calendar .bk-row .dropdown { font-size: 16px; min-height: 44px; }
+  .bk-filters .dropdown { max-width: 100%; flex: auto; }
   .bk .link-btn, .bk-pages .btn { min-height: 42px; }
   .bk-chart .bk-row { gap: 2px 10px; }
   .bk-chart .bk-row h2 { font-size: 16px; }
@@ -132,6 +132,6 @@
 }
 @media (max-width: 385px) {
   .bk-totals > div { padding-inline: 10px; }
-  .bk-calendar .bk-row select { width: 100%; }
+  .bk-calendar .bk-row .dropdown { width: 100%; }
   .bk-chart .bk-row h2 { width: 100%; }
 }

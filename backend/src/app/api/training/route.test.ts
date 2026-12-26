@@ -8,7 +8,7 @@ const db = vi.hoisted(() => ({
   },
   trainingMistake: { findMany: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
   search: { count: vi.fn() },
-  $transaction: vi.fn(),
+  $transaction: vi.fn(), $executeRaw: vi.fn(),
 }))
 const auth = vi.hoisted(() => vi.fn())
 const getPlan = vi.hoisted(() => vi.fn())
@@ -68,20 +68,20 @@ describe('training data', () => {
     expect(db.$transaction).not.toHaveBeenCalled()
   })
 
-  it('shows only the last finished session and ten due-ordered items on Free', async () => {
+  it('shows five finished sessions and 25 due-ordered items on Free', async () => {
     sessions.aggregate.mockResolvedValue(usage(7))
     sessions.findMany.mockResolvedValue([{ summary }])
     bank.findMany.mockResolvedValue([{ item }])
     const response = await get()
     expect(response.headers.get('cache-control')).toBe('private, no-store')
     expect(await response.json()).toEqual({
-      plan: 'free', remaining: 3, history: [summary], bank: [item], nextCursor: null,
+      plan: 'free', remaining: 13, history: [summary], bank: [item], nextCursor: null,
     })
     expect(sessions.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { userId, finishedAt: { not: null } }, take: 1, orderBy: [{ finishedAt: 'desc' }, { id: 'desc' }],
+      where: { userId, finishedAt: { not: null }, summary: { not: expect.anything() } }, take: 5, orderBy: [{ finishedAt: 'desc' }, { id: 'desc' }],
     }))
     expect(bank.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { userId }, take: 10, orderBy: [{ dueAt: 'asc' }, { key: 'asc' }],
+      where: { userId }, take: 25, orderBy: [{ dueAt: 'asc' }, { key: 'asc' }],
     }))
   })
 
@@ -113,7 +113,7 @@ describe('training data', () => {
 describe('server-side training reservations', () => {
   it('shares the daily allowance across mixed and standalone sets', async () => {
     const daily = { ...start, mode: 'daily', count: 10 }
-    sessions.aggregate.mockResolvedValue(usage(2))
+    sessions.aggregate.mockResolvedValue(usage(12))
     expect((await post(daily)).status).toBe(409)
     expect((await post({ ...daily, count: 8, custom: true })).status).toBe(403)
     expect(sessions.create).not.toHaveBeenCalled()
@@ -125,7 +125,7 @@ describe('server-side training reservations', () => {
   })
 
   it('charges once per ID against the current UTC day, independent of client dates', async () => {
-    sessions.aggregate.mockResolvedValueOnce(usage(5)).mockResolvedValue(usage(10))
+    sessions.aggregate.mockResolvedValueOnce(usage(15)).mockResolvedValue(usage(20))
     const response = await post(start)
     expect(await response.json()).toEqual({ plan: 'free', remaining: 0 })
     const { gte, lt } = sessions.aggregate.mock.calls[0][0].where.startedAt
@@ -142,11 +142,11 @@ describe('server-side training reservations', () => {
   })
 
   it('checks the latest quota again after a race and stops retrying persistent conflicts', async () => {
-    sessions.aggregate.mockResolvedValueOnce(usage(3)).mockResolvedValue(usage(8))
+    sessions.aggregate.mockResolvedValueOnce(usage(3)).mockResolvedValue(usage(18))
     sessions.create.mockRejectedValueOnce({ code: 'P2034' })
     const response = await post(start)
     expect(response.status).toBe(409)
-    expect(await response.json()).toMatchObject({ remaining: 2, cap: 10, code: 'daily_limit' })
+    expect(await response.json()).toMatchObject({ remaining: 2, cap: 20, code: 'daily_limit' })
     expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' })
     expect(sessions.create).toHaveBeenCalledTimes(1)
     db.$transaction.mockClear().mockRejectedValue({ code: 'P2002' })
@@ -156,16 +156,16 @@ describe('server-side training reservations', () => {
 
   it('gates Pro content, custom settings, personal count and river previews', async () => {
     for (const mode of ['sizing', 'ranges', 'exploit', 'texture', 'personal', 'river']) {
-      const response = await post({ ...start, mode })
+      const response = await post({ ...start, mode, count: 6 })
       expect(response.status).toBe(403)
       expect(await response.json()).toMatchObject({ code: 'pro_required' })
     }
     expect((await post({ ...start, custom: true })).status).toBe(403)
     expect(sessions.create).not.toHaveBeenCalled()
-    expect(await (await post({ ...start, mode: 'river', count: 1 })).json()).toMatchObject({ remaining: 9 })
-    sessions.aggregate.mockResolvedValue(usage(10))
+    expect(await (await post({ ...start, mode: 'river', count: 1 })).json()).toMatchObject({ remaining: 19 })
+    sessions.aggregate.mockResolvedValue(usage(20))
     expect((await post({ ...start, mode: 'mistakes' })).status).toBe(409)
-    expect((await post({ ...start, mode: 'personal', count: 3 })).status).toBe(200)
+    expect((await post({ ...start, mode: 'personal', count: 5 })).status).toBe(200)
     expect(sessions.create.mock.lastCall[0].data.charged).toBe(0)
     getPlan.mockResolvedValue({ plan: 'pro' })
     expect(await (await post({ ...start, mode: 'exploit', custom: true, count: 100 })).json())
@@ -193,7 +193,7 @@ describe('training completion', () => {
   })
 
   it('gates daily exercises even when they produce no mistakes, and still validates each stored configuration', async () => {
-    sessions.findUnique.mockResolvedValue({ ...start, mode: 'daily', charged: 5 })
+    sessions.findUnique.mockResolvedValue({ ...start, mode: 'daily', charged: 6, count: 6 })
     const report = (label: string, count = 3) => {
       const row = { label, count, ms: 0, review: 0, graded: 0, correct: 0, solved: 0, evLoss: 0 }
       return {
@@ -202,7 +202,7 @@ describe('training completion', () => {
       }
     }
     for (const label of ['ranges', 'sizing', 'texture', 'exploit', 'river', 'personal']) {
-      const response = await post({ ...finish, summary: report(label, 4), changes: [] })
+      const response = await post({ ...finish, summary: report(label, 6), changes: [] })
       expect(response.status).toBe(403)
     }
     const custom = { ...item, ref: { ...item.ref, config: { ...config, difficulty: 'intermediate' } } }
@@ -278,10 +278,10 @@ describe('training completion', () => {
 
   it('caps the Free bank without pruning a downgraded Pro archive', async () => {
     sessions.findUnique.mockResolvedValue(start)
-    const existing = Array.from({ length: 11 }, (_, i) => ({ key: 'old-' + i }))
-    bank.findMany.mockResolvedValueOnce(existing.slice(0, 10)).mockResolvedValueOnce(existing)
+    const existing = Array.from({ length: 26 }, (_, i) => ({ key: 'old-' + i }))
+    bank.findMany.mockResolvedValueOnce(existing.slice(0, 25)).mockResolvedValueOnce(existing)
     await post(finish)
-    expect(bank.deleteMany.mock.lastCall[0].where.key.in).toEqual([item.key, 'solved', 'old-9'])
+    expect(bank.deleteMany.mock.lastCall[0].where.key.in).toEqual([item.key, 'solved', 'old-24'])
     await post(finish)
     expect(bank.deleteMany.mock.lastCall[0].where.key.in).toEqual([item.key, 'solved'])
     expect(bank.createMany).toHaveBeenCalledTimes(1)

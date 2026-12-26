@@ -8,11 +8,31 @@ export { broad as openRange, betting as facingRange };
 const unique = keys => [...new Set(keys)].filter(k => allKeys.has(k));
 const eps = 1e-8;
 
+// Illustrative postflop priors by starting table, before exposed cards are
+// removed. Keep ranges bounded so repeated river solves fit in a web worker.
+const short = { wide: broad, narrow: betting };
+const rangesByFormat = {
+  'short-handed': short,
+  'heads-up': {
+    wide: unique([...broad, ...'A8s A7s A6s A3s A2s K9s K8s K7s K6s K5s Q9s Q8s J9s J8s T8s 97s 86s 75s 64s 53s ATo A9o A8o A5o KTo QTo JTo T9o 98o'.split(' ')]),
+    narrow: unique([...betting, ...'ATs A9s A4s A3s KTs QTs T8s 97s 86s 75s 54s AJo ATo KJo QJo JTo'.split(' ')]),
+  },
+  'full-ring': {
+    wide: broad.filter(k => !['A9s', 'A4s', 'QTs', '54s', 'KJo', 'QJo'].includes(k)),
+    narrow: betting.filter(k => !['22', '33', '44', '65s', '76s', 'KQo'].includes(k)),
+  },
+};
+
+export function studyRanges(format) {
+  return rangesByFormat[format] || short;
+}
+
 export function trainingRanges(drill) {
   const cards = drill.seats?.[drill.hero]?.cards || [];
+  const { wide, narrow } = studyRanges(drill.format);
   return {
-    hero: unique([...(drill.heroRange || broad), cardsToKey(...cards)]),
-    villain: unique(drill.range || (drill.call ? betting : broad)),
+    hero: unique([...(drill.heroRange || wide), cardsToKey(...cards)]),
+    villain: unique(drill.range || (drill.call ? narrow : wide)),
   };
 }
 

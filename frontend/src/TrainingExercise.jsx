@@ -19,7 +19,8 @@ function Cards({ cards, label }) {
 // Always seat the trainee at the bottom and keep opponents clockwise.
 export function TrainingTable({ drill, preview = false }) {
   const { seats, hero, board, street, pot } = drill;
-  const full = seats.length >= 8;
+  const dealt = seats.flatMap((seat, i) => seat.sittingOut ? [] : [i]);
+  const full = dealt.length >= 8;
   return <div className={'tr-table' + (preview ? ' tr-preview' : '') + (full ? ' tr-full' : '')} aria-label="Poker table">
     <div className="tr-felt"/>
     <div className="tr-board">
@@ -27,8 +28,9 @@ export function TrainingTable({ drill, preview = false }) {
       {board.length > 0 && <Cards cards={board} label="Board"/>}
       <small>{titleCase(street)}</small>
     </div>
-    {seats.map((seat, i) => {
-      const angle = (i - hero) * 2 * Math.PI / seats.length;
+    {dealt.map((i, order) => {
+      const seat = seats[i];
+      const angle = (order - dealt.indexOf(hero)) * 2 * Math.PI / dealt.length;
       const x = 50 - Math.sin(angle) * 40, y = 50 + Math.cos(angle) * (full ? 37 : 35);
       const name = i === hero ? 'You' : seat.name && seat.name !== seat.pos ? seat.name : '';
       return <div key={i} style={{ left: x + '%', top: y + '%' }}

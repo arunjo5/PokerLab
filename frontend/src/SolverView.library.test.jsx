@@ -149,7 +149,7 @@ describe('saved solves panel visibility', () => {
     renderSolver({ '/api/solves': ok({ solves: [savedSolve(), savedSolve({ id: 's2', name: 'Turn probe' })] }) });
     await waitFor(() => expect(rows()).toHaveLength(2));
     expect(screen.getByText('Spot configuration')).toBeInTheDocument();
-    expect(panel().querySelector('.sv-field-hint').textContent).toBe('2 of 3');
+    expect(panel().querySelector('.sv-field-hint').textContent).toBe('2 of 10');
     expect(rows()[0].querySelector('.sv-saved-name').textContent).toBe('River jam');
   });
 

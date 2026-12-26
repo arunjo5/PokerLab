@@ -22,8 +22,8 @@ afterEach(() => {
 })
 
 describe('PLAN_LIMITS', () => {
-  it('caps free at 25 saves and pro at 5000', () => {
-    expect(PLAN_LIMITS).toEqual({ free: { saveCap: 25, shareLinks: 0, ranges: 3, solves: 3 }, pro: { saveCap: 5000, shareLinks: 500, ranges: 200, solves: 200 } })
+  it('caps free at 500 saves and pro at 5000', () => {
+    expect(PLAN_LIMITS).toEqual({ free: { saveCap: 500, shareLinks: 0, ranges: 10, solves: 10 }, pro: { saveCap: 5000, shareLinks: 500, ranges: 200, solves: 200 } })
   })
 })
 
@@ -66,7 +66,7 @@ describe('getPlan', () => {
 
   it('falls back to free when the row is gone', async () => {
     expect(await getPlan('u1')).toEqual({
-      plan: 'free', interval: null, expiresAt: null, saveCap: 25, limits: PLAN_LIMITS.free, hasCustomer: false,
+      plan: 'free', interval: null, expiresAt: null, saveCap: 500, limits: PLAN_LIMITS.free, hasCustomer: false,
     })
   })
 
@@ -105,7 +105,7 @@ describe('getPlan', () => {
       plan: 'free', planInterval: 'month', planExpiresAt: new Date(NOW + DAY), stripeCustomerId: 'cus_1',
     })
     expect(await getPlan('u1')).toEqual({
-      plan: 'free', interval: null, expiresAt: null, saveCap: 25, limits: PLAN_LIMITS.free, hasCustomer: true,
+      plan: 'free', interval: null, expiresAt: null, saveCap: 500, limits: PLAN_LIMITS.free, hasCustomer: true,
     })
   })
 
@@ -124,7 +124,7 @@ describe('getPlan', () => {
       plan: 'pro', planInterval: 'month', planExpiresAt: new Date(NOW - GRACE - 1), stripeCustomerId: 'cus_1',
     })
     expect(await getPlan('u1')).toEqual({
-      plan: 'free', interval: null, expiresAt: null, saveCap: 25, limits: PLAN_LIMITS.free, hasCustomer: true,
+      plan: 'free', interval: null, expiresAt: null, saveCap: 500, limits: PLAN_LIMITS.free, hasCustomer: true,
     })
   })
 })

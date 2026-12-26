@@ -49,11 +49,12 @@ function addGroup(map, label, row) {
 
 // Keep numerators and denominators until display. A one-hand session
 // should never carry the weight of a full set of 100.
-export function trainingWeeks(history) {
+function groupedTraining(history, byWeek) {
   const weeks = new Map(), seen = new Set();
   for (const session of history) {
-    const start = weekOf(session.at);
-    if (!Number.isFinite(start) || !session.count || (session.id && seen.has(session.id))) continue;
+    const weekStart = weekOf(session.at);
+    if (!Number.isFinite(weekStart) || !session.count || (session.id && seen.has(session.id))) continue;
+    const start = byWeek ? weekStart : 'all';
     seen.add(session.id);
     if (!weeks.has(start)) weeks.set(start, weeklyStats());
     const week = weeks.get(start);
@@ -78,6 +79,9 @@ export function trainingWeeks(history) {
   }
   return weeks;
 }
+
+export const trainingWeeks = history => groupedTraining(history, true);
+export const trainingTotals = history => groupedTraining(history, false).get('all');
 
 export function weeklyValue(week, metric) {
   if (!week?.count) return null;

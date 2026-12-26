@@ -1,3 +1,4 @@
+import { chooseOption } from './testDropdown.js';
 import { useState } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi, afterEach } from 'vitest';
@@ -27,7 +28,7 @@ function fixture({ pro = true, remaining = 10, before } = {}) {
     if (url === '/api/billing/status') return ok({ plan: data.plan, saved: 5, saveCap: pro ? 5000 : 25 });
     if (url.startsWith('/api/searches?')) return ok({ searches: [] });
     if (url === '/api/stats/review?sessions=1') return ok({ sessions: [{ id: 'fri', label: 'Friday', hands: rows.length }] });
-    if (url.startsWith('/api/stats/review?session=')) return ok({ hands: rows, previewLimit: pro ? null : 3 });
+    if (url.startsWith('/api/stats/review?session=')) return ok({ hands: rows, previewLimit: pro ? null : 5 });
     if (url.startsWith('/api/searches/')) return ok({ search: rows[0] });
     if (url !== '/api/training') return failure('Unexpected request');
     if (!opts.body) return ok({ ...data });
@@ -76,7 +77,7 @@ describe('Training workspace', () => {
     expect(button('Start training')).toBeDisabled();
     expect(writes).toEqual([]);
     field(/Stack \(bb\)/, '50');
-    field('Opponent', 'custom');
+    chooseOption(screen.getByLabelText('Opponent'), 'custom');
     field('Fold to bet', '60');
     expect(screen.getByText(/Calls 30%/)).toBeVisible();
     click('Start training');
@@ -91,7 +92,7 @@ describe('Training workspace', () => {
     await ready();
     click(/Pot odds/);
     field('Number of hands', '2');
-    field('Feedback', 'end');
+    chooseOption(screen.getByLabelText('Feedback'), 'end');
     click('Start training');
     await screen.findByText('Submit answer');
     // A typed fractional percentage must submit even when the slider is on a whole tick.
@@ -151,12 +152,12 @@ describe('Training workspace', () => {
     await screen.findByText('Submit answer');
     click('End session');
     click('Leave session');
-    expect(screen.getByText(/used today’s ten/)).toBeVisible();
+    expect(screen.getByText(/used today’s 20/)).toBeVisible();
     click(/Practice your hands/);
-    await screen.findByText('3 hands available');
+    await screen.findByText('5 hands available');
     click('Start practice');
     await screen.findByText('Submit answer');
-    expect(writes[1]).toMatchObject({ op: 'start', mode: 'personal', count: 3, custom: false });
+    expect(writes[1]).toMatchObject({ op: 'start', mode: 'personal', count: 5, custom: false });
     expect(screen.queryByText('As played')).toBeNull();
     expect(screen.getByLabelText(/cards hidden/)).toBeVisible();
     click('Call');
@@ -170,7 +171,7 @@ describe('Training workspace', () => {
     render(<Mount/>);
     await ready();
     click(/Pot odds/);
-    field('Time per hand', '10');
+    chooseOption(screen.getByLabelText('Time per hand'), '10');
     field('Number of hands', '1');
     click('Start training');
     await screen.findByText('Try later');
@@ -191,7 +192,7 @@ describe('Training workspace', () => {
     const { writes } = fixture({ pro: false });
     const temporary = { session: { id: 'current-temp' }, scan: { rows, report: screenSession(rows) }, stored: new Map() };
     render(<Mount initial={{ page: 'personal' }} temporary={temporary} isPro={false}/>);
-    await screen.findByText('3 hands available');
+    await screen.findByText('5 hands available');
     field('Number of hands', '1');
     click('Start practice');
     await screen.findByText('Submit answer');

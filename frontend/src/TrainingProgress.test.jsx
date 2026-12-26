@@ -1,3 +1,4 @@
+import { chooseOption } from './testDropdown.js';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { validOperation } from '../../backend/src/lib/training.ts';
@@ -69,17 +70,36 @@ describe('training progress', () => {
     expect(trendPoints(weeks, monday, 'river', 'accuracy').at(-1).value).toBeNull();
   });
 
-  it('shows the latest session on Free without exposing earlier weeks or EV', () => {
+  it('shows the last five sessions on Free, weighted by hand, without exposing weekly reports or EV', () => {
     const history = [submit([record('odds', yes), record('river', { loss: 1.23 })]).summary,
-      submit([record('equity', no)], [], now - WEEK, 'prior').summary];
+      ...Array.from({ length: 5 }, (_, i) => submit([record('equity', no)], [], now - (i + 1) * WEEK, 'prior-' + i).summary)];
     render(<TrainingProgress {...options} history={history} pro={false}/>);
-    expect(screen.getByRole('heading', { name: 'Last session' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Recent sessions' })).toBeInTheDocument();
+    expect(screen.getByText('1 of 5 graded')).toBeInTheDocument();
+    expect(screen.getByText('20%')).toBeInTheDocument();
+    const session = screen.getByRole('combobox', { name: 'Training session' });
+    expect(session).toHaveTextContent('Last 5 sessions');
+    chooseOption(session, 'prior-3');
+    expect(screen.getByText('0 of 1 graded')).toBeVisible();
+    expect(screen.queryByText('Pot odds')).toBeNull();
+    chooseOption(session, 'current');
     expect(screen.getByText('Pot odds')).toBeInTheDocument();
     expect(screen.queryByText('Equity vs. a hand')).not.toBeInTheDocument();
     expect(screen.queryByText(/1\.23 bb/)).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Weekly report' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'See Pro' }));
     expect(options.onUpgrade).toHaveBeenCalledOnce();
+  });
+
+  it('saves and identifies both heads-up drill types in decision reports', () => {
+    const body = submit([
+      record('preflop', {}, 0, { seats: 2, decision: 'vs3bet' }),
+      record('preflop', {}, 1, { seats: 2, decision: 'vsLimp' }),
+    ]);
+    expect(validOperation(body)).toBe(true);
+    render(<TrainingProgress {...options} history={[body.summary]}/>);
+    expect(screen.getByText('Button vs 3-bet')).toBeVisible();
+    expect(screen.getByText('Big blind vs limp')).toBeVisible();
   });
 
   it('supports interactive weekly reports, comparable EV and exercise filters', () => {
@@ -91,7 +111,7 @@ describe('training progress', () => {
     expect(screen.getByText('+100 pts vs. prior week')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'EV loss' }));
     expect(screen.getByRole('button', { name: /Dec 14, 2026, 0.20 bb per solve/ })).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Filter trends by exercise'), { target: { value: 'equity' } });
+    chooseOption(screen.getByLabelText('Filter trends by exercise'), 'equity');
     expect(screen.getByText(/No river estimates/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Accuracy' }));
     fireEvent.click(screen.getByRole('button', { name: /Dec 7, 2026, 0% accuracy/ }));
@@ -105,7 +125,7 @@ describe('training progress', () => {
     const history = [submit([record('odds', yes), record('equity', no)]).summary];
     const { rerender } = render(<TrainingProgress {...options} history={history}/>);
     fireEvent.click(screen.getByRole('button', { name: 'Edit weekly goal' }));
-    fireEvent.change(screen.getByLabelText('Focus'), { target: { value: 'odds' } });
+    chooseOption(screen.getByLabelText('Focus'), 'odds');
     fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '8' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save goal' }));
     expect(readStudyGoal('owner')).toEqual({ mode: 'odds', target: 8 });

@@ -1,6 +1,10 @@
 // Shared between the exercise picker, result sheet and spaced reviews.
 // The only reproducible inputs stored on the server are a seed and settings
 // or a reference to a hand the user already chose to save.
+export const FREE_HISTORY = 5;
+export const FREE_DAILY = 20;
+export const FREE_BANK = 25;
+
 export const modes = {
   preflop: { name: 'Preflop trainer', copy: 'Open, defend or 3-bet from each seat.', group: 'Preflop' },
   equity: { name: 'Equity trainer', copy: 'Estimate your equity against a hand or range.', group: 'Equity' },
@@ -92,6 +96,8 @@ function decisionType(drill) {
   if (drill.mode === 'equity') return drill.range ? 'equity-range' : 'equity-hand';
   if (['odds', 'texture', 'ranges', 'sizing'].includes(drill.mode)) return drill.mode;
   if (drill.street === 'preflop') {
+    if (drill.config?.decision === 'vs3bet') return 'vs-3bet';
+    if (drill.config?.decision === 'vsLimp') return 'vs-limp';
     if (!drill.seats.some(seat => seat.bet > 1)) return 'unraised';
     return drill.seats[drill.hero].pos === 'BB' ? 'bb-defense' : 'raised';
   }

@@ -10,6 +10,17 @@
 .ci-insights small, .ci-insights .ci-note { color: var(--text-soft); font-size: 13px; }
 .ci-insights .ci-gain { color: var(--green); }
 .ci-insights .ci-loss { color: var(--red); }
+.ci-rates, .ci-comparison { display: grid; gap: 16px; align-items: center; }
+.ci-rates { grid-template-columns: repeat(3, minmax(0,1fr)); margin: 16px 0; }
+.ci-rates strong { display: block; letter-spacing: -.035em; font-size: clamp(21px, 3vw, 28px); }
+.ci-comparison { grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)) 86px; padding: 14px 0; border-top: 1px solid var(--border); }
+.ci-comparison small { display: block; }
+.ci-insights .ci-periods { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 6px 0 14px; font-size: 13px; }
+@media (max-width: 680px) {
+  .ci-rates, .ci-comparison { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; }
+  .ci-comparison > :first-child { grid-column: 1 / -1; }
+  .ci-comparison > div:not(:first-child) { display: flex; flex-direction: column-reverse; align-self: start; }
+}
 .ci-insights .btn { min-height: 40px; font-size: 14px; }
 .ci-row, .ci-upgrade { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; }
 .ci-upgrade { padding: 16px 0; border-top: 1px solid var(--border); }

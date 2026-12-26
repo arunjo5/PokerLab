@@ -10,7 +10,7 @@
 .lp-panel dd { margin: 4px 0 0; font-size: clamp(18px,2vw,24px); font-weight: 550; letter-spacing: -.025em; }
 .lp-panel .lp-form { border-top: 1px solid var(--border); padding-top: 16px; }
 .lp-inputs label { display: grid; gap: 7px; flex: 1 1 230px; min-width: 0; }
-.lp-inputs :is(select,input) {
+.lp-inputs :is(.dropdown,input) {
   background-color: var(--bg-elev-2); border: 1px solid var(--border-2); border-radius: 9px;
   color: var(--text); width: 100%; min-width: 0; min-height: 42px; padding: 8px 12px; font: inherit; font-size: 15px;
 }
@@ -23,7 +23,7 @@
 .lp-dialog .lp-actions { justify-content: flex-end; }
 .lp-dialog .lp-remove, .lp-panel [role=alert], .lp-dialog [role=alert] { color: var(--red); }
 @media (max-width: 620px) {
-  .lp-inputs :is(select,input) { font-size: 16px; min-height: 44px; }
+  .lp-inputs :is(.dropdown,input) { font-size: 16px; min-height: 44px; }
   .lp-actions .btn { min-height: 44px; justify-content: center; }
   .lp-panel .lp-actions .btn { flex: 1 0 auto; }
   .lp-panel dl { grid-template-columns: repeat(2, minmax(0,1fr)); }

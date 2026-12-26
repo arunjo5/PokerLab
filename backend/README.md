@@ -1,6 +1,6 @@
 # PokerLab — Backend
 
-PokerLab’s Next.js API handles accounts, saved hands, ranges, solves, training progress, bankroll entries, and billing. The [frontend](../frontend/README.md) runs the poker engines and screens imported files in the browser.
+PokerLab’s Next.js API handles accounts, saved hands, ranges, solves, player profiles, training progress, bankroll entries, and billing. The [frontend](../frontend/README.md) runs the poker engines and screens imported files in the browser.
 
 ## Stack
 
@@ -32,6 +32,10 @@ GOOGLE_CLIENT_SECRET=""
 UPSTASH_REDIS_REST_URL=""
 UPSTASH_REDIS_REST_TOKEN=""
 
+# Optional hard limit on unique observed hands per account.
+# Leave empty for unlimited observation history.
+POKERLAB_MAX_OBSERVATIONS=""
+
 # Stripe Checkout needs the secret key and both price IDs.
 # Subscription updates also require the webhook signing secret.
 STRIPE_SECRET_KEY=""
@@ -50,7 +54,7 @@ npm run dev               # http://localhost:3000
 
 See [setup.md](./setup.md) for the full auth/DB walkthrough (Google OAuth, Neon, production).
 
-### Upgrading an existing database for training and bankroll
+### Upgrading an existing database
 
 Before deploying the API, confirm that `DATABASE_URL` targets the intended project, database and branch. Run these commands from `backend/`.
 
@@ -60,13 +64,15 @@ npx prisma db push
 npx prisma generate
 ```
 
-This adds `LedgerEntry` and, on installations without training, `TrainingSession` and `TrainingMistake`. Existing hands and accounts need no data conversion. If Prisma reports a destructive change, stop and check for unrelated schema drift. The build regenerates the client but does not update the database.
+Phase 5 adds played dates, private player directories, compact observations and training summaries. For a Phase 4 database you can instead apply [phase5.sql](prisma/phase5.sql) once with `psql -X -v ON_ERROR_STOP=1 -f prisma/phase5.sql` using the target database’s PG environment variables and regenerate the client. Old imports with no reliable play date stay undated until reimported. If Prisma reports a destructive change, stop and check for unrelated schema drift. The build regenerates the client but does not update the database.
 
 ## Scripts
 
 - `npm run dev` / `npm run build` / `npm run start`
 - `npm run lint` — next lint
 - `npm run test` — Vitest
+- `npm run test:postgres` — integration tests with `POKERLAB_TEST_DATABASE_URL` pointing to a local `pokerlab_phase5_test` database with the current schema
+- `npm run storage:report` — read-only database and table sizes, estimated row counts and average table bytes per account. The average includes indexes and fixed overhead. This measures a single database. Project-wide billing may include other storage.
 
 ## Structure
 
@@ -87,7 +93,9 @@ src/
 │   ├── api/share/                Pro short links: create + list, resolve/rename/delete one
 │   ├── api/ranges/               saved ranges (per-plan cap)
 │   ├── api/solves/               saved solver spots (per-plan cap)
-│   ├── api/stats/                session review, Pro hand stats and backfill
+│   ├── api/players/              personal identity links and tracking choices
+│   ├── api/observations/         deduplicated table observations
+│   ├── api/stats/                session review, hand stats and Pro backfill
 │   ├── api/bankroll/             account ledger summaries
 │   ├── api/training/             exercise reservations, results and mistake bank
 │   ├── layout.tsx · page.tsx · providers.tsx · theme.ts
@@ -117,19 +125,21 @@ Prisma models in `prisma/schema.prisma`:
 
 - `User` — account, plan, and Stripe customer/subscription fields
 - `Account` · `Session` · `VerificationToken` — Auth.js tables
-- `Search` — saved calculator scenarios and replays. The unique `(userId, handId)` pair prevents duplicate imports. The default limits are 25 hands on Free and 5,000 on Pro.
+- `Search` — saved calculator scenarios and replays. The unique `(userId, handId)` pair prevents duplicate imports. The default limits are 500 hands on Free and 5,000 on Pro.
+- `PlayerDirectory` · `Observation` — private profile links and compact counters per deal. Reimporting a hand can fill a missing date without counting the same deal twice.
+- `TrainingMonth` — older Free reports grouped by month and exercise type
 - `ShareLink` — Pro short links keyed by a public `code`
 - `SavedRange` · `SavedSolve` — the per-account library, each capped by plan
 - `LedgerEntry` — a ledger summary identified by account and opaque key. A saved session ID can link to one ledger per account. Deleting the account removes its ledgers. The ledger and replay library have independent lifetimes.
 - `TrainingSession` — exercise reservations and completed score summaries, keyed by account and run ID
-- `TrainingMistake` — due dates and exercise references, keyed by account and exercise. Deleting a saved hand removes its linked exercises. Deleting the account removes both training tables' rows for that user.
+- `TrainingMistake` — due dates and exercise references, keyed by account and exercise. Deleting a saved hand removes its linked exercises. Account deletion removes all training and profile data.
 
 ## API
 
 - `GET /api/health` — the daily cron checks the database and exercises the rate limiter, which can fall back to memory
 - `POST /api/auth/signup` — create a username/password account
 - `POST /api/recovery` — issue or redeem a one-time code for a username/password account
-- `GET /api/searches` — list saved hands, newest first, in pages (`?limit=60&cursor=<id>`, `?starred=1`); rows are previews, so range key lists and replay action logs are omitted
+- `GET /api/searches` — list saved hands by play date, undated saves last, in pages (`?limit=60&cursor=<id>`, `?starred=1`); rows are previews, so range key lists and replay action logs are omitted
 - `GET /api/searches/[id]` — the full saved hand
 - `DELETE /api/searches` — delete every non-favorite
 - `POST /api/searches` — save a hand (prunes least-recently-used non-favorites past the per-user cap)
@@ -149,9 +159,11 @@ Prisma models in `prisma/schema.prisma`:
 - `PATCH /api/ranges/[id]` · `DELETE /api/ranges/[id]` — rename or replace keys / delete
 - `GET /api/solves` · `POST /api/solves` — list / save a solver spot (`{ name, config, summary }`)
 - `PATCH /api/solves/[id]` · `DELETE /api/solves/[id]` — rename / delete
-- `GET /api/stats/hands` — saved replays and hand stats for Pro, up to 100 per page. Missing or outdated stats include a full replay for recalculation.
+- `GET /api/players` · `POST /api/players` — read profiles or use `identify`, `link`, `rename`, `merge`, `unlink` or `track`. Free can track three opponents.
+- `GET /api/observations` · `POST /api/observations` — fetch up to 500 deals per page (optional `sessionId` and `cursor`) or record up to 250 observations per request. No hole cards or action logs are stored here. `POKERLAB_MAX_OBSERVATIONS` optionally sets a positive integer limit per account. A batch exceeding that limit after deduplication returns `409 observation_limit`. Existing observations and prior successful batches survive. Repeated batches are safe to retry. This does not limit browser screening or the hand library.
+- `GET /api/stats/hands` — basic saved hand stats on Free and full results on Pro, up to 100 per page. Missing or outdated stats include a full replay for recalculation.
 - `POST /api/stats/backfill` — store client-computed stats on older imported hands (Pro)
-- `GET /api/stats/review?sessions=1` — list saved imports, most recently saved first. Use `/api/stats/review` to page through saved replays or add `?session=<id>` for one session. The browser screens the hands and shows up to three key hands on Free or all on Pro.
+- `GET /api/stats/review?sessions=1` — list saved imports, most recently played first. Use `/api/stats/review` to page through saved replays or add `?session=<id>` for one session. The browser screens the hands and shows up to five key hands on Free or all on Pro.
 - `PATCH /api/stats/review` — set or clear a player's flag using `{ id, hero, flagged }`. Updates only that seat in the owned replay's `reviewFlags` JSON. No schema migration is required.
 - `GET /api/training` · `POST /api/training` — signed-in training progress and practice sessions.
 
@@ -169,11 +181,11 @@ The API returns `403` for Free writes with opponent data and `409` for duplicate
 
 ### Training
 
-`GET /api/training` returns `{ plan, remaining, history, bank, nextCursor }`. History lists completed runs newest first. The bank lists the earliest due exercises first. Free shows the latest result and up to ten bank entries. Pro has no daily limit (`remaining: null`). On Pro, append both arrays from each response and pass `nextCursor` as `?cursor=` until it is null. A page holds up to 50 summaries and 500 bank entries.
+`GET /api/training` returns `{ plan, remaining, history, bank, nextCursor }`. History lists completed runs newest first. The bank lists the earliest due exercises first. Free shows the five latest reports and up to 25 bank entries. Older Free results are summarized by month and mode. Pro has no daily limit (`remaining: null`). On Pro, append both arrays from each response and pass `nextCursor` as `?cursor=` until it is null. A page holds up to 50 summaries and 500 bank entries.
 
 Send same-origin JSON to `POST /api/training` (256 KiB maximum). Successful responses include `{ plan, remaining }`.
 
-- `{ op: "start", id, mode, count, custom }` reserves 1–100 exercises. Generate a unique ID per run and reuse it for retries. Free includes ten exercises per UTC day across preflop, equity, odds, river previews (one per run) and mistake practice. Personal practice has a separate three-hand limit per Free run. Sizing, ranges, exploit, texture and custom settings require Pro. A reservation counts at start, even if the player stops early.
+- `{ op: "start", id, mode, count, custom }` reserves 1–100 exercises. Generate a unique ID per run and reuse it for retries. Free includes 20 exercises per UTC day across preflop, equity, odds, river previews (one per run) and mistake practice. Personal practice has a separate five-hand limit per Free run. Sizing, ranges, exploit, texture and custom settings require Pro. A reservation counts at start, even if the player stops early.
 - `{ op: "finish", id, summary, changes }` completes the reserved run once. The summary includes counts, time, EV loss and breakdowns by street and position. Each `{ key, item }` schedules a mistake or removes it when `item` is null. The summary and bank changes commit together. A retry cannot recreate a previously removed item. The bank keeps generation settings and a seed or a reference to an owned saved replay. Temporary hands, cards and action logs stay out of training storage.
 - `{ op: "remove", key }` deletes one bank entry for the signed-in account.
 

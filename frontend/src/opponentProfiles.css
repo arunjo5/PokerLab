@@ -122,3 +122,13 @@
   .op-block thead, .op-metrics > div > span { font-size: 12px; }
   .op-block td small { font-size: 11px; }
 }
+
+.op-focus .op-direct {
+  display:flex; align-items:center; gap:8px; min-height:44px; padding-block:5px;
+  color:var(--text-dim); font-size:13px; text-wrap:balance; cursor:pointer;
+}
+.op-direct input { margin:0; width:16px; height:16px; flex:none; accent-color:var(--gold); cursor:pointer; }
+@media (min-width:601px) {
+  .op-focus:has(.op-direct) { grid-template-columns:minmax(0,1fr) 262px; }
+  .op-focus .op-direct { justify-content:center; }
+}

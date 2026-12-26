@@ -1,12 +1,13 @@
+import { Dropdown } from './Dropdown.jsx';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, ChartNoAxesColumn, Club, Crosshair, Diamond, Grid3X3,
   Layers, LockKeyhole, Percent, Play, SlidersHorizontal, Spade } from 'lucide-react';
 import { ReplayEngine } from './replayerEngine.js';
-import { loadStatsHands } from './statsHands.js';
-import { aggregateOpponents, sessionName } from './sessionStats.js';
+import { loadOpponentReads } from './opponentReads.js';
+import { sessionName } from './sessionStats.js';
 import { reviewPlayers, sessionHands, sessionIndex } from './reviewSession.js';
 import { screenRows } from './sessionScreen.js';
-import { modes, defaults, profiles, ratesFor, estimatedRates, countLabel, titleCase } from './training.js';
+import { modes, defaults, profiles, ratesFor, estimatedRates, countLabel, titleCase, FREE_DAILY } from './training.js';
 import { exercise, makeSet, personalSet } from './trainingDrills.js';
 import { TrainingTable } from './TrainingExercise.jsx';
 
@@ -15,12 +16,12 @@ const icons = { preflop: Spade, equity: ChartNoAxesColumn, odds: Percent, river:
 
 function Select({ title, value, options, change }) {
   return <label className="tr-field">{title}
-    <select value={value} onChange={e => change(e.target.value)}>
+    <Dropdown aria-label={title} value={value} onChange={e => change(e.target.value)}>
       {options.map(option => {
         const [v, label] = Array.isArray(option) ? option : [option, titleCase(option)];
         return <option key={v} value={v}>{label}</option>;
       })}
-    </select>
+    </Dropdown>
   </label>;
 }
 
@@ -30,8 +31,8 @@ function Observed({ account, select }) {
   const [index, setIndex] = useState('');
   useEffect(() => {
     let active = true;
-    loadStatsHands(account).then(items => {
-      if (active) setList(aggregateOpponents(items).filter(r => r.betOpp + r.faced >= 20));
+    loadOpponentReads(account).then(items => {
+      if (active) setList(items.filter(r => r.betOpp + r.faced >= 20));
     }).catch(() => { if (active) setError('Could not load saved opponent data. Try another profile.'); });
     return () => { active = false; };
   }, [account]);
@@ -75,8 +76,9 @@ function Opponents({ config, edit, account, observed, setObserved }) {
 
 function Options({ mode, config, edit }) {
   const pre = mode === 'preflop';
+  const headsUp = pre && config.seats === 2;
   const seats = ReplayEngine.positionsForCount(config.seats);
-  const forced = pre && ['UTG', 'BB', ...(config.seats === 2 ? ['BTN'] : [])].includes(config.position);
+  const forced = pre && !headsUp && ['UTG', 'BB'].includes(config.position);
   return <>
     <Select title="Difficulty" value={config.difficulty} options={['basic', 'intermediate', 'advanced']}
       change={difficulty => edit({ difficulty })}/>
@@ -94,7 +96,10 @@ function Options({ mode, config, edit }) {
         change={street => edit({ street })}/>}
     {!forced && ['preflop', 'river', 'exploit'].includes(mode) &&
       <Select title="Decision" value={config.decision}
-        options={['any', ['facing', pre ? 'Facing an open' : 'Facing a bet'], ['leading', pre ? 'First in' : 'First to act']]}
+        options={headsUp ? ['any',
+          ...(config.position === 'BB' ? [] : [['leading', 'Button first in'], ['vs3bet', 'Facing a 3-bet']]),
+          ...(config.position === 'BTN' ? [] : [['facing', 'Facing an open'], ['vsLimp', 'Facing a limp']]),
+        ] : ['any', ['facing', pre ? 'Facing an open' : 'Facing a bet'], ['leading', pre ? 'First in' : 'First to act']]}
         change={decision => edit({ decision })}/>}
   </>;
 }
@@ -145,7 +150,7 @@ function Setup({ account, mode, start, pro, remaining, upgrade, busy }) {
       <p>Pro includes {modes[mode].name.toLowerCase()}, custom training sessions and solver feedback on supported rivers.</p>
       <button className="btn btn-primary tr-wide" onClick={upgrade}>See Pro <ArrowRight size={16}/></button>
     </> : !limit ? <>
-      <p>You’ve used today’s ten exercises. The next set opens at midnight UTC. You can still practice the top three hands in your own sessions.</p>
+      <p>You’ve used today’s {FREE_DAILY} exercises. The next set opens at midnight UTC. You can still practice the top five hands in your own sessions.</p>
       <button className="btn btn-primary tr-wide" onClick={upgrade}>See Pro</button>
     </> : <>
       {custom && <div className="tr-fields"><Options mode={mode} config={config} edit={edit}/></div>}
@@ -263,7 +268,7 @@ export function PersonalSetup({ source, temporary, pro, start, busy, onImport, n
       entries.length > 0 && <>
         <div className="tr-between">
           <strong>{countLabel(entries.length)} available</strong>
-          {!pro && <button className="tr-text" onClick={() => navigate('plans')}>Top three on Free · See Pro</button>}
+          {!pro && <button className="tr-text" onClick={() => navigate('plans')}>Top five on Free · See Pro</button>}
         </div>
         {entries.length > 100 && <Select title="Practice set" value={offset}
           options={Array.from({ length: Math.ceil(entries.length / 100) }, (_, i) =>

@@ -1,3 +1,4 @@
+import { handDate } from './historyDates.js';
 import { parseCsv } from './pokernowCsv.js';
 import { isHoldemDeal } from './pokernowImport.js';
 import { unitFor } from './reviewSession.js';
@@ -58,7 +59,7 @@ function summarize(stints) {
   }
   const complete = stints.every(s => s.start && s.end);
   return {
-    ...totals,
+    ...totals, stints,
     start: first.start ? new Date(first.start).toISOString() : null,
     end: stints.every(s => s.end) ? new Date(Math.max(...stints.map(s => s.end))).toISOString() : null,
     minutes: complete && ms > 0 ? ms / 60000 : null,
@@ -123,10 +124,22 @@ function tableId(name) {
   return name?.match(/^poker[_ -]?now[_ -](?:log|ledger|hand[_ -]?history|replay)[_-]([A-Za-z0-9_-]+?)(?: \(\d+\))?\.(?:json|txt|csv)$/i)?.[1];
 }
 
-function handTime(h) {
-  const at = h.startedAt ?? h.createdAt ?? h.at ?? h.events?.[0]?.at;
-  if (typeof at === 'number') return at < 1e12 ? at * 1000 : at;
-  return timestamp(at);
+// Combine aliases only after an explicit match. Keep the original stints so
+// gaps between devices never count toward hourly results.
+export function linkedLedger(ledger, members) {
+  if (!ledger || !members?.size) return ledger;
+  const groups = new Map();
+  for (const p of ledger.players) {
+    const member = members.get(String(p.id));
+    const group = member?.group || p.id;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(p);
+  }
+  return { ...ledger, players: Array.from(groups.values(), rows => {
+    const totals = summarize(rows.flatMap(p => p.stints));
+    const member = members.get(String(totals.id));
+    return { ...totals, ids: rows.map(p => p.id), name: member?.name || totals.name };
+  }) };
 }
 
 export function matchLedger(log, ledger) {
@@ -138,7 +151,7 @@ export function matchLedger(log, ledger) {
   for (const h of log.rawHands) {
     if (!isHoldemDeal(h)) continue;
     units.add(unitFor({ setup: { cents: h.cents !== false, currency: h.currency } }));
-    const at = handTime(h);
+    const at = Date.parse(handDate(h));
     if (!Number.isFinite(at)) continue;
     for (const p of h.players) {
       if (!p) continue;
@@ -147,7 +160,7 @@ export function matchLedger(log, ledger) {
     }
   }
   if (units.size > 1) return { error: 'Choose a log with a single currency or chip unit.' };
-  const ids = new Map(ledger.players.map(p => [p.id, p]));
+  const ids = new Map(ledger.players.flatMap(p => (p.ids || [p.id]).map(id => [id, p])));
   let found = false;
   const matches = [];
   for (const p of log.players) {
@@ -156,6 +169,8 @@ export function matchLedger(log, ledger) {
     found = true;
     const span = times.get(p.id);
     if (span && ((seat.end && span.min > Date.parse(seat.end)) || (seat.start && span.max < Date.parse(seat.start)))) continue;
+    const prior = matches.find(row => row.id === seat.id);
+    if (prior) { prior.count += p.count; continue; }
     matches.push({ ...seat, logId: p.id, count: p.count, verified: !!((table && ledgerTable) || (span && seat.start && seat.end)) });
   }
   if (!matches.length) return { error: found ? 'Session times do not overlap.' : 'No player IDs match between these files.' };

@@ -1,5 +1,6 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { SuitGlyph, SUIT_RED } from './Cards.jsx';
+import { HistoryFilters, filterHistory } from './HistoryFilters.jsx';
 import { useFlash } from './hooks.js';
 
 function relTime(d) {
@@ -53,7 +54,9 @@ function HistoryRow({ item, onLoad, onToggleFavorite, onDelete }) {
               </>
             )}
           </div>
-          <span className="hist-time">{relTime(new Date(item.ts))}</span>
+          <span className="hist-time" title={item.importedAt ? 'Added ' + new Date(item.importedAt).toLocaleString() : undefined}>
+            {isReplay && (item.playedAt ? 'Played ' : 'Added ')}{item.playedAt ? item.playedAt.slice(0,10) : relTime(new Date(item.ts))}
+          </span>
         </div>
         <div className="hist-row-cards">
           {heroCards && heroCards.length > 0 && (
@@ -218,6 +221,7 @@ export function HistoryDrawer({
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
+  const [dates, setDates] = useState({});
   const showLinks = Array.isArray(links);
   // the tab can vanish mid-view (free user deleting their last link)
   useEffect(() => { if (!showLinks && filter === 'links') setFilter('all'); }, [showLinks, filter]);
@@ -233,7 +237,8 @@ export function HistoryDrawer({
   const keyword = query.trim().toLowerCase();
   const [paused, setPaused] = useState(false);
   const [visible, setVisible] = useState(60);
-  const searching = inline && open && keyword && filter !== 'links' && hasMore && !error && !loading;
+  const filtering = keyword || dates.period || dates.format;
+  const searching = inline && open && filtering && filter !== 'links' && hasMore && !error && !loading;
   useEffect(() => {
     if (!searching || loadingMore || paused) return;
     const timer = setTimeout(async () => {
@@ -245,12 +250,12 @@ export function HistoryDrawer({
     setVisible(60);
     setPaused(false);
     setConfirmingClear(false);
-  }, [keyword, filter]);
+  }, [keyword, filter, dates]);
   if (!open) return null;
 
   const total = hasMore || loading ? Math.max(saved || 0, history.length) : history.length;
   const starredCount = history.filter(h => h.starred).length;
-  const list = history.filter(h => {
+  const list = filterHistory(history, dates).filter(h => {
     if (filter === 'starred' && !h.starred) return false;
     if (!keyword) return true;
     const names = h.replay?.setup?.seats?.map(s => s?.name) || h.playerNames || [];
@@ -298,7 +303,7 @@ export function HistoryDrawer({
               Links<span className="drawer-tab-count">{links.length}</span>
             </button>
           )}
-          {history.length > 0 && filter === 'all' && !keyword && (
+          {history.length > 0 && filter === 'all' && !filtering && (
             confirmingClear ? (
               <span className="drawer-clear-confirm">
                 <span className="drawer-clear-q">Clear all unfavorited hands?</span>
@@ -319,6 +324,7 @@ export function HistoryDrawer({
           )}
         </div>
 
+        {inline && filter !== 'links' && (total > 0 || filtering) && <HistoryFilters value={dates} change={setDates}/>}
         {inline && filter !== 'links' && <input type="search" className="library-search share-link" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search by hand, player or card" aria-label="Search hand history"/>}
         <div className="drawer-body">
           {showLinks && filter === 'links' ? (
@@ -350,7 +356,7 @@ export function HistoryDrawer({
               <div className="drawer-empty-title">Couldn't load history</div>
               <div className="drawer-empty-sub">{error}</div>
             </div>
-          ) : list.length === 0 && keyword ? (
+          ) : list.length === 0 && filtering ? (
             !hasMore && <div className="drawer-empty">No matching hands.</div>
           ) : list.length === 0 ? (
             <div className="drawer-empty">
@@ -389,7 +395,7 @@ export function HistoryDrawer({
           {filter !== 'links' && !error && !loading && (
             inline && list.length > visible
               ? <button className="btn btn-ghost drawer-more" onClick={() => setVisible(n => n + 60)}>Show more</button>
-              : filter === 'all' && hasMore && !keyword && list.length > 0 &&
+              : filter === 'all' && hasMore && !filtering && list.length > 0 &&
                 <button className="btn btn-ghost drawer-more" onClick={() => onLoadMore()} disabled={loadingMore}>
                   {loadingMore ? 'Loading…' : 'Load more'}
                 </button>

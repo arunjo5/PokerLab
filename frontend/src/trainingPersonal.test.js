@@ -2,12 +2,26 @@ import { describe, expect, it } from 'vitest';
 import { exampleReplay } from './playgroundExample.js';
 import { screenSession } from './reviewSession.js';
 import { personalDrill, gradePersonal } from './trainingPersonal.js';
+import { personalSet } from './trainingDrills.js';
 
 function reviewed(hero, replay = exampleReplay) {
   return screenSession([{ id: 'r1', replay: { ...replay, hero } }]).hands[0];
 }
 
 describe('personal practice', () => {
+  it('keeps the tenth seat addressable when other seats are sitting out', () => {
+    const setup = {
+      ...exampleReplay.setup,
+      seats: [exampleReplay.setup.seats[0], ...Array(8).fill({ stack: 100, sittingOut: true }), exampleReplay.setup.seats[1]],
+    };
+    const actions = exampleReplay.actions.map(a => ({ ...a, seat: a.seat ? 9 : 0 }));
+    const row = reviewed(9, { ...exampleReplay, setup, actions });
+    const [entry] = personalSet([row], true);
+    expect(entry.ref.hero).toBe(9);
+    expect(entry.drill.format).toBe('heads-up');
+    expect(entry.drill.seats.filter(seat => !seat.sittingOut).map(s => s.pos)).toEqual(['BTN', 'BB']);
+  });
+
   it('reconstructs the selected decision with only public cards and prior actions', () => {
     const row = reviewed(0);
     const decision = row.decisions.find(d => d.street === 1);
