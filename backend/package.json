@@ -8,6 +8,8 @@
     "start": "next start",
     "lint": "next lint",
     "test": "vitest run",
+    "test:postgres": "vitest run --config vitest.postgres.config.ts",
+    "storage:report": "node scripts/storage-report.mjs",
     "postinstall": "prisma generate"
   },
   "dependencies": {

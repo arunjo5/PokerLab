@@ -85,7 +85,7 @@ const planOf = () => JSON.parse(screen.getByTestId('plan').textContent);
 const lastOf = () => screen.getByTestId('last').textContent;
 const who = () => screen.getByTestId('user').textContent;
 const click = async (label) => { await act(async () => { fireEvent.click(screen.getByText(label)); }); };
-const EMPTY_PLAN = { plan: 'free', interval: null, expiresAt: null, saveCap: 25, saved: 0, hasCustomer: false, billingEnabled: false, limits: DEFAULT_LIMITS };
+const EMPTY_PLAN = { plan: 'free', interval: null, expiresAt: null, saveCap: 500, saved: 0, hasCustomer: false, billingEnabled: false, limits: DEFAULT_LIMITS };
 
 function fillAndSubmit({ username = 'tim', password = 'test' } = {}) {
   fireEvent.change(screen.getByLabelText('Username'), { target: { value: username } });

@@ -223,7 +223,7 @@ describe('searches GET', () => {
     await GET()
     expect((prisma.search.findMany as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({
       where: { userId: 'user1' },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      orderBy: [{ playedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
       take: 61,
     })
   })
@@ -407,7 +407,7 @@ describe('searches GET paging', () => {
   it('selects only the preview columns', async () => {
     await GET(getReq() as never)
     expect(listArg().select).toEqual({
-      id: true, name: true, favorite: true, isReplay: true, createdAt: true, lastAccessedAt: true,
+      id: true, name: true, favorite: true, isReplay: true, createdAt: true, playedAt: true, lastAccessedAt: true,
       board: true, odds: true, playerNames: true, scenario: true, players: true, replay: true,
     })
   })
@@ -472,7 +472,7 @@ describe('searches GET previews', () => {
         sb: 50, bb: 100, ante: 0, cents: true,
         seats: [
           { name: 'p0', pos: 'BTN', stack: 10000, cards: [{ v: 'A', s: 's' }, { v: 'K', s: 'd' }] },
-          { name: 'p1', pos: 'BB', stack: 9000, cards: null },
+          { name: 'p1', pos: 'BB', stack: 9000, cards: null, sittingOut: true },
         ],
       },
       actions: [1, 2, 3, 4],
@@ -488,12 +488,28 @@ describe('searches GET previews', () => {
         sb: 50, bb: 100,
         seats: [
           { name: 'p0', pos: 'BTN', cards: [{ v: 'A', s: 's' }, { v: 'K', s: 'd' }] },
-          { name: 'p1', pos: 'BB', cards: null },
+          { name: 'p1', pos: 'BB', cards: null, sittingOut: true },
         ],
       },
       board: [{ v: 'J', s: 'h' }],
       actionCount: 4,
     })
+  })
+
+  it('preserves seat zero, absent heroes and explicit nulls without sharing the roster', async () => {
+    for (const [replay, expected] of [
+      [{ hero: 0 }, { hero: 0 }],
+      [{ hero: 1, roster: [1, 0], heroAbsent: false }, { hero: 1, heroAbsent: false }],
+      [{ hero: null }, { hero: null }],
+      [{ hero: null, heroAbsent: true }, { hero: null, heroAbsent: true }],
+      [{ heroAbsent: true }, { hero: null, heroAbsent: true }],
+      [{ roster: [1, 0] }, { hero: null }],
+    ]) {
+      const out = await preview({ isReplay: true, replay })
+      expect(out.replay).toEqual({
+        slim: true, setup: { seats: [] }, board: [], actionCount: 0, ...expected,
+      })
+    }
   })
 
   it('tolerates a replay with no setup, seats, board or actions', async () => {
@@ -525,6 +541,7 @@ describe('searches GET previews', () => {
     })
     expect(out).toEqual({
       id: 'p1', name: 'spot', favorite: true, isReplay: false,
+      importedAt: '2024-03-01T00:00:00.000Z', playedAt: null,
       createdAt: '2024-03-01T00:00:00.000Z', lastAccessedAt: '2024-03-02T00:00:00.000Z',
       board: [{ v: 'Q', s: 'd' }], odds: { 0: { win: 61.2 } }, playerNames: ['Hero', null],
       scenario: '~Co', players: [], replay: null,

@@ -7,9 +7,12 @@ const ACT_TYPES = ['fold', 'check', 'call', 'bet', 'raise'];
 const ACT_CODE = { fold: 0, check: 1, call: 2, bet: 3, raise: 4 };
 
 export function encodeReplay(hand, { hideNames = false } = {}) {
+  // A linked player may be displayed under a private, owner-assigned name.
+  // Redact before compression, including for direct (non-shortened) URLs.
+  const anonymous = hideNames || hand.observationKey || hand.refs?.some?.(Boolean);
   const s = hand.setup || {};
   const st = (s.seats || []).map((seat) => {
-    const t = [hideNames ? '' : seat.name || '', seat.stack || 0];
+    const t = [anonymous ? '' : seat.name || '', seat.stack || 0];
     if (seat.cards && seat.cards.length === 2) {
       t.push(cardToId(seat.cards[0]), cardToId(seat.cards[1]));
     }

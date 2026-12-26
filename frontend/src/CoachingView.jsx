@@ -1,4 +1,7 @@
-import { useEffect, useState } from 'react';
+import { HistoryFilters, filterHistory } from './HistoryFilters.jsx';
+import { PlayerManager, usePlayers } from './PlayerManager.jsx';
+import { Dropdown } from './Dropdown.jsx';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, RefreshCw, Upload } from 'lucide-react';
 import { apiCall } from './api.js';
 import { AnalyticsNav } from './Site.jsx';
@@ -49,18 +52,24 @@ function Message({ title, children, action, onClick }) {
   return <section className="stats-empty">
     <h2 className="stats-empty-title">{title}</h2>
     <p className="stats-empty-sub">{children}</p>
-    <button className="btn" onClick={onClick}>{action}</button>
+    {action && <button className="btn" onClick={onClick}>{action}</button>}
   </section>;
 }
 
-export default function CoachingView({ header, view, account, pro, selection, update, navigate, onImport, savedImports,
+export default function CoachingView({ header, view, account, pro, selection, update, navigate, onImport, savedImports, playerCache,
   onPractice, trainingActive, onReplay, onSolver }) {
   const profiles = view === 'opponents';
-  const { groups, paid, count, error, reload } = useSavedImports(account, pro, !profiles || pro, savedImports);
-  const unit = groups?.has(selection.unit) ? selection.unit : groups?.keys().next().value;
-  const rows = groups?.get(unit);
+  const { groups, paid, count, error, reload } = useSavedImports(account, pro, true, savedImports);
+  const people = usePlayers(account, pro, profiles, playerCache);
+  const units = [...new Set([...(groups?.keys() || []), ...(profiles && people.archive || []).map(h => h.unit || '$')])];
+  const unit = units.includes(selection.unit) ? selection.unit : units[0];
+  const rows = useMemo(() => groups && filterHistory(groups.get(unit) || [], selection.filters), [groups, unit, selection.filters]);
+  const archive = useMemo(() => filterHistory(people.archive?.filter(h => (h.unit || '$') === unit), selection.filters),
+    [people.archive, unit, selection.filters]);
   const { result, error: analysisError } = useAnalysis(profiles ? null : rows, paid);
-  const denied = profiles && (!pro || paid === false);
+  const filtering = selection.filters?.period || selection.filters?.format;
+  const empty = (!rows?.length && !(profiles && archive?.length)) || result?.hands === 0;
+  const refresh = () => { reload(); people.retry(); };
   const upgrade = () => navigate('plans');
   const openHand = (id, frame = 0) => {
     const row = rows.find(item => item.id === id);
@@ -77,37 +86,38 @@ export default function CoachingView({ header, view, account, pro, selection, up
       <div className="coach-head">
         <div>
           <h1 className="stats-title">{titles[view]}</h1>
-          {rows && !denied && <div className="stats-sub">
-            {profiles ? countLabel(rows.length, 'saved hand') :
+          {rows && unit && <div className="stats-sub">
+            {empty ? 'No matching hands' : profiles ? countLabel(archive?.length || 0, 'table observation') :
               result ? countLabel(result.hands, 'hand') + ' played' +
                 (result.skipped ? ' · ' + result.skipped.toLocaleString('en-US') + ' excluded' : '') :
                 'Analyzing ' + countLabel(rows.length, 'saved hand') + '…'}
             {' · '}{unitName(unit)}
           </div>}
         </div>
-        {!denied && rows && <div className="coach-controls">
-          {groups.size > 1 && <select aria-label="Result unit" value={unit}
+        {rows && <div className="coach-controls">
+          {units.length > 1 && <Dropdown aria-label="Result unit" value={unit}
             onChange={e => update({ unit: e.target.value })}>
-            {[...groups.keys()].map(u => <option key={u} value={u}>{unitName(u)}</option>)}
-          </select>}
+            {units.map(u => <option key={u} value={u}>{unitName(u)}</option>)}
+          </Dropdown>}
           <button className="btn btn-ghost" onClick={onImport}><Upload size={15}/>Import hands</button>
-          <button className="btn btn-ghost" onClick={reload} aria-label="Refresh saved hands" title="Refresh saved hands"><RefreshCw size={15}/></button>
+          <button className="btn btn-ghost" onClick={refresh} aria-label="Refresh saved hands" title="Refresh saved hands"><RefreshCw size={15}/></button>
         </div>}
       </div>
-      {denied ?
-        <Message title="Study individual opponents with Pro" action="See Pro" onClick={upgrade}>
-          See how often a player bets, folds or raises. Compare positions and sizes, then use their river tendencies in the exploit solver.
-        </Message> :
-        error || analysisError ? <Message title={error || analysisError} action="Retry" onClick={reload}>
+      {groups && <HistoryFilters value={selection.filters} change={filters => update({ ...selection, filters })}/>}
+      {profiles && <PlayerManager directory={people.directory} refresh={people.retry} pro={paid}/>}
+      {profiles && people.error && <p className="rv-note">Table observations unavailable. <button className="link-btn" onClick={people.retry}>Retry</button></p>}
+      {profiles && !paid && groups && <p className="rv-note">Free includes three opponent profiles. <button className="link-btn" onClick={upgrade}>Compare tendencies with Pro</button></p>}
+      {error || analysisError ? <Message title={error || analysisError} action="Retry" onClick={reload}>
           Check your connection and try again.
         </Message> :
-        !groups ? <p role="status">Loading saved hands…{count ? ' ' + count.toLocaleString('en-US') : ''}</p> :
-        !rows || result?.hands === 0 ? <Message title={rows ? 'No hands to analyze for this player' : 'Start with a saved session'}
+        !groups || (profiles && !people.directory && !people.error) ? <p role="status">Loading saved hands…{count ? ' ' + count.toLocaleString('en-US') : ''}</p> :
+        empty && filtering ? <Message title="No hands match these filters">Try another date range or table size.</Message> :
+        empty ? <Message title={groups.size ? 'No hands to analyze for this player' : 'Start with a saved session'}
           action="Import hands" onClick={onImport}>
           Import a hand history, select your player and save the hands you want to study. Hands where you sat out or can’t be identified are excluded.
         </Message> :
-        profiles ? <OpponentProfiles rows={rows} onOpenHand={openHand} onSolver={onSolver}
-          selected={selection.player || ''} onSelect={player => update({ unit, player })}/> :
+        profiles ? <OpponentProfiles rows={rows} archive={archive} directory={people.directory?.profiles} pro={paid} onOpenHand={openHand} onSolver={onSolver}
+          selected={selection.player || ''} onSelect={player => update({ ...selection, unit, player })}/> :
         result && <>
           {trainingActive && view === 'leaks' && <div className="coach-resume">
             Finish your current set before starting another. <button className="link-btn" onClick={() => navigate('training')}>Resume training</button>

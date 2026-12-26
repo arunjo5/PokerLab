@@ -4,7 +4,7 @@ import { screenHand } from './handReview.js';
 import { handLabel } from './sessionStats.js';
 
 const endpoint = '/api/stats/review';
-export const FREE_PICKS = 3;
+export const FREE_PICKS = 5;
 
 export async function sessionIndex(signal) {
   const result = await apiCall(endpoint + '?sessions=1', { signal });

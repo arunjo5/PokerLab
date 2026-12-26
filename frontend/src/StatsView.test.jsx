@@ -1,3 +1,4 @@
+import { chooseOption } from './testDropdown.js';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { invalidateStatsHands } from './statsHands.js';
@@ -50,8 +51,8 @@ const stat = (over) => ({
   vpip: false, pfr: false, tbOpp: false, tb: false, flop: false, sd: false, wsd: false,
   agg: 0, calls: 0, net: 0, pot: 0, ...over,
 });
-const S1 = { id: 's1', label: 'friday', at: '2026-09-01T10:00:00Z' };
-const S2 = { id: 's2', label: 'saturday', at: '2026-09-02T10:00:00Z' };
+const S1 = { id: 's1', label: 'friday', playedAt: '2026-09-01T10:00:00Z' };
+const S2 = { id: 's2', label: 'saturday', playedAt: '2026-09-02T10:00:00Z' };
 
 // 4 hands chosen so every tile lands on a round number
 const ROWS = [
@@ -124,12 +125,23 @@ describe('StatsView gating', () => {
     expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
   });
 
-  it('sells Pro to a free account instead of loading hands', async () => {
+  it('shows basic stats on Free and offers detailed breakdowns on Pro', async () => {
+    mockFetch({ '/api/stats/hands': ok({ hands: ROWS }) });
     const { props } = renderStats({ plan: { plan: 'free' } });
-    expect(screen.getByText('Session stats is a Pro feature')).toBeInTheDocument();
+    expect(await screen.findByText('VPIP')).toBeInTheDocument();
+    expect(screen.queryByText('Position')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'See Pro' }));
     expect(props.onUpgrade).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(callsTo('/api/stats/hands')).toHaveLength(0));
+    expect(callsTo('/api/stats/hands')).toHaveLength(1);
+  });
+
+  it('refreshes the limited Free projection when Pro unlocks for the same account', async () => {
+    mockFetch({ '/api/stats/hands': ok({ hands: ROWS }) });
+    const { props, rerender } = renderStats({ plan: { plan: 'free' } });
+    await screen.findByText('VPIP');
+    rerender(<StatsView {...props} plan={{ plan: 'pro' }}/>);
+    await waitFor(() => expect(callsTo('/api/stats/hands')).toHaveLength(2));
+    expect(await screen.findByText('Position')).toBeVisible();
   });
 
   it('tells a pro account with nothing imported where hands come from', async () => {
@@ -203,6 +215,56 @@ describe('StatsView summary', () => {
 });
 
 describe('StatsView chart axis', () => {
+  it('plots known dates in play order, preserving undated results only in totals', async () => {
+    const hands = [
+      { ...ROWS[0], playedAt: '2026-09-05T12:00:00Z' },
+      { ...ROWS[1], playedAt: '2025-12-31T23:50:00Z' },
+      { ...ROWS[2], session: { id: 'older', at: '2026-05-01' } },
+    ];
+    mockFetch({ '/api/stats/hands': ok({ hands }) });
+    renderStats();
+    const chart = await screen.findByRole('img', { name: /over 2 hands, ending at \+\$5.00/ });
+    expect(tileValue('Net result')).toEqual('+$4.00');
+    expect(screen.getByText(/1 undated hand counts toward totals/)).toBeVisible();
+    fireEvent.focus(chart);
+    fireEvent.keyDown(chart, { key: 'Home' });
+    expect(screen.getByRole('status')).toHaveTextContent('Dec 31, 2025 · UTC');
+    expect(screen.getByRole('status')).toHaveTextContent('−$5.00 after 1 hand');
+    fireEvent.click(screen.getByRole('button', { name: 'Compare periods' }));
+    const comparisonRows = () => [...screen.getByRole('region', { name: 'Period comparison' })
+      .querySelectorAll('tbody tr')].map(cells);
+    expect(comparisonRows().map(row => row[0])).toEqual(['Dec 31, 2025', 'Sep 5, 2026']);
+    const compare = screen.getByRole('combobox', { name: 'Compare by' });
+    chooseOption(compare, 'month');
+    expect(comparisonRows().map(row => row[0])).toEqual(['Sep 2026', 'Dec 2025']);
+    chooseOption(compare, 'year');
+    expect(comparisonRows().map(row => row.slice(0, 3))).toEqual([['2026', '1', '100%'], ['2025', '1', '100%']]);
+  });
+
+  it('holds format and currency constant when comparing a custom range to an earlier window', async () => {
+    const hands = [
+      ...ROWS,
+      { ...ROWS[0], id: 'hu', stats: stat({ players: 2, net: -800 }) },
+      { ...ROWS[0], id: 'euro', stats: stat({ currency: '€', net: 900 }) },
+    ];
+    mockFetch({ '/api/stats/hands': ok({ hands }) });
+    renderStats();
+    chooseOption(await screen.findByRole('combobox', { name: 'Table format' }), 'short-handed');
+    chooseOption(screen.getByRole('combobox', { name: 'Playing dates' }), 'custom');
+    for (const text of ['From', 'Through']) fireEvent.change(screen.getByLabelText(text), { target: { value: '2026-09-02' } });
+    expect(tileValue('Hands')).toBe('2');
+    expect(tileValue('Net result')).toBe('+$1.00');
+    fireEvent.click(screen.getByRole('button', { name: 'Compare periods' }));
+    const region = screen.getByRole('region', { name: 'Period comparison' });
+    expect([...region.querySelectorAll('tbody tr')].map(cells)).toEqual([
+      ['Sep 1, 2026', '2', '100%', '50%', '100%', '+$5.00', '+250.0'],
+      ['Sep 2, 2026', '2', '50%', '50%', '0%', '+$1.00', '+50.0'],
+    ]);
+    chooseOption(screen.getByRole('combobox', { name: 'Table format' }), 'full-ring');
+    expect(screen.getByText('No hands match these filters.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(tileValue('Hands')).toBe('5');
+  });
   const row = (i, net) => ({ id: 'c' + i, name: 'PokerNow #' + i, createdAt: `2026-09-01T10:0${i}:00Z`, session: S1, stats: stat({ net }) });
   const tickLabels = () => [...document.querySelectorAll('.st-chart svg g text')].map((t) => t.textContent);
   async function chartOf(nets) {
@@ -377,12 +439,12 @@ describe('Result units and live imports', () => {
     fireEvent.keyDown(chart, { key: 'ArrowRight' });
     expect(screen.getByRole('status')).toHaveTextContent('+$5.00 after 2 hands');
 
-    fireEvent.change(unit, { target: { value: '€' } });
+    chooseOption(unit, '€');
     expect(tileValue('Hands')).toBe('1');
     expect(tileValue('Net result')).toBe('+€4.11');
     expect(bigList('Biggest wins')[0][2]).toBe('+€4.11');
     expect(screen.queryByRole('img', { name: /Cumulative net result/ })).toBeNull();
-    fireEvent.change(unit, { target: { value: 'chips' } });
+    chooseOption(unit, 'chips');
     expect(tileValue('Hands')).toBe('1');
     expect(tileValue('Net result')).toBe('−5,600');
     expect(bigList('Biggest losses')[0][2]).toBe('−5,600');

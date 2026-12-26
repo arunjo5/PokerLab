@@ -8,8 +8,9 @@ import { SetupView } from './SolverSetup.jsx';
 import { ResultsView } from './SolverResults.jsx';
 import { useLibrary } from './LibraryContext.jsx';
 import { SavedSolvesPanel } from './SolverSaved.jsx';
-import { aggregateOpponents, opponentModel, PRIOR_WEIGHT } from './sessionStats.js';
-import { loadStatsHands, cachedStatsHands, useStatsRevision } from './statsHands.js';
+import { opponentModel, PRIOR_WEIGHT } from './sessionStats.js';
+import { loadOpponentReads } from './opponentReads.js';
+import { useStatsRevision } from './statsHands.js';
 
 const DEFAULT_BOARD = [null, null, null, null, null];
 const DEFAULT_SPOT = { pot: 20, stack: 80, betSizes: [{ id: 'b33', pct: 33, on: true }, { id: 'b75', pct: 75, on: true }, { id: 'b125', pct: 125, on: true }], allIn: true };
@@ -152,11 +153,9 @@ export function SolverView({ onExit, theme, onToggleTheme, userMenu, header, dra
     const request = userKey + ':' + revision;
     if (exploit.mode !== 'exploit' || !pro || !userKey || oppFor.current === request) return;
     oppFor.current = request;
-    const cached = cachedStatsHands(userKey);
-    if (cached) { setOpponents({ key: userKey, list: aggregateOpponents(cached), loading: false, error: null, loaded: true }); return; }
     setOpponents({ key: userKey, list: [], loading: true, error: null, loaded: false });
-    loadStatsHands(userKey)
-      .then((items) => { if (alive.current && oppFor.current === request) setOpponents({ key: userKey, list: aggregateOpponents(items), loading: false, error: null, loaded: true }); })
+    loadOpponentReads(userKey)
+      .then((list) => { if (alive.current && oppFor.current === request) setOpponents({ key: userKey, list, loading: false, error: null, loaded: true }); })
       .catch((e) => {
         if (oppFor.current !== request) return;
         oppFor.current = ''; // let a later open retry

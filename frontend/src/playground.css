@@ -22,7 +22,7 @@
   box-shadow: var(--shadow);
   overflow: clip;
 }
-.pg button, .pg select {
+.pg button {
   border: 0;
   padding: 0;
   font: inherit;
@@ -35,7 +35,7 @@
   gap: 8px;
 }
 .pg button:disabled { opacity: .35; cursor: default; }
-.pg :is(button, input, select):focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; z-index: 1; }
+.pg :is(button, input):focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; z-index: 1; }
 .pg svg { flex: none; }
 .pg .pg-pos { color: var(--pg-up); }
 .pg .pg-neg { color: var(--pg-down); }
@@ -188,16 +188,15 @@
 .pg-stats { grid-template-columns: 60% minmax(0, 1fr); }
 .pg-stats, .pg-replay { min-height: clamp(460px, 46cqw, 500px); }
 .pg-select { position: relative; min-width: 0; }
-.pg-select select {
+.pg-select .dropdown {
   appearance: none;
   min-height: 40px;
-  padding: 8px 34px 8px 12px;
+  padding: 8px 10px 8px 12px;
   font-size: 13px;
   background: var(--bg-elev-2);
   border: 1px solid var(--pg-line);
   border-radius: 8px;
 }
-.pg-select svg { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); pointer-events: none; }
 .pg-chart .pg-values { margin: 12px 0; }
 .pg-chart-title { color: var(--text-soft); font-size: 13px; }
 .pg-chart-title b { color: var(--text); font-weight: 550; }
@@ -339,7 +338,7 @@
   .pg-felt { min-height: 232px; }
   .pg-seat .pg-cards, .pg-runout .pg-cards { font-size: 6cqw; }
   .pg-toolbar { font-size: 13px; }
-  .pg-select select { font-size: 16px; min-height: 44px; }
+  .pg-select .dropdown { font-size: 16px; min-height: 44px; }
   .pg-slider { height: 36px; }
   .pg-transport button, .pg-transport button.pg-play { min-width: 44px; height: 44px; }
   .pg-streets button { min-height: 44px; }
@@ -385,7 +384,7 @@
 }
 @container (max-width: 385px) {
   .pg-chart > .pg-line:first-child { flex-direction: column; align-items: stretch; gap: 10px; }
-  .pg-select select { width: 100%; }
+  .pg-select .dropdown { width: 100%; }
 }
 @container (max-width: 365px) {
   .pg-tabs svg, .pg-values svg { display: none; }

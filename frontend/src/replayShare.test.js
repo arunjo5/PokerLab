@@ -26,6 +26,13 @@ const HAND = {
 };
 
 describe('replay encode/decode round-trip', () => {
+  it('excludes private account matches, timestamps and observation keys', () => {
+    expect(encodeReplay({ ...HAND, refs: ['a', 'b', 'c'], observationKey: 'private', flaggedAt: { 1: 'private' } }))
+      .toBe(encodeReplay(HAND, { hideNames: true }));
+    const shared = decodeReplay(encodeReplay({ ...HAND, refs: ['a', null, null] }, { hideNames: false }));
+    expect(shared.setup.seats.every(s => s.name === '')).toBe(true);
+  });
+
   it('preserves setup, seat cards, derived positions, actions, board', () => {
     const out = decodeReplay(encodeReplay(HAND));
     expect(out.setup.sb).toBe(50);

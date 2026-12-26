@@ -1,9 +1,14 @@
+import { HistoryFilters, filterHistory } from './HistoryFilters.jsx';
+import { inPeriod, periodBounds, playedTime } from './historyDates.js';
+import { precedingDates } from './bankroll.js';
+import { Dropdown } from './Dropdown.jsx';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { aggregate, resultUnits, sessionKey, sessionName, handLabel, cumulativeNet } from './sessionStats.js';
 import { loadStatsHands, cachedStatsHands, useStatsRevision } from './statsHands.js';
 import { Info } from './Info.jsx';
 import { Menu } from './Menu.jsx';
 import { AnalyticsNav } from './Site.jsx';
+import './statsHistory.css';
 
 const plural = (n, one, many) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 function money(n, unit) {
@@ -16,7 +21,10 @@ function money(n, unit) {
 const fmtPct = (p) => (p == null ? '—' : `${p.toFixed(0)}%`);
 const fmtBb = (b) => (b == null ? '—' : `${b > 0 ? '+' : b < 0 ? '−' : ''}${Math.abs(b).toFixed(1)}`);
 const fmtAf = (a) => (a == null ? '—' : a === Infinity ? '∞' : a.toFixed(1));
-const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '');
+const utcDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const utcMonth = new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+const fmtDate = iso => iso ? utcDate.format(new Date(iso)) : '';
+const dateRange = ([a, b]) => a === b ? fmtDate(a) : fmtDate(a) + ' – ' + fmtDate(b);
 const tone = (n) => (n > 0 ? 'up' : n < 0 ? 'down' : '');
 
 const EXPLAIN = {
@@ -64,7 +72,7 @@ function NetChart({ points, unit }) {
   const labelWidth = Math.max(-minY, maxY, 1);
   const H = 208, PAD = { l: Math.max(56, money(labelWidth, unit).length * 6 + 12), r: 18, t: 14, b: 24 };
   const n = points.length;
-  if (n < 2) return <div className="st-none" ref={boxRef}>The chart appears once two hands are recorded.</div>;
+  if (n < 2) return <div className="st-none" ref={boxRef}>The chart needs at least two hands with playing dates.</div>;
   const x = (i) => PAD.l + (i / (n - 1)) * (W - PAD.l - PAD.r);
   const y = (v) => PAD.t + (1 - (v - minY) / (maxY - minY || 1)) * (H - PAD.t - PAD.b);
   const d = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(p.cum).toFixed(1)}`).join(' ');
@@ -119,12 +127,91 @@ function NetChart({ points, unit }) {
       </svg>
       {hp && (
         <div className="st-chart-tip" role="status" style={{ left: `clamp(106px, ${(x(hover) / W) * 100}%, 100% - 106px)`, top: `${(y(hp.cum) / H) * 100}%` }}>
+          <div className="dim">{fmtDate(hp.playedAt)} · UTC</div>
           <div>{handLabel(hp.name)} <span className="dim">· {money(hp.net, unit)} this hand</span></div>
           <div><strong>{money(hp.cum, unit)}</strong> <span className="dim">after {plural(hp.i, 'hand', 'hands')}</span></div>
         </div>
       )}
     </div>
   );
+}
+
+// Compare the same currency, format and session. An explicit selection
+// compares against the preceding window, even if those hands are off-chart.
+function periodsFor({ interval, source, filters, sessionFilter, unit, selected, days }) {
+  const summarize = (label, rows) => ({ label, ...aggregate(rows, unit) });
+  if (interval === 'compare') {
+    const bounds = periodBounds(filters);
+    const prior = bounds && precedingDates(...bounds);
+    if (prior) {
+      const pool = filterHistory(source, { format: filters.format });
+      const previous = pool.filter(row => inPeriod(row, prior) && (sessionFilter === 'all' || sessionKey(row) === sessionFilter));
+      return [summarize(dateRange(prior), previous), summarize(dateRange(bounds), selected)];
+    }
+    if (days.length < 2) return [];
+    const middle = Math.floor(days.length / 2);
+    return [[days[0], days[middle - 1]], [days[middle], days.at(-1)]].map(range =>
+      summarize(dateRange(range), selected.filter(row => inPeriod(row, range))));
+  }
+  const groups = new Map();
+  for (const row of selected) {
+    const key = playedTime(row).slice(0, interval === 'month' ? 7 : 4);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return [...groups.keys()].sort().reverse().map(key => summarize(
+    interval === 'month' ? utcMonth.format(new Date(key + '-01')) : key, groups.get(key),
+  )).filter(group => group.hands);
+}
+
+function Periods({ source, filters, sessionFilter, unit, selected, days }) {
+  const [interval, setGrouping] = useState('compare');
+  const rows = useMemo(() => periodsFor({ interval, source, filters, sessionFilter, unit, selected, days }),
+    [interval, source, filters, sessionFilter, unit, selected, days]);
+  const bounds = periodBounds(filters);
+  return <div className="st-periods">
+    <div>
+      <Dropdown value={interval} aria-label="Compare by" onChange={e => setGrouping(e.target.value)}>
+        <option value="compare">Before and after</option>
+        <option value="month">By month</option>
+        <option value="year">By year</option>
+      </Dropdown>
+      <span className="st-note">{interval !== 'compare' ? 'Only selected playing dates count.' :
+        bounds && precedingDates(...bounds) ? 'Selected dates compared with the preceding period of equal length.' :
+        rows.length ? 'Earlier and later halves of your playing days.' : 'Select at least two playing days to compare.'}</span>
+    </div>
+    {!!rows.length && <div className="st-scroll" role="region" aria-label="Period comparison" tabIndex={0}>
+      <table className="st-table">
+        <thead><tr><th>Period (UTC)</th><th>Hands</th><th>VPIP</th><th>PFR</th><th>3-bet</th><th>Net result</th><th>bb/100</th></tr></thead>
+        <tbody>{rows.map(r => <tr key={r.label}>
+          <td>{r.label}</td><td>{r.hands}</td><td>{fmtPct(r.vpip)}</td><td>{fmtPct(r.pfr)}</td>
+          <td>{fmtPct(r.threeBet)}</td><td className={tone(r.net)}>{r.hands ? money(r.net, unit) : '—'}</td>
+          <td>{fmtBb(r.bb100)}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
+  </div>;
+}
+
+function ResultsHistory({ source, filtered, filters, sessionFilter, unit, total }) {
+  const [compare, setCompare] = useState(false);
+  const selected = useMemo(() => filtered.filter(row => playedTime(row)), [filtered]);
+  const series = useMemo(() => cumulativeNet(selected, unit), [selected, unit]);
+  const days = useMemo(() => [...new Set(series.map(p => p.playedAt.slice(0, 10)))], [series]);
+  const missing = total - series.length;
+  return <section className="st-card wide">
+    <div className="st-card-title">Cumulative net result
+      {!!days.length && <span className="st-card-hint">{dateRange([days[0], days.at(-1)])} · UTC</span>}
+      {!!days.length && <span className="st-card-hint st-period-toggle">
+        <button className="link-btn" aria-expanded={compare} onClick={() => setCompare(!compare)}>
+          {compare ? 'Hide comparison' : 'Compare periods'}
+        </button>
+      </span>}
+    </div>
+    {!!missing && <div className="st-note">{plural(missing, 'undated hand counts', 'undated hands count')} toward totals. Charts and comparisons use dated hands only.</div>}
+    <NetChart points={series} unit={unit}/>
+    {compare && !!days.length && <Periods {...{ source, filters, sessionFilter, unit, selected, days }}/>}
+  </section>;
 }
 
 function HandList({ hands, unit, empty, onOpenHand }) {
@@ -136,7 +223,7 @@ function HandList({ hands, unit, empty, onOpenHand }) {
           <button className="st-hand" onClick={() => onOpenHand(h.id)} title="Open in the replayer">
             <span className="st-hand-main">
               <span className="st-hand-name">{handLabel(h.name)}</span>
-              <span className="st-hand-ctx">{[h.pos, h.session ? sessionName(h.session, h.createdAt) : fmtDate(h.createdAt)].filter(Boolean).join(' · ')}</span>
+              <span className="st-hand-ctx">{[h.pos, h.playedAt ? fmtDate(h.playedAt) : 'Date unknown'].filter(Boolean).join(' · ')}</span>
             </span>
             <span className={'st-hand-net ' + tone(h.net)}>{money(h.net, unit)}</span>
           </button>
@@ -151,12 +238,17 @@ export function StatsView(props) {
   const account = props.user?.id || props.user?.email;
   // Remount on account or history change. Late responses from the old account
   // can never put its data back on screen.
-  return <StatsContent key={`${account}:${props.plan.plan}:${revision}`} {...props} account={account} />;
+  // The Free endpoint projects fewer columns. Loading those before a
+  // billing refresh must not leave a newly unlocked Pro report incomplete.
+  const key = props.plan.plan === 'pro' ? account : JSON.stringify(['free', account]);
+  return <StatsContent key={`${key}:${revision}`} {...props} account={key} />;
 }
 
 function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userMenu, account: key, user, plan, onUpgrade, onOpenHand, onImport }) {
   const isPro = plan.plan === 'pro';
-  const [items, setItems] = useState(() => cachedStatsHands(key));
+  const [filters, changeFilters] = useState({});
+  const [source, setItems] = useState(() => cachedStatsHands(key));
+  const items = useMemo(() => filterHistory(source, filters), [source, filters]);
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState(null);
   const [selectedUnit, setSelectedUnit] = useState(null);
@@ -179,7 +271,7 @@ function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userM
   }
 
   useEffect(() => {
-    if (user && isPro && items == null) load();
+    if (user && source == null) load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, isPro]);
 
@@ -192,9 +284,8 @@ function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userM
     return sessionFilter === 'all' ? items : items.filter(it => sessionKey(it) === sessionFilter);
   }, [items, sessionFilter]);
   const summary = useMemo(() => (filtered === items ? all : aggregate(filtered, unit)), [all, items, filtered, unit]);
-  const series = useMemo(() => (filtered ? cumulativeNet(filtered, unit) : []), [filtered, unit]);
   const filtering = sessionFilter !== 'all';
-  const scope = filtering ? 'in this selection' : 'recorded';
+  const scope = filtering || filters.period || filters.format ? 'in this selection' : 'recorded';
 
   return (
     <div className="app stats-page">
@@ -226,37 +317,48 @@ function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userM
             <h1 className="stats-title">Session stats</h1>
             <div className="stats-sub">{units.length > 1 ? 'Each currency and chip balance is tracked separately.' : unit === 'chips' ? 'Results in chips from your imported hands.' : 'Results from your imported hands.'}</div>
           </div>
-          {isPro && all && all.hands > 0 && (
+          {all && all.hands > 0 && (
             <div className="stats-controls">
               {units.length > 1 && (
-                <select aria-label="Result unit" className="btn stats-unit" value={unit}
+                <Dropdown aria-label="Result unit" className="btn stats-unit" value={unit}
                   onChange={e => { setSelectedUnit(e.target.value); setSessionFilter('all'); }}>
                   {units.map(u => <option key={u} value={u}>{u === 'chips' ? 'Chips' : `Cash (${u})`}</option>)}
-                </select>
+                </Dropdown>
               )}
-              <Menu label="Session"
+              {isPro && <Menu label="Session"
                 value={sessionFilter}
                 onChange={setSessionFilter}
                 options={[
                   { value: 'all', label: 'All sessions', count: plural(all.hands, 'hand', 'hands') },
                   ...all.sessions.map(sx => ({ value: sx.key, label: sessionName({ label: sx.label, at: sx.at }), count: plural(sx.hands, 'hand', 'hands') })),
                 ]}
-              />
+              />}
               <button className="btn btn-ghost" onClick={load} disabled={!!progress}>{progress ? 'Refreshing…' : 'Refresh'}</button>
             </div>
           )}
         </div>
 
+        {user && source && <HistoryFilters value={filters} change={value => { changeFilters(value); setSessionFilter('all'); }}/>}
         {!user ? (
           <div className="stats-empty">
             <div className="stats-empty-title">Sign in to see your stats</div>
             <div className="stats-empty-sub">With Pro, you can track your play across sessions and open specific hands in the replayer.</div>
           </div>
+        ) : source && !items.length && (filters.period || filters.format) ? (
+          <div className="stats-empty">No hands match these filters.</div>
         ) : !isPro ? (
           <div className="stats-empty">
-            <div className="stats-empty-title">Session stats is a Pro feature</div>
-            <div className="stats-empty-sub">Track VPIP, PFR and 3-bet frequency, compare results by position and replay your biggest hands.</div>
-            {onReview && <button className="btn btn-primary" onClick={() => onReview(null)}>Review up to 3 hands per session for free</button>}
+            <div className="stats-empty-title">Playing stats</div>
+            {error ? <p role="alert">{error} <button className="link-btn" onClick={load}>Retry</button></p> :
+              !summary ? <p role="status">Loading hands…</p> :
+              summary.hands ? <div className="st-tiles">
+                <Tile label="Hands" value={summary.hands.toLocaleString('en-US')} explain={EXPLAIN.hands}/>
+                <Tile label="VPIP" value={fmtPct(summary.vpip)} explain={EXPLAIN.vpip}/>
+                <Tile label="PFR" value={fmtPct(summary.pfr)} sub="Preflop raise" explain={EXPLAIN.vpip}/>
+                <Tile label="3-bet" value={summary.counts.tbOpp ? fmtPct(summary.threeBet) : '—'} explain={EXPLAIN.threeBet}/>
+              </div> : <p>Save hands from a session to see your playing stats.</p>}
+            <div className="stats-empty-sub">Pro adds position breakdowns, session comparisons and results over time.</div>
+            {onReview && <button className="btn btn-primary" onClick={() => onReview(null)}>Review up to 5 hands per session for free</button>}
             <button className="btn" onClick={onUpgrade}>See Pro</button>
           </div>
         ) : error ? (
@@ -292,10 +394,7 @@ function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userM
             )}
 
             <div className="st-grid">
-              <section className="st-card wide">
-                <div className="st-card-title">Cumulative net result</div>
-                <NetChart points={series} unit={unit} />
-              </section>
+              <ResultsHistory {...{ source, filtered, filters, sessionFilter, unit }} total={summary.hands}/>
 
               <section className="st-card">
                 <div className="st-card-title">By position</div>
@@ -327,7 +426,7 @@ function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userM
                         <tr key={sx.key}>
                           <td className="st-session">
                             <span className="st-session-label" title={sx.label}>{sessionName({ label: sx.label, at: sx.at })}</span>
-                            {named && sx.at && <span className="st-date">{fmtDate(sx.at)}</span>}
+                            {(named || !sx.at) && <span className="st-date">{sx.at ? fmtDate(sx.at) : 'Date unknown'}</span>}
                           </td>
                           <td>{sx.hands}</td>
                           <td>{fmtPct(sx.vpip)}</td>

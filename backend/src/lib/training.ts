@@ -4,15 +4,17 @@ import type { Prisma } from '@prisma/client'
 
 export const TRAINING_PAGE = 50
 export const BANK_PAGE = 500
-export const FREE_DAILY = 10
-export const FREE_BANK = 10
+export const FREE_DAILY = 20
+export const FREE_BANK = 25
+export const FREE_HISTORY = 5
+export const FREE_PICKS = 5
 export const MAX_TRAINING_BODY = 256 * 1024
 
 const exercises = ['preflop', 'equity', 'odds', 'river', 'sizing', 'ranges', 'exploit', 'texture', 'personal']
 const mixed = ['mistakes', 'daily']
 const modes = [...exercises, ...mixed]
 const decisions = [
-  'equity-range', 'equity-hand', 'odds', 'texture', 'ranges', 'sizing', 'unraised', 'bb-defense', 'raised',
+  'equity-range', 'equity-hand', 'odds', 'texture', 'ranges', 'sizing', 'unraised', 'bb-defense', 'raised', 'vs-3bet', 'vs-limp',
   'flop-facing', 'flop-bet', 'turn-facing', 'turn-bet', 'river-facing', 'river-bet',
 ]
 const proModes = ['sizing', 'ranges', 'exploit', 'texture']
@@ -34,7 +36,7 @@ export type TrainingOperation =
   | { op: 'remove'; key: string }
 
 export const requiresPro = (r: Reservation) =>
-  r.custom || proModes.includes(r.mode) || (r.mode === 'personal' && r.count > 3) ||
+  r.custom || proModes.includes(r.mode) || (r.mode === 'personal' && r.count > FREE_PICKS) ||
   (r.mode === 'river' && r.count > 1)
 export const sameReservation = (a: Reservation, b: Reservation) =>
   a.mode === b.mode && a.count === b.count && a.custom === b.custom
@@ -180,7 +182,7 @@ function bankItem(value: unknown, expectedKey: string, mode: string): value is B
   const { ref } = value
   if (value.mode === 'personal') {
     return shape(ref, ['handId', 'hero', 'frame']) && validId(ref.handId) &&
-      integer(ref.hero, 0, 8) && integer(ref.frame, 0, 1024)
+      integer(ref.hero, 0, 9) && integer(ref.frame, 0, 1024)
   }
   return shape(ref, ['seed', 'index', 'config']) && key(ref.seed) && ref.seed.length <= 100 &&
     integer(ref.index, 0, 99) && config(ref.config)

@@ -6,7 +6,7 @@ PokerLab runs equity calculations, hand replay, session review, and interactive 
 
 - Vite + React 18 (JavaScript)
 - Web Workers handle Monte Carlo equity, CFR+ river solves, hand screening, and scoring. Accounts, saved data, and billing use the backend over `/api`.
-- The server enforces storage and library caps and reports them via `/api/billing/status`. Both plans screen the entire file (up to 10 MiB). Storage is separate, with 25 hands on Free and 5,000 on Pro by default.
+- The server enforces storage and library caps and reports them via `/api/billing/status`. Both plans screen the entire file (up to 25 MiB). Storage is separate, with 500 hands on Free and 5,000 on Pro by default.
 
 ## Session review
 
@@ -14,35 +14,35 @@ Selecting a player starts a local Web Worker and opens a temporary review. It su
 
 Under **Analytics → Review** (`/analytics/review`), choose an import and review the selected player's decisions. Imports without a known owner prompt for a player. The browser screens each playable hand, ranks it once by the most significant decision, and excludes absent seats and sit-outs. Automatic picks are study prompts, independent of the eventual winner. Flags are saved by hand and seat, separately from favorites.
 
-Free shows up to three picks per session. Pro includes all picks and on-demand analysis. The UI applies this limit to the user's own replay data using the plan and the API's preview limit. Cash and chips stay separate. Pot odds exclude rake and further betting. Revealed hands are labeled as hindsight. For supported heads-up rivers, Compare EV uses the existing solver worker with the recorded sizing and known cards or an explicitly chosen range. Off-tree actions do not receive an EV estimate.
+Free shows up to five picks per session. Pro includes all picks and on-demand analysis. The UI applies this limit to the user's own replay data using the plan and the API's preview limit. Cash and chips stay separate. Pot odds exclude rake and further betting. Revealed hands are labeled as hindsight. For supported heads-up rivers, Compare EV uses the existing solver worker with the recorded sizing and known cards or an explicitly chosen range. Off-tree actions do not receive an EV estimate.
 
 ### PokerNow imports and bankroll
 
-1. Open **Import** and choose a PokerNow replayer JSON or game log CSV, a ledger CSV, or both together. Each file can be up to 10 MiB. You can add the second file before choosing a player.
+1. Open **Import** and choose a PokerNow replayer JSON or game log CSV, a ledger CSV, or both together. Each file can be up to 25 MiB. You can add the second file before choosing a player.
 2. Check the units and select your player. PokerLab matches player IDs and checks table IDs and play times when available. If only player IDs match, verify the session yourself. Paired imports use the log’s currency or chips. Check the amount preview because integer ledger values can represent either cents or whole currency units.
 3. A pair opens **Session report** with any difference between the net from hands and the ledger result. A ledger alone opens **Analytics → Bankroll** (`/analytics/bankroll`). Choose **Save to bankroll** to keep the session name, player name, timing and amounts. Pro also saves other players’ names and net results. Use **Save hands** separately to keep replays.
 
-Both plans track net results, buy-ins, cumulative results and session history. Bankroll uses only saved ledger totals, with each currency and whole chips tracked separately. An active stack keeps a session out of totals until you update it with the final export. Pro adds date filters, a UTC calendar, drawdowns, shared table results and hourly rates. Hourly uses total net divided by table hours across completed, timed sessions. Gaps between stints are excluded.
+Both plans track net results, buy-ins, cumulative results and session history. Bankroll uses only saved ledger totals, with each currency and whole chips tracked separately. An active stack keeps a session out of totals until you update it with the final export. Pro adds date filters, a UTC calendar, drawdowns and shared table results. Hourly is available on both plans and uses total net divided by table hours across completed, timed sessions. Gaps between stints are excluded.
 
-### Pro session reports
+### Session reports
 
-The report uses every playable hand for your seat in the current file, including unsaved hands. Reopened sessions use only saved hands. The session date comes from the selected player’s ledger start time when available, otherwise from the import time. Review VPIP, PFR, 3-bet opportunities, opponent tendencies and recurring patterns, compare earlier sessions or start a related drill.
+The report uses every playable hand for your seat in the current file, including unsaved hands. Reopened sessions use only saved hands. Hand timestamps take priority over session metadata, ledger dates and a manual date. Unknown dates stay undated. The import and flag times are separate. Review VPIP, PFR, 3-bet opportunities, opponent tendencies and recurring patterns, compare earlier sessions or start a related drill.
 
-The score averages supported decisions on a 100-point scale. It requires five graded decisions overall and three for each street score. Preflop uses a position and hand-strength guide. Flop and turn check heads-up all-in calls and folds against two example ranges. Only the first supported heads-up river decision per hand can contribute solver-estimated EV loss. The browser starts up to eight postflop checks, largest pots first. Choose **Analyze remaining** to finish the queue. Missing cards and inconclusive checks stay ungraded. Read the coverage and confidence alongside the score. Results depend on the assumed ranges and available bet sizes.
+The score averages supported decisions on a 100-point scale. It requires five graded decisions overall and three for each street score. Preflop considers position, stack depth, sizing and players dealt in, with separate heads-up, short-handed and full-ring benchmarks. Flop and turn check heads-up all-in calls and folds against two example ranges. Only the first supported heads-up river decision per hand can contribute solver-estimated EV loss. The browser starts up to eight postflop checks, largest pots first. Choose **Analyze remaining** to finish the queue. Missing cards and inconclusive checks stay ungraded. Read the coverage and confidence alongside the score. Results depend on the assumed ranges and available bet sizes.
 
 ## Cross-session analysis
 
 Analytics reads saved imports from the account’s paginated review endpoint and separates cash currencies from tournament chips. Unsaved hands stay in Session review. A worker checks the selected group after the last page arrives. The tabs and Training share the loaded hands in memory for up to two minutes. Refresh, edits to saved hands and account changes invalidate the cache.
 
-- **Leaks** (`/analytics/leaks`) checks five recurring patterns. Each check uses the available opportunities and a minimum sample size. Open the supporting hands to verify the context or choose Practice for a related set. Free shows the leading pattern.
+- **Leaks** (`/analytics/leaks`) checks recurring patterns by table format. Each check uses the available opportunities and a minimum sample size. Open the supporting hands to verify the context or choose Practice for a related set. Free shows up to two findings. Pro compares results over time.
 - **Performance** (`/analytics/performance`) previews aggression and showdown rates. Pro adds results by position, a starting hand matrix, session trends and on-demand EV comparisons for eligible heads-up river decisions. The EV gap uses editable ranges and the available actions. It is independent of the recorded payout.
-- **Opponents** (`/analytics/opponents`) groups opponents by display name in saved hands shared with the selected player. Pro shows positions, bet sizes, and observed frequencies. Open the exploit solver to test a response to their river tendencies.
+- **Opponents** (`/analytics/opponents`) tracks up to three players on Free. Use **Match players** to group guest IDs before screening, then **Save player stats** to store names and compact observations from the whole table. Observer imports leave personal stats and bankroll alone. Edit or unlink IDs in **Manage players**. Pro compares responses to you and other players and loads river rates into the exploit solver.
 
 ## Training
 
-Open `/training` while signed in, or choose **Practice session** in Review. The eight modes use 151 scenarios, seeded variations and generated deals. Intermediate and advanced equity alternate exposed hands with ranges. Equity enumerates all legal runouts and weights each unblocked combination equally. Scores cover verifiable answers on the first attempt. Preflop and river guidelines are ungraded. Personal practice hides later actions, opponent cards and the recorded choice until feedback.
+Open `/training` while signed in, or choose **Practice session** in Review. The eight modes use curated scenarios, seeded variations and generated deals. Intermediate and advanced equity alternate exposed hands with ranges. Equity enumerates all legal runouts and weights each unblocked combination equally. Scores cover verifiable answers on the first attempt. Preflop and river guidelines are ungraded. Personal practice hides later actions, opponent cards and the recorded choice until feedback.
 
-Free includes ten exercises per UTC day across daily plans, standalone drills and mistake reviews, a ten-spot bank, the latest report and separate practice from up to three key hands per session. Starting a set reserves the exercises. Pro offers all modes, unlimited sets of up to 100 decisions each, custom settings, a timer, deferred feedback, the full bank and history. Saved opponent profiles in the exploit trainer require 20 river opportunities and blend each observed rate with 20 baseline observations.
+Free includes 20 exercises per UTC day across daily plans, standalone drills and mistake reviews, 25 bank spots, the last five reports and separate practice from up to five key hands per session. Starting a set reserves the exercises. Pro offers all modes, unlimited sets of up to 100 decisions each, custom settings, a timer, deferred feedback, the full bank and history. Saved opponent profiles in the exploit trainer require 20 river opportunities and blend each observed rate with 20 baseline observations.
 
 **Today’s practice** combines a saved pattern, a focus skill or recent misses, and up to two due reviews in a set of up to ten. Players without prior results get a rotating set of fundamentals. **Progress** groups completed sessions by Monday UTC and shows Pro players eight weeks of skill trends, decision accuracy and review outcomes. Weekly targets are stored per account in this browser. Older summaries still count toward totals but lack decision and mistake breakdowns.
 
@@ -110,7 +110,7 @@ npm run build      # outputs to dist/
 npm run preview    # serves the production build locally
 ```
 
-`npm run lint` (ESLint) and `npm run test` (Vitest) cover linting and tests.
+`npm run lint` (ESLint) and `npm run test` (Vitest) cover linting and tests. For visual checks against the local fixture, run `npx playwright install chromium --only-shell` once, then `npm run test:ui`.
 
 ## Project structure
 
@@ -156,7 +156,7 @@ frontend/
     ├── SolverSaved.jsx     saved-solves panel + save control
     ├── sessionStats.js     hero stats + opponent river tendencies from imported replays
     ├── statsHands.js       paginated stats for Overview and the solver
-    ├── StatsView.jsx       Session stats page (Pro)
+    ├── StatsView.jsx       Session stats and period comparisons
     ├── ReviewView.jsx      Session selection, ranked decisions and manual flags
     ├── SessionReport.jsx   Playing stats, score, linked ledger and opponents
     ├── sessionGradeWorker.js  runs session checks off the main thread

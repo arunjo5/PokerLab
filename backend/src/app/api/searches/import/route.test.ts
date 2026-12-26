@@ -259,6 +259,14 @@ describe('import item validation', () => {
     await reject(item({ players: new Array(10).fill(null) }), 'Invalid players')
   })
 
+  it('accepts ten seats only for a replay', async () => {
+    const hand = item({isReplay:true, players:Array(10).fill(null), playerNames:Array(10).fill('p'),
+      replay:{setup:{seats:Array(10).fill({})},actions:[],board:[]} })
+    expect((await post([hand])).status).toBe(200)
+    await reject({...hand,players:Array(11).fill(null)}, 'Invalid players')
+    await reject({...hand,playerNames:Array(11).fill(null)}, 'Invalid playerNames')
+  })
+
   it('400 for a missing, non-array or oversized board', async () => {
     await reject({ players: [], odds: {} }, 'Invalid board')
     await reject(item({ board: {} }), 'Invalid board')

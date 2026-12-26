@@ -1,3 +1,4 @@
+import { chooseOption } from './testDropdown.js';
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
@@ -72,7 +73,7 @@ describe('interactive playground', () => {
     const api = vi.fn();
     vi.stubGlobal('fetch', api);
     render(<Playground initialTab="stats" />);
-    fireEvent.change(screen.getByRole('combobox', { name: 'Sample session' }), { target: { value: '1' } });
+    chooseOption(screen.getByRole('combobox', { name: 'Sample session' }), '1');
     fireEvent.change(screen.getByRole('slider', { name: 'Inspect sample hand' }), { target: { value: '0' } });
     const number = sampleSessions[1].hands[0].number;
     fireEvent.click(button('Replay hand #' + number));

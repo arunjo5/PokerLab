@@ -17,14 +17,14 @@ import { getPlan, PLAN_LIMITS } from '@/lib/plan'
 const asMock = (f: unknown) => f as ReturnType<typeof vi.fn>
 const findMany = asMock(prisma.search.findMany)
 
-const FREE = { plan: 'free', interval: null, expiresAt: null, saveCap: 25, limits: PLAN_LIMITS.free, hasCustomer: false }
+const FREE = { plan: 'free', interval: null, expiresAt: null, saveCap: 500, limits: PLAN_LIMITS.free, hasCustomer: false }
 const PRO = { plan: 'pro', interval: 'year', expiresAt: null, saveCap: 5000, limits: PLAN_LIMITS.pro, hasCustomer: true }
 
-const SELECT = { id: true, name: true, createdAt: true, replay: true }
+const SELECT = { id: true, name: true, createdAt: true, playedAt: true, replay: true }
 const AT = new Date('2026-01-15T12:00:00.000Z')
 
 const SESSION = { site: 'PokerNow', started: '2026-01-15', hands: 42 }
-const STATS = { hero: 2, players: 6, bb: 100, agg: 3, calls: 1, net: -450, pot: 1200, v: 2 }
+const STATS = { hero: 2, players: 6, bb: 100, agg: 3, calls: 1, net: -450, pot: 1200, v: 3 }
 
 const row = (id: string, replay: unknown) => ({ id, name: `hand ${id}`, createdAt: AT, replay })
 const analysed = (id: string) => row(id, { session: SESSION, stats: STATS })
@@ -79,13 +79,30 @@ describe('stats hands gates', () => {
     expect(findMany).not.toHaveBeenCalled()
   })
 
-  it('403 pro_required for a free user, without reading any rows', async () => {
+  it('returns basic Free statistics and excludes opponent and street data', async () => {
     asMock(getPlan).mockResolvedValue(FREE)
-    const res = await GET(req())
-    expect(res.status).toBe(403)
-    expect(await res.json()).toEqual({ error: 'Session stats are a Pro feature', code: 'pro_required' })
+    findMany.mockResolvedValue([row('h1', { stats: { ...STATS, vpip: true, pfr: true, tb: false, tbOpp: true, opp: { Bob: [] } } })])
+    const h = await first()
+    expect(h.stats).toMatchObject({ vpip: true, pfr: true, tb: false, tbOpp: true })
+    expect(h.stats).not.toHaveProperty('opp')
+    expect(h.stats).not.toHaveProperty('agg')
+    expect(h).not.toHaveProperty('replay')
     expect(getPlan).toHaveBeenCalledWith('user1')
-    expect(findMany).not.toHaveBeenCalled()
+    expect(findMany.mock.calls[0][0].where.userId).toBe('user1')
+  })
+
+  it('gives Pro the observation key for deduplication without needing the replay', async () => {
+    const observationKey = 'a'.repeat(64)
+    const stats = { ...STATS, currency: '€' }
+    findMany.mockResolvedValue([row('h1', { stats, observationKey }), row('h2', { stats, observationKey: 'untrusted-text' })])
+    const [linked, legacy] = await hands(await GET(req()))
+    expect(linked.observationKey).toBe(observationKey)
+    expect(linked).not.toHaveProperty('replay')
+    expect(legacy).not.toHaveProperty('observationKey')
+    asMock(getPlan).mockResolvedValue(FREE)
+    const basic = await first()
+    expect(basic).not.toHaveProperty('observationKey')
+    expect(basic.stats.currency).toBe('€')
   })
 
   it('lets a pro user read', async () => {
@@ -99,7 +116,7 @@ describe('stats hands query', () => {
     await GET(req())
     expect(findMany).toHaveBeenCalledWith({
       where: { userId: 'user1', isReplay: true },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      orderBy: [{ playedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
       take: 101,
       select: SELECT,
     })
@@ -109,7 +126,7 @@ describe('stats hands query', () => {
     await GET(req('?cursor=h42'))
     expect(findMany).toHaveBeenCalledWith({
       where: { userId: 'user1', isReplay: true },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      orderBy: [{ playedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
       take: 101,
       cursor: { id: 'h42' },
       skip: 1,
@@ -173,7 +190,7 @@ describe('stats hands rows', () => {
   it('returns the stored stats and session, and no replay', async () => {
     findMany.mockResolvedValue([row('h1', { session: SESSION, stats: STATS, hands: [{ a: 1 }] })])
     const h = await first()
-    expect(h).toEqual({ id: 'h1', name: 'hand h1', createdAt: AT.toISOString(), session: SESSION, stats: STATS })
+    expect(h).toEqual({ id: 'h1', name: 'hand h1', createdAt: AT.toISOString(), importedAt: AT.toISOString(), playedAt: null, session: SESSION, stats: STATS })
     expect(h).not.toHaveProperty('replay')
   })
 
@@ -238,14 +255,14 @@ describe('stats hands versioning', () => {
   const at = (v: unknown) => ({ session: SESSION, hands: [{ a: 1 }], stats: { ...STATS, v } })
 
   it('holds the replay back when the stats are current', async () => {
-    findMany.mockResolvedValue([row('h1', at(2))])
+    findMany.mockResolvedValue([row('h1', at(3))])
     const h = await first()
     expect(h).not.toHaveProperty('replay')
-    expect(h.stats).toEqual({ ...STATS, v: 2 })
+    expect(h.stats).toEqual({ ...STATS, v: 3 })
   })
 
   it('holds the replay back when the stats are newer than this server', async () => {
-    findMany.mockResolvedValue([row('h1', at(3))])
+    findMany.mockResolvedValue([row('h1', at(4))])
     expect(await first()).not.toHaveProperty('replay')
   })
 
@@ -286,7 +303,7 @@ describe('stats hands versioning', () => {
   it('maps a mixed page row by row', async () => {
     const stale = at(1)
     const bare = { session: SESSION, hands: [] }
-    findMany.mockResolvedValue([analysed('h1'), row('h2', stale), row('h3', bare), row('h4', at(3))])
+    findMany.mockResolvedValue([analysed('h1'), row('h2', stale), row('h3', bare), row('h4', at(4))])
     const list = await hands(await GET(req()))
     expect(list[0]).not.toHaveProperty('replay')
     expect(list[1].replay).toEqual(stale)

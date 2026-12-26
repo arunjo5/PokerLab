@@ -47,16 +47,22 @@ async function startSave(upload) {
     return unavailable;
   }));
   render(<AuthProvider><App /></AuthProvider>);
-  fireEvent.click(await screen.findByRole('button', { name: 'Import hands' }));
+  fireEvent.click(await screen.findByLabelText('Import hands', { selector: 'button' }));
   const dialog = screen.getByRole('dialog', { name: 'Import hand history' });
   const file = new File([JSON.stringify(log)], 'table.json', { type: 'application/json' });
   fireEvent.change(dialog.querySelector('input[type="file"]'), { target: { files: [file] } });
   fireEvent.click(await within(dialog).findByRole('button', { name: /All hands/ }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Save hands' }));
+  fireEvent.click(await screen.findByText('Save hands', { selector: 'button' }));
   const picker = within(screen.getByRole('dialog', { name: 'Save hands' }));
-  fireEvent.click(picker.getByRole('button', { name: 'Select all' }));
+  // Check the target's accessible name without computing it for every hand in the picker.
+  function clickAction(name) {
+    const action = picker.getByText(name, { selector: 'button' });
+    expect(action).toHaveAccessibleName(name);
+    fireEvent.click(action);
+  }
+  clickAction('Select all');
   expect(upload).not.toHaveBeenCalled();
-  fireEvent.click(picker.getByRole('button', { name: 'Save 101 hands' }));
+  clickAction('Save 101 hands');
   return history;
 }
 
@@ -118,16 +124,19 @@ describe('multi-batch saves from session review', () => {
     if (batch === 2) upload.mockImplementationOnce(items => saved(items, 100));
     upload.mockReturnValueOnce(pending);
     const history = await startSave(upload);
-    await waitFor(() => expect(upload).toHaveBeenCalledTimes(batch));
+    await waitFor(() => {
+      expect(upload).toHaveBeenCalledTimes(batch);
+      const progress = screen.getByRole('progressbar', { name: 'Saving hands' });
+      expect(progress).toHaveAttribute('max', '101');
+      expect(progress).toHaveAttribute('value', batch === 1 ? '0' : '100');
+    });
     const requests = global.fetch.mock.calls.filter(([url]) => url === '/api/searches/import');
     const signal = requests.at(-1)[1].signal;
     expect(signal.aborted).toBe(false);
-    const progress = screen.getByRole('progressbar', { name: 'Saving hands' });
-    expect(progress).toHaveAttribute('max', '101');
-    expect(progress).toHaveAttribute('value', batch === 1 ? '0' : '100');
 
-    fireEvent.click(screen.getByRole('button', { name: /Alex/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    const header = within(screen.getByRole('banner'));
+    fireEvent.click(header.getByRole('button', { name: 'Alex' }));
+    fireEvent.click(header.getByRole('button', { name: 'Sign out' }));
     await screen.findByRole('button', { name: 'Sign in' });
     expect(signal.aborted).toBe(true);
     expect(screen.queryByRole('progressbar', { name: 'Saving hands' })).toBeNull();

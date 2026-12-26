@@ -1,8 +1,10 @@
+import { canonicalRows } from '@/lib/playerStore'
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
 import { readJsonBody, cleanName } from '@/lib/body'
 import { limit } from '@/lib/rateLimit'
+import { dated, expandHand, playedStamp, newestPlayed, previewHero } from '@/lib/handStorage'
 import { getPlan } from '@/lib/plan'
 
 // Per-user row cap comes from the plan. Over it, non-favorites get pruned before favorites.
@@ -36,7 +38,8 @@ export async function POST(request: NextRequest) {
     if (!players || !board || !odds) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
     }
-    if (!Array.isArray(players) || players.length > 9) {
+    const maxSeats = isReplay === true ? 10 : 9
+    if (!Array.isArray(players) || players.length > maxSeats) {
       return NextResponse.json({ error: 'Invalid players' }, { status: 400 })
     }
     if (!Array.isArray(board) || board.length > 5) {
@@ -54,7 +57,7 @@ export async function POST(request: NextRequest) {
     if (
       playerNames != null &&
       (!Array.isArray(playerNames) ||
-        playerNames.length > 9 ||
+        playerNames.length > maxSeats ||
         playerNames.some((n: any) => n != null && (typeof n !== 'string' || n.length > 100)))
     ) {
       return NextResponse.json({ error: 'Invalid playerNames' }, { status: 400 })
@@ -84,6 +87,7 @@ export async function POST(request: NextRequest) {
         scenario: scenario ?? null,
         isReplay: !!isReplay,
         replay: (replay ?? null) as any,
+        ...playedStamp(replay),
         favorite: !!favorite,
         userId,
       },
@@ -114,12 +118,12 @@ export async function POST(request: NextRequest) {
 const PAGE_DEFAULT = 60
 const PAGE_MAX = 200
 const listSelect = {
-  id: true, name: true, favorite: true, isReplay: true, createdAt: true, lastAccessedAt: true,
+  id: true, name: true, favorite: true, isReplay: true, createdAt: true, playedAt: true, lastAccessedAt: true,
   board: true, odds: true, playerNames: true, scenario: true, players: true, replay: true,
 } as const
 
 type Card = { v: string; s: string }
-type Seat = { name?: string; pos?: string; cards?: Card[] | null }
+type Seat = { name?: string; pos?: string; cards?: Card[] | null; sittingOut?: boolean; stack?: number }
 
 // the drawer only previews a row: drop range key lists and replay action logs
 function slimRow(row: { players: unknown; replay: unknown; isReplay: boolean }) {
@@ -132,13 +136,19 @@ function slimRow(row: { players: unknown; replay: unknown; isReplay: boolean }) 
     : row.players
   let replay: unknown = null
   if (row.isReplay && row.replay && typeof row.replay === 'object') {
-    const rep = row.replay as { setup?: { sb?: number; bb?: number; seats?: Seat[] }; board?: Card[]; actions?: unknown[] }
+    const rep = row.replay as {
+      setup?: { sb?: number; bb?: number; seats?: Seat[] }; board?: Card[]; actions?: unknown[]
+      hero?: number | null; heroAbsent?: boolean; roster?: unknown[]
+    }
     const setup = rep.setup || {}
     replay = {
       slim: true,
+      ...previewHero(rep),
       setup: {
         sb: setup.sb, bb: setup.bb,
-        seats: (setup.seats || []).map((s) => ({ name: s?.name, pos: s?.pos, cards: s?.cards ?? null })),
+        seats: (Array.isArray(setup.seats) ? setup.seats : []).map((s) => ({
+          name: s?.name, pos: s?.pos, cards: s?.cards ?? null, ...((s?.sittingOut === true || s?.stack === 0) && { sittingOut: true }),
+        })),
       },
       board: Array.isArray(rep.board) ? rep.board : [],
       actionCount: Array.isArray(rep.actions) ? rep.actions.length : 0,
@@ -172,15 +182,15 @@ export async function GET(request: NextRequest) {
 
     const rows = await prisma.search.findMany({
       where: { userId, ...(starred ? { favorite: true } : {}) },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      orderBy: newestPlayed,
       take: take + 1,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
       select: listSelect,
     })
-    const page = rows.slice(0, take)
+    const page = await canonicalRows(rows.slice(0, take), userId)
     const nextCursor = rows.length > take ? page[page.length - 1].id : null
 
-    return NextResponse.json({ searches: page.map(slimRow), nextCursor })
+    return NextResponse.json({ searches: page.map(row => slimRow(dated(expandHand(row)))), nextCursor })
   } catch (error) {
     console.error('Error fetching searches:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

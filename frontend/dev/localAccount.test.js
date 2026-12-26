@@ -216,7 +216,7 @@ describe('private development account', () => {
     expect(replay.stats).toBeUndefined();
     expect(replay.actions.length).toBeGreaterThan(0);
     const setFlag = (hero, flagged) => request(url, 'PATCH', { id, hero, flagged });
-    expect((await setFlag(9, true)).status).toBe(400);
+    expect((await setFlag(10, true)).status).toBe(400);
     expect((await setFlag(0, 'yes')).status).toBe(400);
     expect((await request(url, 'PATCH', { id: 'missing', hero: 0, flagged: true })).status).toBe(404);
     expect((await setFlag(0, true)).data).toEqual({ id, hero: 0, flagged: true });
@@ -224,7 +224,7 @@ describe('private development account', () => {
     await setFlag(0, false);
     api = localAccount(file);
     const updated = (await request(bySession)).data.hands[0];
-    expect(updated).toEqual({ ...hands[0], replay: { ...replay, reviewFlags: { 1: true } } });
+    expect(updated).toEqual({ ...hands[0], replay: { ...replay, reviewFlags: { 1: true }, flaggedAt: { 1: expect.stringMatching(/^20.*Z$/) } } });
     const original = (await request('/searches/' + id)).data.search;
     expect(original.favorite).toBe(favorite);
     expect(original.replay.stats).toBeDefined();
@@ -371,5 +371,68 @@ describe('Local Pro bankroll', () => {
     expect((await request('/bankroll')).status).toBe(401);
     expect((await save(ledger)).status).toBe(401);
     expect((await remove(ledger.end)).status).toBe(401);
+  });
+});
+
+describe('Local Pro player directory', () => {
+  it('returns the selected seat or an explicit absence in library previews without exposing rosters', async () => {
+    const cases = [
+      [{ hero: 0 }, { hero: 0 }],
+      [{ hero: 1, heroAbsent: false }, { hero: 1, heroAbsent: false }],
+      [{ hero: null }, { hero: null }],
+      [{ heroAbsent: true }, { hero: null, heroAbsent: true }],
+      [{ roster: [1, 0] }, { hero: null }],
+      [{}, {}],
+    ];
+    const hands = cases.map(([replay], i) => ({ id: String(i), isReplay: true, replay: { ...replay, actions: [] },
+      createdAt: '2025-12-20T10:00:00.000Z' }));
+    writeFileSync(file, JSON.stringify({ hands }));
+    api = localAccount(file);
+    const { searches } = (await request('/searches')).data;
+    for (const { id, replay } of searches) {
+      expect(replay).toEqual({ slim: true, actionCount: 0, ...cases[Number(id)][1] });
+    }
+    expect(searches).toHaveLength(cases.length);
+  });
+
+  it('uses private display names in previews and keeps inactive seats out of merge conflicts', async () => {
+    writeFileSync(file, JSON.stringify({ hands: [] }));
+    api = localAccount(file);
+    const refs = ['a', 'b', 'c'].map(ch => ch.repeat(64));
+    const players = refs.map((ref, i) => ({ ref, aliases: ['P' + i] }));
+    const post = body => request('/players', 'POST', body);
+    const { profiles } = (await post({ op: 'identify', players })).data;
+    const seats = [{ name: 'P0' }, { name: 'P1' }, { name: 'P2', sittingOut: true }];
+    const replay = { setup: { seats }, actions: [], refs, observationKey: 'd'.repeat(64) };
+    const { search } = (await request('/searches', 'POST', { isReplay: true, replay })).data;
+    const profileId = profiles[0].id;
+    const merge = i => post({ op: 'merge', profileId, sourceId: profiles[i].id });
+    expect((await merge(1)).status).toBe(409);
+    expect((await merge(2)).status).toBe(200);
+    await post({ op: 'rename', profileId, name: 'James' });
+    api = localAccount(file);
+    const preview = (await request('/searches')).data.searches.find(r => r.id === search.id);
+    expect(preview.replay.setup.seats[0].name).toBe('James');
+    expect(preview.replay.setup.seats[2].sittingOut).toBe(true);
+    const stats = (await request('/stats/hands')).data.hands[0];
+    expect(stats.observationKey).toBe(replay.observationKey);
+    const exported = (await request('/export')).data.hands.find(r => r.id === search.id);
+    expect(exported.replay.refs).toBeUndefined();
+    expect(exported.replay.observationKey).toBeUndefined();
+  });
+
+  it('reconciles overlapping table observations without creating personal history', async () => {
+    const refs = ['a', 'b'].map(ch => ch.repeat(64));
+    const players = refs.map((ref, i) => ({ ref, aliases: ['P' + i] }));
+    const used = (await request('/billing/status')).data.saved;
+    await request('/players', 'POST', { op: 'identify', players });
+    const hand = { handKey: 'c'.repeat(64), sessionId: 's1', playedAt: null,
+      format: 'heads-up', seats: refs.map(ref => ({ ref, stats: [1, 2] })) };
+    const save = h => request('/observations', 'POST', { hands: [h] });
+    expect((await save(hand)).data.added).toBe(1);
+    const playedAt = '2024-02-20T15:05:00.000Z';
+    expect((await save({ ...hand, playedAt })).data.duplicates).toBe(1);
+    expect((await request('/observations?sessionId=s1')).data.hands).toEqual([{ ...hand, playedAt }]);
+    expect((await request('/billing/status')).data.saved).toBe(used);
   });
 });

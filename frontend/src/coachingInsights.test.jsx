@@ -3,6 +3,8 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { CoachingInsights } from './CoachingInsights.jsx';
 import { analyzeCoaching } from './coachingInsights.js';
 import { makeDrill } from './trainingCatalog.js';
+import { dailyEntries, dailyPlan } from './dailyPractice.js';
+import { exercise } from './trainingDrills.js';
 
 const cards = str => str.match(/../g).map(([v, s]) => ({ v, s }));
 const act = (seat, type, street = 0, amount) => ({ seat, type, street, amount });
@@ -82,14 +84,55 @@ describe('Pattern screening', () => {
     expect(result.findings[0]).toMatchObject({ id: 'river-value', hits: 2, sample: 6, config: { decision: 'leading' } });
   });
 
-  it('targets a heads-up defense when most of the evidence is heads up', () => {
+  it('targets heads-up defense only with sufficient evidence from that format', () => {
     const headsUp = { hero: 1, setup, board: [], actions: [act(0, 'raise', 0, 5), act(1, 'call')] };
-    const [focus] = analyze([...copies(6, headsUp), ...copies(4, defend(1, 'call'))]).findings;
+    expect(analyze([...copies(6, headsUp), ...copies(4, defend(1, 'call'))]).findings).toEqual([]);
+    const [focus] = analyze([...copies(10, headsUp), ...copies(4, defend(1, 'call'))]).findings;
+    expect(focus.sample).toBe(10);
     expect(focus.config).toEqual({ seats: 2, position: 'BB', decision: 'facing' });
     const drill = makeDrill(focus.mode, focus.config);
     expect(drill.seats).toHaveLength(2);
     expect(drill.seats[drill.hero].pos).toBe('BB');
     expect(drill.call).toBeGreaterThan(0);
+  });
+
+  it('builds heads-up practice from recurring folds to 3-bets and checks against limps', () => {
+    const games = [
+      { setup, hero: 0, board: [], actions: [act(0, 'raise', 0, 5), act(1, 'raise', 0, 16), act(0, 'fold')] },
+      { setup, hero: 1, board: [], actions: flop },
+    ];
+    const input = rows([...copies(16, games[0]), ...copies(12, games[1])])
+      .map((row, i) => ({ ...row, playedAt: i < 8 ? '2026-01-01' : '2026-01-02' }));
+    const { findings, trends } = analyzeCoaching(input, pro);
+    expect(trends).toMatchObject([{ id: 'threebet-folds', recurring: true }]);
+    expect(findings).toMatchObject([
+      { format: 'heads-up', config: { decision: 'vs3bet', seats: 2, position: 'BTN' } },
+      { format: 'heads-up', config: { decision: 'vsLimp', seats: 2, position: 'BB' } },
+    ]);
+    for (const [index, focus] of findings.entries()) {
+      const plan = dailyPlan({ pro: true, focus, history: [], bank: [] });
+      const drill = exercise(dailyEntries(plan, true, 'heads-up')[0]);
+      expect(drill.title).toBe(['BTN vs 3-bet', 'BB vs button limp'][index]);
+      expect(drill.seats[drill.hero].pos).toBe(focus.config.position);
+      expect(drill.options.map(o => o.value)).toEqual(index ? ['check', 'raise'] : ['fold', 'call', 'raise']);
+    }
+  });
+
+  it('only reports a change when both dated samples qualify, regardless of upload order', () => {
+    const input = rows([...copies(8, defend(2, 'call')), ...copies(8, defend(2, 'fold')), defend(2, 'fold')])
+      .map((row, i) => ({ ...row, createdAt: '2026-12-15', playedAt: i < 8 ? '2026-04-01' : i < 16 ? '2026-01-01' : null }));
+    const analysis = analyzeCoaching(input, pro);
+    expect(analysis.periods).toMatchObject({
+      before: { hands: 8, vpip: 0, tbOpp: 8 }, after: { hands: 8, vpip: 8, tbOpp: 8 },
+    });
+    expect(analysis.trends).toMatchObject([{
+      id: 'bb-folds', format: 'short-handed', before: { hits: 8, sample: 8 }, after: { hits: 0, sample: 8 },
+      cleared: true, recurring: false, delta: -100,
+    }]);
+    expect(analyzeCoaching(input.slice(1), pro).trends).toEqual([]);
+    expect(analyzeCoaching(input).periods).toBeUndefined();
+    render(<CoachingInsights section="leaks" analysis={analysis} pro/>);
+    expect(screen.getByText(/Below threshold now/)).toBeInTheDocument();
   });
 
   it('compares non-all-in sizes on the same street and retains examples of both extremes', () => {
@@ -98,10 +141,17 @@ describe('Pattern screening', () => {
     const split = [...copies(5, small), ...copies(5, openingBet(4, 2)), openingBet(98)];
     expect(analyze(split).findings).toEqual([]);
     const result = analyze([...split, ...copies(5, large)]);
-    const [finding] = result.findings;
+    expect(result.findings.find(f => f.id === 'limp-checks')).toMatchObject({ sample: 16, hits: 16 });
+    const finding = result.findings.find(f => f.id === 'bet-sizing');
     expect(finding).toMatchObject({ id: 'bet-sizing', hits: 10, sample: 10, split: { small: 5, large: 5 },
       config: { street: 'flop' } });
     expect(new Set(finding.hands.map(h => h.action))).toEqual(new Set(['25% pot', '100% pot']));
+    const input = rows([...copies(5, small), ...copies(5, large), ...copies(10, large)])
+      .map((row, i) => ({ ...row, playedAt: i < 10 ? '2026-08-15' : '2026-09-10' }));
+    expect(analyzeCoaching(input, pro).trends.find(t => t.id === 'bet-sizing')).toMatchObject({
+      before: { small: 5, large: 5, sample: 10 }, after: { small: 0, large: 10, sample: 10 },
+      delta: -50, cleared: true,
+    });
   });
 
   it('limits free results and strips evidence and performance data from practice planning', () => {
@@ -109,7 +159,8 @@ describe('Pattern screening', () => {
     const paid = analyzeCoaching(input, pro);
     expect(paid.findings.map(f => f.confidence)).toEqual(['Higher', 'Moderate', 'Low']);
     const free = analyzeCoaching(input);
-    expect(free.findings).toEqual(paid.findings.slice(0, 1));
+    expect(free.findings).toHaveLength(2);
+    expect(free.findings).toEqual(paid.findings.slice(0, 2));
     expect(free.holdings).toBeUndefined();
     expect(free.coverage).toBeUndefined();
     const practice = analyzeCoaching(input, { ...pro, practiceOnly: true });
@@ -124,8 +175,8 @@ describe('Pattern screening', () => {
 describe('Performance reporting', () => {
   it('uses recorded payouts, counts split pots, separates positions and orders sessions by date', () => {
     const example = river();
-    const earlier = { ...example, session: { id: 'x', at: '2026-02-12' } };
-    const later = { ...openingBet(2), session: { id: 'y', at: '2026-02-19' } };
+    const earlier = { ...example, session: { id: 'x', playedAt: '2026-02-12' } };
+    const later = { ...openingBet(2), session: { id: 'y', playedAt: '2026-02-19' } };
     const result = analyze([earlier, { ...earlier, won: { 0: 6, 1: 6 } }, { ...earlier, won: null }, later]);
     expect(result.total).toMatchObject({ hands: 4, settled: 3, netBb: 4, flops: 4, showdowns: 3, settledShowdowns: 2, paid: 2, showdownNet: 3 });
     expect(result.aggression[1]).toMatchObject({ decisions: 4, aggressive: 1 });
@@ -167,6 +218,7 @@ describe('Performance reporting', () => {
   it('offers a live preview on Free without the premium matrix or session list', () => {
     const onUpgrade = vi.fn();
     render(<CoachingInsights section="performance" analysis={analyzeCoaching(rows([river()]))} pro={false} onUpgrade={onUpgrade}/>);
+    for (const label of ['VPIP', 'PFR', '3-bet']) expect(screen.getByText(label)).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Showdown' })).toBeInTheDocument();
     expect(screen.queryByText('Session trends')).toBeNull();
     expect(screen.queryByRole('group', { name: /Starting hand results/ })).toBeNull();

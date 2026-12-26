@@ -1,8 +1,9 @@
+import { Dropdown } from './Dropdown.jsx';
 import { useMemo, useState } from 'react';
 import { ArrowRight, Pencil } from 'lucide-react';
-import { accuracy, countLabel, EV_THRESHOLD, modeName, modes } from './training.js';
+import { accuracy, countLabel, EV_THRESHOLD, FREE_HISTORY, modeName, modes } from './training.js';
 import {
-  readStudyGoal, saveStudyGoal, trainingWeeks, trendPoints, WEEK, weeklyStats, weeklyValue, weekOf,
+  readStudyGoal, saveStudyGoal, trainingWeeks, trainingTotals, trendPoints, WEEK, weeklyStats, weeklyValue, weekOf,
 } from './trainingProgress.js';
 import './trainingProgress.css';
 
@@ -10,6 +11,7 @@ const labels = {
   'equity-range': 'Equity vs. a range', 'equity-hand': 'Equity vs. a hand',
   odds: 'Pot odds', texture: 'Board texture', ranges: 'Range reading', sizing: 'Bet sizing',
   unraised: 'Unraised pot', 'bb-defense': 'Big blind defense', raised: 'Facing a preflop raise',
+  'vs-3bet': 'Button vs 3-bet', 'vs-limp': 'Big blind vs limp',
   'flop-facing': 'Facing a flop bet', 'turn-facing': 'Facing a turn bet', 'river-facing': 'Facing a river bet',
   'flop-bet': 'Flop betting', 'turn-bet': 'Turn betting', 'river-bet': 'River betting',
   legacy: 'Earlier sessions',
@@ -23,7 +25,7 @@ const number = value => value.toLocaleString('en-US');
 const valueText = (value, metric) => value === null ? '—' : metric === 'accuracy'
   ? Math.round(value) + '%' : metric === 'loss' ? value.toFixed(2) : number(value);
 
-function SkillOptions() {
+function skillOptions() {
   return <>
     <option value="all">All exercises</option>
     {Object.entries(modes).map(([key, item]) => <option key={key} value={key}>{item.group}</option>)}
@@ -53,7 +55,7 @@ function Goal({ account, week, onPractice }) {
     {draft ? <form onSubmit={save}>
       <div className="tp-goal-settings">
         <label className="tr-field">Focus
-          <select value={draft.mode} onChange={e => setDraft({ ...draft, mode: e.target.value })}><SkillOptions/></select>
+          <Dropdown aria-label="Focus" value={draft.mode} onChange={e => setDraft({ ...draft, mode: e.target.value })}>{skillOptions()}</Dropdown>
         </label>
         <label className="tr-field">Hands
           <input required type="number" inputMode="numeric" min={1} max={700} step={1} value={draft.target}
@@ -120,9 +122,9 @@ function Trend({ weeks, current, selected, select }) {
     <div className="tr-between tr-wrap">
       <h3>Skill trends</h3>
       <div className="tp-chart-options">
-        <select className="tr-select" aria-label="Filter trends by exercise" value={skill} onChange={e => setSkill(e.target.value)}>
-          <SkillOptions/><option value="personal">Personal hands</option>
-        </select>
+        <Dropdown className="tr-select" aria-label="Filter trends by exercise" value={skill} onChange={e => setSkill(e.target.value)}>
+          {skillOptions()}<option value="personal">Personal hands</option>
+        </Dropdown>
         <div className="tp-switch" role="group" aria-label="Trend metric">
           {Object.entries(metrics).map(([id, name]) => <button key={id} onClick={() => setMetric(id)}
             aria-pressed={metric === id}>{name}</button>)}
@@ -200,10 +202,10 @@ function WeeklyReport({ history, account, bank, onPractice, onBank }) {
       <section>
         <div className="tr-between tr-wrap tp-title">
           <h2>Weekly report</h2>
-          {dates.length > 1 && <select className="tr-select" aria-label="Report week" value={selected}
+          {dates.length > 1 && <Dropdown className="tr-select" aria-label="Report week" value={selected}
             onChange={e => select(Number(e.target.value))}>
             {dates.map(start => <option key={start} value={start}>{start === current ? 'This week' : date(start, true)}</option>)}
-          </select>}
+          </Dropdown>}
         </div>
         <p>{range(selected)} · UTC</p>
         {week.sessions ? <Totals week={week} previous={previous} pro/> :
@@ -219,22 +221,36 @@ function WeeklyReport({ history, account, bank, onPractice, onBank }) {
   </div>;
 }
 
-export function TrainingProgress({ history, pro, more, onUpgrade, ...props }) {
-  if (!pro) {
-    const last = history[0];
-    const week = last && [...trainingWeeks([last]).values()][0];
-    return <div className="tp-progress">
-      <section><h2>Last session</h2>
-        {week ? <><p>{date(last.at, true)} · {modeName(last.mode)}</p><Totals week={week}/></>
-          : <p>Complete a training set to see your results.</p>}
-      </section>
-      {week && <Decisions week={week}/>}
-      <div className="tr-notice">
-        <p>Pro adds weekly reports, skill trends, mistake reviews and practice goals.</p>
-        <button className="tr-text" onClick={onUpgrade}>See Pro <ArrowRight size={14}/></button>
+function RecentProgress({ history, onUpgrade }) {
+  const [selected, setSelected] = useState('');
+  const sessions = history.slice(0, FREE_HISTORY);
+  const choice = sessions.find(item => item.id === selected);
+  const stats = trainingTotals(choice ? [choice] : sessions);
+  return <div className="tp-progress">
+    <section>
+      <div className="tr-between tr-wrap tp-title">
+        <h2>Recent sessions</h2>
+        {sessions.length > 1 && <Dropdown className="tr-select" aria-label="Training session"
+          value={choice?.id || ''} onChange={e => setSelected(e.target.value)}>
+          <option value="">Last {sessions.length} sessions</option>
+          {sessions.map((item, i) => <option value={item.id} key={item.id}>
+            {i + 1} · {date(item.at)} · {modeName(item.mode)}
+          </option>)}
+        </Dropdown>}
       </div>
-    </div>;
-  }
+      {sessions.length === 1 && <p>{date(sessions[0].at, true)} · {modeName(sessions[0].mode)}</p>}
+      {stats ? <Totals week={stats}/> : <p>Complete a training set to see your results.</p>}
+    </section>
+    {stats && <Decisions week={stats}/>}
+    <div className="tr-notice">
+      <p>Pro adds weekly reports, skill trends, mistake reviews and practice goals.</p>
+      <button className="tr-text" onClick={onUpgrade}>See Pro <ArrowRight size={14}/></button>
+    </div>
+  </div>;
+}
+
+export function TrainingProgress({ history, pro, more, onUpgrade, ...props }) {
+  if (!pro) return <RecentProgress history={history} onUpgrade={onUpgrade}/>;
   if (more) return <p role="status">Preparing weekly reports…</p>;
   return <WeeklyReport {...props} history={history}/>;
 }

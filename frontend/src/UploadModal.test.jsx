@@ -65,7 +65,7 @@ describe('UploadModal file intake (drop phase)', () => {
     vi.stubGlobal('FileReader', class { constructor() { created(); } readAsText() {} });
     const { container } = renderModal();
     const file = new File(['{}'], 'big.json', { type: 'application/json' });
-    Object.defineProperty(file, 'size', { value: 10 * 1024 * 1024 + 1 });
+    Object.defineProperty(file, 'size', { value: 25 * 1024 * 1024 + 1 });
     fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [file] } });
     expect(screen.getByText(/unexpectedly large/)).toBeInTheDocument();
     expect(created).not.toHaveBeenCalled();

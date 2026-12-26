@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client'
 import { NextResponse } from 'next/server'
 import { getPlan } from '@/lib/plan'
 
-// session stats are pro-only
+// Pro-only derived statistics and backfills.
 export async function requirePro(userId: string) {
   const { plan } = await getPlan(userId)
   if (plan === 'pro') return null
@@ -10,7 +10,7 @@ export async function requirePro(userId: string) {
 }
 
 // rows whose stats predate this get their replay sent back for re-analysis
-export const STATS_VERSION = 2
+export const STATS_VERSION = 3
 
 const NUM = ['hero', 'players', 'bb', 'agg', 'calls', 'net', 'pot', 'v'] as const
 const BOOL = ['cents', 'vpip', 'pfr', 'tbOpp', 'tb', 'flop', 'sd', 'wsd'] as const

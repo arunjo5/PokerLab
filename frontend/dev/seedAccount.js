@@ -41,15 +41,15 @@ export function seedAccount() {
   friday.setHours(19, 0, 0, 0);
   const hands = sampleSessions.flatMap(({ label, hands }, index) => {
     const start = friday.getTime() - [0, 2, 5][index] * 86400000;
-    const session = { id: 'session-' + index, label, at: new Date(start).toISOString() };
+    const session = { id: 'session-' + index, label, at: new Date(start).toISOString(), playedAt: new Date(start).toISOString() };
     return hands.map(({ id, number, replay }, i) => {
       const createdAt = new Date(start + i * 90000).toISOString();
       return {
-        id, handId: id, name: 'Hand #' + number, createdAt, lastAccessedAt: createdAt,
+        id, handId: id, playedAt: createdAt, importedAt: createdAt, name: 'Hand #' + number, createdAt, lastAccessedAt: createdAt,
         isReplay: true, favorite: i === 0 || i === hands.length - 1,
         players: replay.setup.seats.map(seat => ({ kind: 'hand', hand: seat.cards })),
         odds: {}, board: replay.board,
-        replay: { ...replay, session, stats: analyzeHand(replay) },
+        replay: { ...replay, playedAt: createdAt, session, stats: analyzeHand(replay) },
       };
     });
   }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));

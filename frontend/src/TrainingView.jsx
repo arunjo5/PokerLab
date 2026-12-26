@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { apiCall, jsonBody } from './api.js';
-import { combinedBank, finishPayload, recordAnswer } from './training.js';
+import { combinedBank, finishPayload, recordAnswer, FREE_BANK, FREE_DAILY, FREE_HISTORY } from './training.js';
 import { exercise, loadExercise, makeSet } from './trainingDrills.js';
 import { Practice, PersonalSetup } from './TrainingSetup.jsx';
 import TrainingExercise from './TrainingExercise.jsx';
@@ -86,8 +86,9 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
     if (page === 'progress' && pro && data.nextCursor && !loading && !loadError) load(data.nextCursor);
   }, [page, pro, data, loading, loadError, load]);
   const saved = data?.bank || [];
-  const bank = combinedBank(pro ? saved : saved.slice(0, Math.max(0, 10 - localBank.length)),
-    pro ? localBank : localBank.slice(0, 10));
+  const history = pro ? data.history : data?.history.slice(0, FREE_HISTORY);
+  const bank = combinedBank(pro ? saved : saved.slice(0, Math.max(0, FREE_BANK - localBank.length)),
+    pro ? localBank : localBank.slice(0, FREE_BANK));
   const upgrade = () => navigate('plans');
   const patch = values => update(old => ({ ...old, ...values }));
   const changeRun = change => update(prev => prev.run?.id === run.id ? { ...prev, run: change(prev.run) } : prev);
@@ -163,7 +164,7 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
       return;
     }
     const items = combinedBank(localBank, local);
-    patch({ page: 'report', run: null, source: null, localBank: pro ? items : items.slice(0, 10),
+    patch({ page: 'report', run: null, source: null, localBank: pro ? items : items.slice(0, FREE_BANK),
       report: { records: run.records, summary: body.summary } });
     load();
   }
@@ -185,7 +186,7 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
   const busy = !!activity || loading;
   const back = () => go('practice');
   const personal = () => go('personal');
-  const remaining = data?.remaining ?? 10;
+  const remaining = data?.remaining ?? FREE_DAILY;
   const play = run && page === 'play';
   const finishing = play && (activity || error?.finishing);
   return <>
@@ -198,7 +199,7 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
             aria-current={(page === 'personal' ? 'practice' : page) === id ? 'page' : undefined}
             onClick={() => go(id)}>{title}{id === 'bank' && bank.length > 0 && <span>{bank.length}</span>}</button>)}
         </nav>
-        {data && !pro && <span>{remaining} of 10 left today</span>}
+        {data && !pro && <span>{remaining} of {FREE_DAILY} left today</span>}
       </div>}
       {loadError && <div className="tr-notice" role="alert">{loadError}
         <button className="tr-text" onClick={() => load()}>Reload</button></div>}
@@ -210,10 +211,10 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
       {data && !play && <>
         {page === 'practice' && <>
           <DailyPractice {...{ account, focus, recommendation, pro, remaining, bank, busy, start, navigate }}
-            history={data.history} clear={() => patch({ focus: null })}/>
+            history={history} clear={() => patch({ focus: null })}/>
           <Practice mode={mode} choose={mode => patch({ mode })} start={start} account={account}
             pro={pro} remaining={remaining} personal={personal} upgrade={upgrade} busy={busy}/>
-          <Recent history={data.history} open={() => go('history')}/>
+          <Recent history={history} open={() => go('history')}/>
         </>}
         {page === 'personal' && <>
           <button className="tr-back" onClick={back}><ArrowLeft size={15}/>All exercises</button>
@@ -222,11 +223,11 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
         </>}
         {page === 'bank' && <Bank bank={bank} pro={pro} remaining={remaining} busy={busy} start={start}
           remove={remove} upgrade={upgrade} home={back}/>}
-        {page === 'history' && <History history={data.history} pro={pro} more={!!data.nextCursor} home={back} upgrade={upgrade}/>}
-        {page === 'progress' && !loadError && <TrainingProgress account={account} history={data.history} bank={bank}
+        {page === 'history' && <History history={history} pro={pro} more={pro && !!data.nextCursor} home={back} upgrade={upgrade}/>}
+        {page === 'progress' && !loadError && <TrainingProgress account={account} history={history} bank={bank}
           pro={pro} onUpgrade={upgrade} onPractice={chosen => go('practice', chosen || mode)}
           onBank={() => go('bank')} more={!!data.nextCursor}/>}
-        {['history', 'bank'].includes(page) && data.nextCursor &&
+        {['history', 'bank'].includes(page) && pro && data.nextCursor &&
           <button className="btn tr-load" disabled={busy} onClick={() => load(data.nextCursor)}>Load more</button>}
         {page === 'report' && report && <Report {...report} pro={pro} home={back} mistakes={() => go('bank')}
           due={bank.some(item => item.due <= new Date().toISOString())}

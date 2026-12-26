@@ -11,7 +11,7 @@ import { getPlan, PLAN_LIMITS } from '@/lib/plan'
 
 const asMock = (f: unknown) => f as ReturnType<typeof vi.fn>
 
-const FREE = { plan: 'free', interval: null, expiresAt: null, saveCap: 25, limits: PLAN_LIMITS.free, hasCustomer: false }
+const FREE = { plan: 'free', interval: null, expiresAt: null, saveCap: 500, limits: PLAN_LIMITS.free, hasCustomer: false }
 const PRO = { plan: 'pro', interval: 'year', expiresAt: null, saveCap: 5000, limits: PLAN_LIMITS.pro, hasCustomer: true }
 
 const NUM = ['hero', 'players', 'bb', 'agg', 'calls', 'net', 'pot', 'v'] as const
@@ -198,8 +198,8 @@ describe('validStats size', () => {
 })
 
 describe('STATS_VERSION', () => {
-  it('is exported as 2', () => {
-    expect(STATS_VERSION).toBe(2)
+  it('is exported as 3', () => {
+    expect(STATS_VERSION).toBe(3)
   })
 })
 

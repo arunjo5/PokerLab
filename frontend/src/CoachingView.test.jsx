@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { seedAccount } from '../dev/seedAccount.js';
 import App from './App.jsx';
 import { AuthProvider } from './AuthContext.jsx';
@@ -44,7 +44,9 @@ afterEach(() => {
 describe('Coaching across Analytics and Training', () => {
   it('follows the daily recommendation to the evidence and reserves one paid set only on Start', async () => {
     const { reads, writes } = open('/training');
-    fireEvent.click(await button('View finding'));
+    // The panel appears after both pages of saved hands have been analyzed.
+    const daily = await screen.findByRole('region', { name: 'Today’s practice' }, { timeout: 3000 });
+    fireEvent.click(within(daily).getByRole('button', { name: 'View finding' }));
     expect(await screen.findByText(/162 hands played/)).toBeVisible();
     expect(window.location.pathname).toBe('/analytics/leaks');
     fireEvent.click((await screen.findAllByRole('button', { name: 'Practice' }))[0]);
@@ -65,10 +67,11 @@ describe('Coaching across Analytics and Training', () => {
     expect(writes).toEqual([expect.objectContaining({ op: 'start', mode: 'daily', count: 1, custom: false })]);
   });
 
-  it('keeps the Free opponent page from loading the library', async () => {
+  it('loads a limited opponent overview on Free', async () => {
     const { reads } = open('/analytics/opponents', { plan: 'free' });
-    expect(await screen.findByText('Study individual opponents with Pro')).toBeVisible();
-    expect(reads).toEqual([]);
+    expect(await screen.findByText(/Free includes three opponent profiles/)).toBeVisible();
+    expect(reads).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /Open exploit solver/i })).toBeNull();
   });
 
   it('respects a server preview even when billing still reports Pro', async () => {

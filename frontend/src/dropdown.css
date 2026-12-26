@@ -1,0 +1,38 @@
+button.dropdown {
+  max-width: 100%; min-width: 0; min-height: 40px;
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 12px; cursor: pointer; text-align: left; font: inherit;
+  color: var(--text); background: var(--bg-elev); border: 1px solid var(--border-2); border-radius: 8px;
+}
+button.dropdown .dropdown-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.dropdown > svg { color: var(--text-soft); flex: none; }
+button.dropdown:disabled { opacity: .55; cursor: default; }
+button.dropdown:enabled:is(:hover,[aria-expanded=true]) { border-color: var(--gold-dim); }
+button.dropdown[aria-expanded=true] > svg { color: var(--gold); transform: rotate(180deg); }
+.dropdown-menu {
+  position: fixed; z-index: 150; overflow: auto; width: max-content; overscroll-behavior: contain;
+  background: var(--bg-elev); color: var(--text); border: 1px solid var(--border-2);
+  box-shadow: 0 10px 32px rgb(0 0 0 / .22), 0 2px 6px rgb(0 0 0 / .08);
+  border-radius: 12px; padding: 4px; font: 450 14px/1.35 var(--font-ui);
+  text-align: left; letter-spacing: normal; scrollbar-width: thin;
+}
+.light .dropdown-menu { box-shadow: 0 10px 32px rgb(38 31 19 / .12), 0 2px 6px rgb(38 31 19 / .06); }
+.dropdown-menu [role=option] {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  cursor: pointer; border-radius: 7px; padding: 8px 10px; min-height: 38px;
+  overflow-wrap: anywhere; white-space: normal; user-select: none;
+}
+.dropdown-menu .st-menu-label { flex: 1; min-width: 0; }
+.dropdown-menu .st-menu-count { font-size: 12px; color: var(--text-soft); font-variant-numeric: tabular-nums; }
+.dropdown-menu [role=option] svg { flex: none; }
+.dropdown-menu [aria-selected=true] { color: var(--gold); font-weight: 620; }
+.dropdown-menu [aria-disabled=true] { color: var(--text-faint); cursor: default; }
+.dropdown-menu .is-active { background: var(--gold-soft); outline: 1px solid var(--gold-dim); outline-offset: -1px; }
+@media (pointer: coarse), (max-width: 640px) {
+  button.dropdown { min-height: 44px; }
+  .dropdown-menu { font-size: 16px; }
+  .dropdown-menu [role=option] { min-height: 44px; }
+}
+@media (forced-colors: active) {
+  .dropdown-menu .is-active { outline: 2px solid Highlight; }
+}

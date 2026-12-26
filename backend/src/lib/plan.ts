@@ -5,7 +5,7 @@ export type Plan = 'free' | 'pro'
 export type PlanLimits = { saveCap: number; shareLinks: number; ranges: number; solves: number }
 
 export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
-  free: { saveCap: 25, shareLinks: 0, ranges: 3, solves: 3 },
+  free: { saveCap: 500, shareLinks: 0, ranges: 10, solves: 10 },
   pro: { saveCap: 5000, shareLinks: 500, ranges: 200, solves: 200 },
 }
 

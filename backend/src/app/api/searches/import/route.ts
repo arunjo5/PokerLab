@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { readJsonBody, cleanName } from '@/lib/body'
+import { compactImport, playedStamp } from '@/lib/handStorage'
 import { userGate } from '@/lib/gate'
 import { getPlan } from '@/lib/plan'
 
@@ -29,14 +30,15 @@ function invalid(it: Item): string | null {
   if (!it || typeof it !== 'object' || Array.isArray(it)) return 'Invalid item'
   const { handId, name, players, board, odds, playerNames, replay } = it
   if (handId != null && (typeof handId !== 'string' || !handId || handId.length > MAX_HAND_ID)) return 'Invalid handId'
-  if (!Array.isArray(players) || players.length > 9) return 'Invalid players'
+  const maxSeats = it.isReplay === true ? 10 : 9
+  if (!Array.isArray(players) || players.length > maxSeats) return 'Invalid players'
   if (!Array.isArray(board) || board.length > 5) return 'Invalid board'
   if (typeof odds !== 'object' || odds === null || Array.isArray(odds)) return 'Invalid odds'
   if (name != null && (typeof name !== 'string' || name.length > MAX_NAME)) return 'Invalid name'
   if (
     playerNames != null &&
     (!Array.isArray(playerNames) ||
-      playerNames.length > 9 ||
+      playerNames.length > maxSeats ||
       playerNames.some((n: unknown) => n != null && (typeof n !== 'string' || n.length > 100)))
   ) {
     return 'Invalid playerNames'
@@ -50,6 +52,37 @@ function invalid(it: Item): string | null {
     return 'Field too large'
   }
   return null
+}
+
+// A user may upload a historical file again with its ledger. Hydrate only
+// absent metadata on a matching deal. Never overwrite flags, notes, saved
+// analysis or an existing date, and never use file upload time as play time.
+async function restoreMetadata(tx: Prisma.TransactionClient, userId: string, rows: Prisma.SearchCreateManyInput[]) {
+  const input = rows.filter(row => {
+    const replay = row.replay as Prisma.JsonObject | null
+    return row.isReplay && row.handId && Array.isArray(replay?.actions) &&
+      (row.playedAt || Array.isArray(replay.refs))
+  }).map(({ handId, replay, playedAt }) => ({ handId, replay, playedAt }))
+  if (!input.length) return
+  await tx.$executeRaw`
+    WITH incoming AS (
+      SELECT * FROM jsonb_to_recordset(${JSON.stringify(input)}::jsonb)
+        AS h("handId" text, replay jsonb, "playedAt" timestamp)
+    )
+    UPDATE "Search" s SET "playedAt" = coalesce(s."playedAt", h."playedAt"),
+      replay = s.replay ||
+        CASE WHEN s."playedAt" IS NULL AND h."playedAt" IS NOT NULL
+          THEN jsonb_build_object('playedAt', h.replay->'playedAt') ELSE '{}'::jsonb END ||
+        CASE WHEN NOT (s.replay ? 'refs') AND jsonb_typeof(h.replay->'refs') = 'array'
+          THEN jsonb_strip_nulls(jsonb_build_object('refs', h.replay->'refs', 'observationKey', h.replay->'observationKey'))
+          ELSE '{}'::jsonb END
+    FROM incoming h
+    WHERE s."userId" = ${userId} AND s."handId" = h."handId" AND s."isReplay"
+      AND s.replay->'actions' = h.replay->'actions' AND s.replay->'board' = h.replay->'board'
+      AND s.replay #> '{setup,bb}' = h.replay #> '{setup,bb}'
+      AND jsonb_array_length(s.replay #> '{setup,seats}') = jsonb_array_length(h.replay #> '{setup,seats}')
+      AND ((s."playedAt" IS NULL AND h."playedAt" IS NOT NULL) OR
+        (NOT (s.replay ? 'refs') AND jsonb_typeof(h.replay->'refs') = 'array'))`
 }
 
 // Explicit saves from a screened session must never evict the user's library.
@@ -86,6 +119,7 @@ async function saveSessionRows(userId: string, rows: Prisma.SearchCreateManyInpu
             code: 'history_full', error: 'Select fewer hands or make space before saving.', limit: limit(used),
           }, { status: 409 })
         }
+        if (existing.length) await restoreMetadata(tx, userId, rows.filter(r => ids.has(r.handId ?? null)))
         const inserted = pending.length
           ? await tx.search.createManyAndReturn({ data: pending, select })
           : []
@@ -125,7 +159,7 @@ export async function POST(request: NextRequest) {
 
     // Spread timestamps so history keeps the order the hands were played in.
     const base = Date.now() - items.length
-    const rows = items.map((it: Item, i: number) => ({
+    const rows = items.map((it: Item, i: number) => compactImport({
       userId: who.userId,
       handId: typeof it.handId === 'string' && it.handId ? it.handId : null,
       name: typeof it.name === 'string' ? cleanName(it.name) : null,
@@ -136,6 +170,7 @@ export async function POST(request: NextRequest) {
       isReplay: !!it.isReplay,
       replay: (it.replay ?? null) as never,
       favorite: !!it.favorite,
+      ...playedStamp(it.replay),
       createdAt: new Date(base + i),
       lastAccessedAt: new Date(base + i),
     }))

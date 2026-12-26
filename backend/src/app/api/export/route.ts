@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { expandHand, publicHand } from '@/lib/handStorage'
 import { userGate } from '@/lib/gate'
 
 const PAGE_SIZE = 100
@@ -24,7 +25,8 @@ export async function GET(request: NextRequest) {
     })
     const hands = []
     let bytes = 0
-    for (const row of rows.slice(0, PAGE_SIZE)) {
+    for (const stored of rows.slice(0, PAGE_SIZE)) {
+      const row = publicHand(expandHand(stored))
       bytes += Buffer.byteLength(JSON.stringify(row))
       if (bytes > MAX_BYTES && hands.length) break
       hands.push(row)

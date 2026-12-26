@@ -30,3 +30,42 @@ export function defendLimit(pos, loose, open) {
   const bbLimit = loose ? (open === 2 ? 7 : 6) : 5;
   return pos === 'BB' ? bbLimit - pricePenalty : Math.max(1, (loose ? 4 : 2) - pricePenalty);
 }
+
+// Anchor the preflop trainer and imported-hand reviews to the same simple
+// guide. A band is an ordinal teaching aid, not a solved mixed strategy.
+export function preflopAdvice({ key, seats, pos, left, stack, decision, from, open = 1, threeBet }) {
+  const tier = band(key);
+  const headsUp = seats === 2;
+  const shallow = stack < 30;
+  const late = ['BTN', 'SB', 'CO'].includes(from);
+  let limit, raiseLimit;
+  if (decision === 'leading') {
+    limit = openLimit(seats, left);
+    // Preserve room to complete the small blind with weaker holdings heads up.
+    raiseLimit = headsUp ? shallow ? 4 : 5 : limit;
+  } else if (decision === 'vsLimp') {
+    limit = 8; // BB can always check.
+    raiseLimit = shallow ? 2 : 3;
+  } else if (decision === 'vs3bet') {
+    const expensive = threeBet >= 4 * open || threeBet >= stack * .25;
+    limit = (headsUp ? 4 : 3) - Number(expensive) - Number(!headsUp && !late);
+    raiseLimit = Number(shallow);
+  } else {
+    limit = defendLimit(pos, late, open);
+    if (headsUp && open > 2) limit++;
+    if (shallow && open > 2) limit--;
+    if (pos === 'SB') limit = Math.min(limit, late ? 3 : 1);
+    raiseLimit = pos === 'SB' ? limit : headsUp && open <= 3 ? 2 : late ? 1 : 0;
+  }
+  limit = Math.max(0, limit);
+  const action = tier > limit ? 'fold' : tier <= raiseLimit ? 'raise' : decision === 'vsLimp' ? 'check' : 'call';
+  return { tier, limit, action };
+}
+
+export function actionName(action, decision) {
+  if (action === 'raise') {
+    return { leading: 'Open raise', vsLimp: 'Raise over limp', facing: '3-bet', vs3bet: '4-bet' }[decision];
+  }
+  if (action === 'call') return decision === 'leading' ? 'Limp' : 'Call';
+  return action === 'check' ? 'Check' : 'Fold';
+}

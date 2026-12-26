@@ -29,15 +29,15 @@
 .upload-progress button { justify-self: end; }
 
 .review .link-btn:disabled { color: var(--text-faint); cursor: default; text-decoration: none; }
-.review select, .rv-tools label {
+.review .dropdown, .rv-tools label {
   min-height: 38px; padding-block: 8px; padding-left: 12px; font: inherit; font-size: 13px;
   border: 1px solid var(--border-2); border-radius: 8px; background-color: var(--bg-elev); color: var(--text); min-width: 0;
 }
-.review select { cursor: pointer; }
+.review .dropdown { cursor: pointer; }
 .rv-settings, .rv-settings label, .rv-tools, .rv-tools label { display: flex; align-items: center; gap: 9px; }
 .rv-settings { flex-wrap: wrap; gap: 10px 22px; }
 .rv-settings label { font-size: 13px; color: var(--text-dim); white-space: nowrap; max-width: 100%; }
-.rv-settings select { max-width: min(320px, 62vw); text-overflow: ellipsis; }
+.rv-settings .dropdown { max-width: min(320px, 62vw); text-overflow: ellipsis; }
 .rv-kpis {
   display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); border: 1px solid var(--border);
   background: var(--bg-elev); border-radius: 14px; padding: 17px 0; font-variant-numeric: tabular-nums;
@@ -81,7 +81,7 @@
 .rv-filters button span { color: var(--text-soft); font-weight: 400; margin-left: 3px; font-size: 12px; }
 .rv-tools { padding: 14px 15px 4px; }
 .rv-tools label { flex: 1; padding-right: 10px; color: var(--text-soft); }
-.rv-tools select, .rv-tools svg { flex: none; }
+.rv-tools .dropdown, .rv-tools svg { flex: none; }
 .rv-tools input { background: none; border: 0; color: var(--text); min-width: 0; flex: 1; font: inherit; padding: 0; }
 .rv-tools input::placeholder { color: var(--text-soft); }
 .rv-tools label:focus-within { border-color: var(--gold); box-shadow: 0 0 0 2px var(--gold-soft); }
@@ -168,7 +168,7 @@
   .rv-detail .rv-back { display: inline-flex; align-items: center; gap: 7px; align-self: flex-start; min-height: 36px; }
   .rv-arrows .icon-btn, .rv-paging .icon-btn { width: 42px; height: 42px; }
   .rv-streets button { min-height: 38px; }
-  .rv-practice .btn, .rv-actions .btn, .review select, .rv-tools label { min-height: 42px; }
+  .rv-practice .btn, .rv-actions .btn, .review .dropdown, .rv-tools label { min-height: 42px; }
   .rv-tools input { font-size: 16px; }
   .rv-tools input::placeholder { font-size: 13px; }
   .rv-list li.selected { border-left-color: transparent; background: transparent; }
@@ -183,7 +183,7 @@
   .review.stats { gap: 14px; }
   .review .stats-head { gap: 12px; }
   .rv-settings label { width: 100%; justify-content: space-between; }
-  .rv-settings select { width: 66%; max-width: none; }
+  .rv-settings .dropdown { width: 66%; max-width: none; }
 }
 @media (max-width: 480px) {
   .stats-head .rv-actions { width: 100%; gap: 6px 8px; }

@@ -1,5 +1,5 @@
 import { expandRangeKey, makeDeck, RANK, SUITS } from './pokerEngine.js';
-import { band, openLimit, defendLimit } from './preflopGuide.js';
+import { band, openLimit, preflopAdvice } from './preflopGuide.js';
 import { ReplayEngine } from './replayerEngine.js';
 import { rangeKey } from './solverEngine.js';
 import { defaults, profiles, ratesFor, titleCase } from './training.js';
@@ -87,8 +87,52 @@ function strategy(value, detail, size) {
   return { category: 'strategy', value, size, target, detail };
 }
 
+function headsUpResponse(row, config, rand, cards) {
+  const { stack, decision, difficulty } = config;
+  const limp = decision === 'vsLimp';
+  const hero = limp ? 1 : 0;
+  const villain = 1 - hero;
+  const open = limp ? 1 : stack < 25 ? 2 : difficulty === 'basic' ? 2.5 : [2, 2.5, 3][rand(3)];
+  const threeBet = limp ? 1 : stack <= 12 ? stack :
+    round(open * (difficulty === 'basic' ? 3 : [2.5, 3, 4][rand(3)]));
+  const seats = ['BTN', 'BB'].map((pos, i) => {
+    const bet = i ? threeBet : open;
+    return { pos, name: i === hero ? 'You' : pos, bet, stack: round(stack - bet), folded: false,
+      ...(i === hero && { cards }) };
+  });
+  const call = round(threeBet - open);
+  const pot = round(threeBet + open);
+  const min = limp ? 2 : round(2 * threeBet - open);
+  const suggested = limp ? Math.min(3.5, stack) : Math.min(stack, round(2.3 * threeBet));
+  const { action, tier } = preflopAdvice({ key: row.key, seats: 2, pos: seats[hero].pos, stack, decision, open, threeBet });
+  const shove = threeBet === stack;
+  const line = shove ? tier <= 3 ? 'call' : 'fold' : action;
+  const choices = actions(call, shove ? call : stack, min, suggested);
+  // A limp leaves the big blind a free check. The blind is a live bet.
+  if (limp) {
+    choices.options[1] = { value: 'raise', label: 'Raise' };
+    choices.sizing.action = 'raise';
+  }
+  const note = limp ? 'You can check for free. A raise builds a pot out of position against the button’s limping range.' :
+    'Calling costs ' + call + ' bb for a ' + round(100 * call / (pot + call)) + '% break-even price before rake if betting ends here. ' +
+    (shove ? 'The big blind is all in, so you cannot reraise.' :
+      'You have position after the flop. Compare the price with the risk of a 4-bet at ' + stack + ' bb effective.');
+  return {
+    street: 'preflop', seats, hero, villain, board: [], pot, call, ...choices,
+    history: limp ? ['BTN completes to 1 bb.'] :
+      ['BTN raises to ' + open + ' bb.', 'BB 3-bets to ' + threeBet + ' bb.'],
+    title: limp ? 'BB vs button limp' : 'BTN vs 3-bet',
+    prompt: limp ? 'Check your option or raise?' : 'You opened the button. How do you respond to the 3-bet?',
+    solution: strategy(line, note, line === 'raise' ? suggested : undefined),
+  };
+}
+
 function preflop(row, config, rand, seed, cycle) {
   const { seats: count, decision, stack, difficulty } = config;
+  const combos = shuffle(expandRangeKey(row.key), random([seed, row.id]));
+  if (count === 2 && ['vsLimp', 'vs3bet'].includes(decision)) {
+    return headsUpResponse(row, config, rand, combos[cycle % combos.length]);
+  }
   const positions = ReplayEngine.positionsForCount(count);
   const order = positions.slice(3).concat(positions.slice(0, 3));
   const allowed = order.filter((p, i) => decision === 'leading' ? p !== 'BB' : decision !== 'facing' || i > 0);
@@ -99,7 +143,6 @@ function preflop(row, config, rand, seed, cycle) {
   const short = stack <= 10;
   const open = !facing ? 1 : short ? stack : difficulty === 'basic' ? 2.5 :
     (difficulty === 'advanced' ? [2, 2.3, 3, 4] : [2, 2.5, 3])[rand(difficulty === 'advanced' ? 4 : 3)];
-  const combos = shuffle(expandRangeKey(row.key), random([seed, row.id]));
   const seats = positions.map(p => {
     const bet = p === opener ? open : p === 'BB' ? 1 : p === 'SB' || count === 2 ? 0.5 : 0;
     return { name: p === pos ? 'You' : p, pos: p, stack: round(stack - bet), bet,
@@ -119,10 +162,11 @@ function preflop(row, config, rand, seed, cycle) {
   const tier = band(row.key);
   let line, rule;
   if (!facing) {
-    const limit = openLimit(count, left);
     const weakDraw = short && row.key.endsWith('s') && RANK[row.key[0]] <= 9;
-    line = tier <= limit && !(weakDraw && left > 2) ? 'raise' : 'fold';
-    rule = 'With ' + left + (left === 1 ? ' player' : ' players') + ' behind, use a ' +
+    line = short ? (tier <= openLimit(count, left) && !(weakDraw && left > 2) ? 'raise' : 'fold') :
+      preflopAdvice({ key: row.key, seats: count, pos, left, decision: 'leading', stack }).action;
+    rule = count === 2 && !short ? 'You post the small blind and have position after the flop. Calling completes the blind, also called limping.' :
+      'With ' + left + (left === 1 ? ' player' : ' players') + ' behind, use a ' +
       (short ? 'push-or-fold' : 'raise-or-fold') + ' starting plan.';
   } else if (short) {
     const limit = count === 2 ? stack <= 6 ? 6 : 5 : loose ? 3 : 1;
@@ -131,9 +175,7 @@ function preflop(row, config, rand, seed, cycle) {
       ? ' Closing the action, you need ' + round(100 * call / (pot + call)) + '% equity before rake.'
       : ' Players yet to act can still wake up with a strong hand.');
   } else {
-    const defend = defendLimit(pos, loose, open);
-    line = tier <= (loose ? 1 : 0) ? 'raise' : tier <= defend ? 'call' : 'fold';
-    if (pos === 'SB' && line === 'call') line = tier <= (loose ? 3 : 1) ? 'raise' : 'fold';
+    line = preflopAdvice({ key: row.key, seats: count, pos, left, decision: 'facing', stack, open, from: opener }).action;
     rule = pos === 'BB' ? 'Your posted blind reduces the call to ' + call + ' bb. Consider how much equity you can realize after the flop.' :
       pos === 'SB' ? 'This baseline uses a 3-bet or fold from the small blind to avoid a squeeze from the big blind.' :
       'A ' + opener + ' open leaves ' + left + ' players behind you. Account for a possible squeeze before calling.';

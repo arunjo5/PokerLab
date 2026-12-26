@@ -54,6 +54,9 @@ model User {
   trainingSessions TrainingSession[]
   trainingMistakes TrainingMistake[]
   ledgerEntries    LedgerEntry[]
+  playerDirectory  PlayerDirectory?
+  observations     Observation[]
+  trainingMonths   TrainingMonth[]
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 }
@@ -96,9 +99,12 @@ model Search {
   lastAccessedAt DateTime @default(now())
   name        String?
   handId      String?
+  // Missing dates stay unknown. createdAt is the import time.
+  playedAt    DateTime?
   trainingMistakes TrainingMistake[]
   @@unique([userId, handId])
   @@index([userId, createdAt])
+  @@index([userId, playedAt, createdAt, id])
   @@index([userId, favorite, lastAccessedAt])
 }
 
@@ -112,6 +118,8 @@ model TrainingSession {
   count      Int
   custom     Boolean
   charged    Int
+  // Preserve paid and legacy reports across plan changes.
+  free       Boolean @default(false)
   startedAt  DateTime  @default(now())
   finishedAt DateTime?
   summary    Json?
@@ -173,4 +181,45 @@ model SavedSolve {
   summary   Json
   createdAt DateTime @default(now())
   @@index([userId])
+}
+
+// Account-scoped aliases and pseudonymous source references. Each reference
+// owns a stable integer slot, so changing profiles never rewrites observations.
+model PlayerDirectory {
+  userId   String @id
+  profiles Json
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// One deduplication key per imported hand, no action history or cards.
+// Seat slots and counters retain attribution when a profile is split later.
+model Observation {
+  userId    String
+  handKey   Bytes
+  sessionId String
+  playedAt  DateTime?
+  format    String
+  unit      String?
+  slots     Int[]
+  counters  Bytes
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, handKey])
+  @@index([userId, sessionId])
+}
+
+model TrainingMonth {
+  userId   String
+  month    DateTime @db.Date
+  mode     String
+  sessions Int
+  count    Int
+  graded   Int
+  correct  Int
+  ms       BigInt
+  solved   Int
+  evLoss   Float
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, month, mode])
 }

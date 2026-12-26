@@ -81,25 +81,6 @@ input[type='number'] { -moz-appearance: textfield; appearance: textfield; }
 input[type='number']::-webkit-outer-spin-button,
 input[type='number']::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 
-/* Keep the platform menu and keyboard controls. Reserve the same inset for
-   the chevron in every closed select, including selects styled as buttons. */
-@media not (forced-colors: active) {
-  :root :is(.training, .review, .stats-controls, .coach-controls, .li-settings, .lp-inputs) select:not([multiple]) {
-    -webkit-appearance: none;
-    appearance: none;
-    padding-inline: 12px 38px;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3.5 6 4.5 4.5L12.5 6' fill='none' stroke='%23abb0b6' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-    background-position: right 12px center;
-    background-repeat: no-repeat;
-    background-size: 16px 16px;
-    text-overflow: ellipsis;
-    cursor: pointer;
-  }
-  :root.light :is(.training, .review, .stats-controls, .coach-controls, .li-settings, .lp-inputs) select:not([multiple]) {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3.5 6 4.5 4.5L12.5 6' fill='none' stroke='%23535655' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  }
-}
-
 /* ── App shell ─────────────────────────────────── */
 .app {
   min-height: 100vh;
@@ -3194,49 +3175,8 @@ input[type='number']::-webkit-inner-spin-button { -webkit-appearance: none; marg
 .stats-controls { display: flex; align-items: center; gap: 8px; }
 .stats-controls :is(.btn, .icon-btn) { min-height: 38px; }
 .stats-controls .icon-btn { width: 38px; }
-.stats-controls .st-menu { min-width: 100%; width: min(340px, 93vw); box-shadow: var(--shadow); }
-.stats-controls .st-menu-label { white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
-.stats-controls .st-menu-item { min-height: 40px; font-size: 13px; }
-.st-menu-wrap { position: relative; }
-.st-menu-trigger { gap: 10px; padding-right: 12px; max-width: 320px; }
-.st-menu-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.st-menu-caret { color: var(--text-dim); flex-shrink: 0; }
-.st-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  min-width: 260px;
-  max-width: min(360px, calc(100vw - 16px));
-  background: var(--bg-elev);
-  border: 1px solid var(--border-2);
-  border-radius: 10px;
-  box-shadow: 0 18px 40px -8px rgba(0,0,0,0.55);
-  padding: 6px;
-  z-index: 80;
-  display: flex;
-  flex-direction: column;
-}
-.st-menu-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  background: transparent;
-  border: none;
-  color: var(--text);
-  font: inherit;
-  font-size: 12.5px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  text-align: left;
-  transition: background 0.12s ease;
-}
-.st-menu-item:hover, .st-menu-item:focus-visible { background: var(--bg-elev-2); outline: none; }
-.st-menu-item.active { color: var(--gold); }
-.st-menu-check { width: 12px; flex-shrink: 0; display: inline-flex; color: var(--gold); }
-.st-menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.st-menu-count { font-size: 11px; color: var(--text-soft); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.st-menu-wrap { min-width: 0; }
+button.dropdown.st-menu-trigger { max-width: 320px; gap: 10px; }
 .stats-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 14px; padding: 26px 24px; }
 .stats-empty-title { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
 .stats-empty-sub { font-size: 13px; color: var(--text-soft); line-height: 1.55; max-width: 520px; }
@@ -3326,7 +3266,6 @@ input[type='number']::-webkit-inner-spin-button { -webkit-appearance: none; marg
   .stats-page .stats-controls .st-menu-wrap, .stats-page .stats-controls .st-menu-trigger {
     max-width: 100%; width: 100%; justify-content: space-between;
   }
-  .stats-page .stats-controls .st-menu { left: 0; right: auto; width: min(340px, 93vw); max-width: none; }
 }
 @media (max-width: 900px) {
   .st-grid { grid-template-columns: minmax(0, 1fr); }

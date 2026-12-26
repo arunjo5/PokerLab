@@ -9,7 +9,8 @@ on:
 jobs:
   frontend:
     name: Frontend
-    runs-on: ubuntu-latest
+    # Playwright 1.56.1 has no Chromium headless shell for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: frontend
@@ -24,6 +25,15 @@ jobs:
       - run: npm run lint
       - run: npm run test
       - run: npm run build
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run test:ui
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: frontend-visual-diffs
+          path: frontend/test-results/**/*.png
+          if-no-files-found: ignore
+          retention-days: 7
 
   backend:
     name: Backend

@@ -32,7 +32,8 @@ export async function POST(request: NextRequest) {
     if (!isShareKind(kind)) {
       return NextResponse.json({ error: 'Invalid kind' }, { status: 400 })
     }
-    if (!validPayload(kind, payload)) {
+    if (!validPayload(kind, payload) ||
+        (kind === 'replay' && ('refs' in parsed.data || 'observationKey' in parsed.data || 'replay' in parsed.data))) {
       return NextResponse.json({ error: 'Invalid payload' }, { status: 400 })
     }
     if (name != null && (typeof name !== 'string' || name.length > MAX_LINK_NAME)) {

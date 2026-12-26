@@ -33,7 +33,7 @@ const ok = data => ({ ok: true, status: 200, json: async () => data });
 const click = name => fireEvent.click(screen.getByRole('button', { name }));
 const writes = () => fetch.mock.calls.filter(([, options]) => options?.body);
 const earlier = (label, at, cents = true) => ({
-  session: { id: label, label, at }, stats: { cents, net: 0, bb: 100, agg: 0, calls: 0, vpip: true },
+  playedAt: at, session: { id: label, label, at }, stats: { cents, net: 0, bb: 100, agg: 0, calls: 0, vpip: true },
 });
 
 async function upload(plan) {
@@ -88,7 +88,9 @@ describe('Session reports', () => {
     expect(screen.getByText('Session score')).toBeInTheDocument();
     fireEvent.click(screen.getByText('Compare with an earlier session'));
     const compare = await screen.findByLabelText('Compare against');
-    expect(within(compare).getAllByRole('option')).toHaveLength(1);
+    fireEvent.click(compare);
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('option'));
     expect(compare).toHaveTextContent('Friday');
     fireEvent.click(screen.getByText('Opponent strategies'));
     const lineup = await screen.findByRole('table', { name: 'Opponents this session' });
@@ -103,8 +105,9 @@ describe('Session reports', () => {
   it.each(['free', 'pro'])('saves just a %s summary independently of the hand cap, including after a tab change', async plan => {
     await upload(plan);
     if (plan === 'free') {
-      expect(screen.queryByText('Session score')).toBeNull();
-      expect(screen.queryByText('Hourly')).toBeNull();
+      expect(await screen.findByText('Session score')).toBeVisible();
+      expect(screen.queryByText('Compare with an earlier session')).toBeNull();
+      expect(screen.getByText('Hourly')).toBeVisible();
       expect(screen.queryByRole('button', { name: 'Save hands' })).toBeNull();
     }
     expect(writes()).toEqual([]);
@@ -120,7 +123,7 @@ describe('Session reports', () => {
     expect(options.body).not.toContain('example-');
     click('Hand review');
     expect(screen.getByRole('button', { name: 'All hands 12' })).toBeInTheDocument();
-    if (plan === 'free') expect(screen.getByRole('button', { name: 'Key hands 3' })).toBeInTheDocument();
+    if (plan === 'free') expect(screen.getByRole('button', { name: 'Key hands 5' })).toBeInTheDocument();
     click('Session report');
     expect(await screen.findByText('Saved to bankroll')).toBeInTheDocument();
     expect(writes()).toHaveLength(1);

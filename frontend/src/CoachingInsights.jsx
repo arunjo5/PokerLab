@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ChevronRight, Play } from 'lucide-react';
 import { rangeKey } from './solverEngine.js';
+import { formatLabel } from './handFormat.js';
 import './coachingInsights.css';
 
 const hands = n => n.toLocaleString('en-US') + (n === 1 ? ' hand' : ' hands');
@@ -31,6 +32,9 @@ function Examples({ items, onOpenHand }) {
 
 function drillFor({ mode, config }, pro) {
   if (mode === 'preflop') {
+    if (pro && config.decision === 'vs3bet') return 'Button vs 3-bet · Heads-up';
+    if (pro && config.decision === 'vsLimp') return 'Big blind vs limp · Heads-up';
+    if (config.position === 'BTN') return pro ? 'Opening the button · Heads-up' : 'Button opens';
     const blind = config.position === 'BB' ? 'Big blind defense' : 'Small blind defense';
     return pro ? blind + ' · ' + (config.seats === 2 ? 'Heads up' : config.seats + '-max') : blind;
   }
@@ -43,7 +47,7 @@ function Finding({ finding, pro, onPractice, onOpenHand }) {
   return <article className="st-card ci-finding">
     <div className="ci-row">
       <h2>{title}</h2>
-      <span>{confidence} confidence</span>
+      <span>{formatLabel(finding.format)} · {confidence} confidence</span>
     </div>
     <div className="ci-stat">
       <strong>{pct(hits, sample)}</strong>
@@ -64,13 +68,52 @@ function Finding({ finding, pro, onPractice, onOpenHand }) {
   </article>;
 }
 
+const day = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
+function dates(period) {
+  const start = day.format(new Date(period.start));
+  return period.end === period.start ? start : start + ' – ' + day.format(new Date(period.end));
+}
+
+function Periods({ periods }) {
+  return <p className="ci-periods">
+    <span>Earlier · {dates(periods.before)}</span>
+    <span>Recent · {dates(periods.after)}</span>
+  </p>;
+}
+
+function LeakTrends({ analysis }) {
+  const { periods, trends } = analysis;
+  return <section className="st-card">
+    <h2>Patterns over time</h2>
+    {!trends?.length ? <p>Save hands from multiple playing days to compare patterns. Each half needs
+      enough opportunities in the same format, with at least one half above the threshold.</p> : <>
+      <Periods periods={periods}/>
+      {trends.map(({ id, format, title, before, after, delta, recurring, cleared, threshold }) =>
+        <div className="ci-comparison" key={format + id}>
+          <div>
+            <b>{title} · {formatLabel(format)}</b>
+            <small>{recurring ? 'Recurring' : cleared ? 'Below threshold now' : 'Newly above threshold'} · {threshold}</small>
+          </div>
+          {[before, after].map((part, i) => <div key={i}>
+            <small>{i ? 'Recent' : 'Earlier'} · {part.hits}/{part.sample}</small>
+            {part.small != null && <small>{part.small} small · {part.large} large</small>}
+            <b>{pct(part.hits, part.sample)}</b>
+          </div>)}
+          <div><small>Change</small><b>{delta > 0 ? '+' : ''}{delta} pts</b></div>
+        </div>)}
+      <p className="ci-note">We split the selected playing days into two groups and exclude undated hands.
+        A lower rate alone does not establish better play.</p>
+    </>}
+  </section>;
+}
+
 function Leaks({ analysis, pro, onOpenHand, onPractice, onUpgrade }) {
-  const findings = pro ? analysis.findings : analysis.findings.slice(0, 1);
+  const findings = pro ? analysis.findings : analysis.findings.slice(0, 2);
   const coverage = analysis.coverage || [];
   return <>
     {findings.length ? <>
-      <p>These patterns are worth reviewing. The most frequently observed situations appear first.</p>
-      {findings.map(finding => <Finding key={finding.id} {...{ finding, pro, onPractice, onOpenHand }}/>)}
+      <p>We check each table format separately. Recurring patterns come first, followed by the largest samples.</p>
+      {findings.map(finding => <Finding key={finding.format + finding.id} {...{ finding, pro, onPractice, onOpenHand }}/>)}
     </> : <section className="st-card">
       <h2>No recurring patterns yet</h2>
       <p>{analysis.hasSample
@@ -78,15 +121,45 @@ function Leaks({ analysis, pro, onOpenHand, onPractice, onUpgrade }) {
         : 'Each pattern needs at least six comparable decisions. Save more hands to build a sample.'}</p>
     </section>}
     <p className="ci-note">Confidence reflects sample size. Fewer than 20 opportunities give low confidence, 20–49 moderate and 50 or more higher. Saving only unusual hands can skew these rates.</p>
+    {pro && <LeakTrends analysis={analysis}/>}
     {pro ? <details className="ci-method" open={!findings.length}>
       <summary>How we screen decisions</summary>
       <p>These thresholds help you choose what to study. A high frequency alone cannot establish a mistake.</p>
-      {coverage.map(rule => <div key={rule.id} className="ci-row">
-        <div><b>{rule.title}</b><p>{rule.event}</p></div>
+      {coverage.map(rule => <div key={rule.format + rule.id} className="ci-row">
+        <div><b>{rule.title} · {formatLabel(rule.format)}</b><p>{rule.event}</p></div>
         <div><b>{rule.sample} opportunities</b><p>{rule.threshold} over at least {rule.minimum}</p></div>
       </div>)}
-    </details> : <MoreWithPro onUpgrade={onUpgrade}>Free shows your top pattern. Pro includes all findings and the sample behind each check.</MoreWithPro>}
+    </details> : <MoreWithPro onUpgrade={onUpgrade}>Free shows up to two patterns. Pro includes all findings and changes over time.</MoreWithPro>}
   </>;
+}
+
+function PlayingRates({ total, periods }) {
+  const columns = [['VPIP', 'vpip', 'hands'], ['PFR', 'pfr', 'hands'], ['3-bet', 'tb', 'tbOpp']];
+  return <section className="st-card">
+    <h2>Preflop decisions</h2>
+    <div className="ci-rates">{columns.map(([title, key, base]) => <div key={key}>
+      <b>{title}</b><strong>{pct(total[key], total[base])}</strong>
+      <small>{total[key]} of {total[base]} {key === 'tb' ? 'opportunities' : 'hands'}</small>
+    </div>)}</div>
+    <p className="ci-note">VPIP counts voluntary calls and raises. PFR counts raises. A 3-bet opportunity requires room to reraise.</p>
+    {periods && <details>
+      <summary>Compare playing periods</summary>
+      <Periods periods={periods}/>
+      {columns.map(([title, key, base]) => {
+        const { before, after } = periods;
+        const delta = before[base] && after[base] ? Math.round(100 * (after[key] / after[base] - before[key] / before[base])) : null;
+        return <div key={key} className="ci-comparison">
+          <b>{title}</b>
+          {[before, after].map((part, i) => <div key={i}>
+            <small>{i ? 'Recent' : 'Earlier'} · {part[key]}/{part[base]}</small>
+            <b>{pct(part[key], part[base])}</b>
+          </div>)}
+          <div><small>Change</small><b>{delta == null ? '—' : (delta > 0 ? '+' : '') + delta + ' pts'}</b></div>
+        </div>;
+      })}
+      <p className="ci-note">Earlier and recent split the selected playing days in half. Undated hands are excluded.</p>
+    </details>}
+  </section>;
 }
 
 function DecisionStats({ total, aggression, pro }) {
@@ -220,7 +293,7 @@ function Sessions({ sessions }) {
         <thead><tr><th>Session</th><th>Hands</th><th>VPIP</th><th>Showdowns</th><th>Net bb</th></tr></thead>
         <tbody>{sessions.slice(current * perPage, (current + 1) * perPage).map(s =>
           <tr key={s.id}>
-            <th scope="row">{s.label}</th>
+            <th scope="row">{s.label}{!s.at && ' · Date unknown'}</th>
             <td><small aria-hidden="true">Hands</small>{s.hands}</td>
             <td><small aria-hidden="true">VPIP</small>{pct(s.vpip, s.hands)}</td>
             <td><small aria-hidden="true">Showdowns</small>{s.showdowns}</td>
@@ -246,6 +319,7 @@ export function CoachingInsights({ analysis, pro, section, onPractice, onOpenHan
     {section === 'leaks'
       ? <Leaks {...{ analysis, pro, onPractice, onOpenHand, onUpgrade }}/>
       : <>
+        <PlayingRates total={analysis.total} periods={pro && analysis.periods}/>
         {pro && <StartingHands analysis={analysis} onOpenHand={onOpenHand}/>}
         <DecisionStats total={analysis.total} aggression={analysis.aggression} pro={pro}/>
         {pro ? analysis.sessions.length > 0 && <Sessions sessions={analysis.sessions}/>

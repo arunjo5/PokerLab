@@ -1,11 +1,12 @@
-import type { Prisma } from '@prisma/client'
 import { NextRequest, NextResponse } from 'next/server'
 import { readJsonBody } from '@/lib/body'
 import { userGate } from '@/lib/gate'
 import { getPlan, type Plan } from '@/lib/plan'
+import { archiveTraining } from '@/lib/trainingArchive'
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import {
-  BANK_PAGE, FREE_BANK, FREE_DAILY, MAX_TRAINING_BODY, TRAINING_PAGE,
+  BANK_PAGE, FREE_BANK, FREE_DAILY, FREE_HISTORY, MAX_TRAINING_BODY, TRAINING_PAGE,
   freeDaily, freeExercise, nextCursor, readCursor, requiresPro, sameReservation, validOperation, type TrainingOperation,
 } from '@/lib/training'
 
@@ -39,10 +40,10 @@ export async function GET(request: NextRequest) {
     const [remaining, sessions, mistakes] = await Promise.all([
       allowance(prisma, userId, plan, new Date()),
       cursor.history === null ? [] : prisma.trainingSession.findMany({
-        where: { userId, finishedAt: { not: null } },
+        where: { userId, finishedAt: { not: null }, summary: { not: Prisma.DbNull } },
         orderBy: [{ finishedAt: 'desc' }, { id: 'desc' }],
         ...(cursor.history && { cursor: { userId_id: { userId, id: cursor.history } }, skip: 1 }),
-        take: pro ? TRAINING_PAGE + 1 : 1, select: { id: true, summary: true },
+        take: pro ? TRAINING_PAGE + 1 : FREE_HISTORY, select: { id: true, summary: true },
       }),
       cursor.bank === null ? [] : prisma.trainingMistake.findMany({
         where: { userId }, orderBy: [{ dueAt: 'asc' }, { key: 'asc' }],
@@ -80,7 +81,7 @@ async function updateBank(tx: Tx, userId: string, plan: Plan, changes: Finish['c
   }
 
   // Delete and reinsert changed items in bulk, so even a 100-question finish
-  // takes a bounded number of queries. Keep the most recent ten on Free.
+  // takes a bounded number of queries. Keep the most recent Free items.
   const changed = changes.map(change => change.key)
   const remove = [...changed]
   let add = items
@@ -136,7 +137,7 @@ async function apply(tx: Tx, userId: string, plan: Plan, op: TrainingOperation) 
       }, 409)
     }
     const { id, mode, count, custom } = op
-    await tx.trainingSession.create({ data: { userId, id, mode, count, custom, charged, startedAt: now } })
+    await tx.trainingSession.create({ data: { userId, id, mode, count, custom, charged, startedAt: now, free: plan === 'free' } })
     return json({ plan, remaining: remaining === null ? null : remaining - charged })
   }
   if (!prior) return json({ code: 'session_not_found', error: 'Start this training session first.' }, 404)
@@ -153,6 +154,7 @@ async function apply(tx: Tx, userId: string, plan: Plan, op: TrainingOperation) 
     const error = await updateBank(tx, userId, plan, op.changes)
     if (error) return error
     await tx.trainingSession.update({ where, data: { finishedAt: now, summary: op.summary } })
+    if (plan === 'free') await archiveTraining(tx, userId, now)
   }
   return json({ plan, remaining })
 }

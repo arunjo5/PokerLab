@@ -1,7 +1,9 @@
+import { canonicalRows } from '@/lib/playerStore'
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
 import { readJsonBody, cleanName } from '@/lib/body'
+import { expandHand } from '@/lib/handStorage'
 import { limit } from '@/lib/rateLimit'
 
 const MAX_NAME = 200
@@ -28,7 +30,7 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     if (!search) {
       return NextResponse.json({ error: 'Search not found' }, { status: 404 })
     }
-    return NextResponse.json({ search })
+    return NextResponse.json({ search: expandHand((await canonicalRows([search], session.user.id))[0]) })
   } catch (error) {
     console.error('Error fetching search:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
@@ -74,7 +76,7 @@ export async function PATCH(
     }
 
     const updated = await prisma.search.update({ where: { id: params.id }, data })
-    return NextResponse.json({ search: updated })
+    return NextResponse.json({ search: expandHand((await canonicalRows([updated], session.user.id))[0]) })
   } catch (err) {
     console.error('PATCH search error:', err)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

@@ -34,8 +34,8 @@ function mockFetch(routes = {}) {
   return fn;
 }
 
-const status = (over = {}) => ok({ plan: 'free', saveCap: 25, saved: 0, billingEnabled: true, ...over });
-const FREE_PLAN = { plan: 'free', interval: null, saveCap: 25, saved: 0, hasCustomer: false, billingEnabled: true };
+const status = (over = {}) => ok({ plan: 'free', saveCap: 500, saved: 0, billingEnabled: true, ...over });
+const FREE_PLAN = { plan: 'free', interval: null, saveCap: 500, saved: 0, hasCustomer: false, billingEnabled: true };
 
 // deliberately unround so a hardcoded number would stand out
 const LIMITS = {
@@ -114,7 +114,7 @@ describe('freeFeatures / proFeatures', () => {
   });
 
   it('uses the default save caps before status data arrives', () => {
-    expect(freeFeatures()).toContain('25 saved hands');
+    expect(freeFeatures()).toContain('500 saved hands');
     expect(proFeatures()).toContain('5,000 saved hands');
     expect(freeFeatures()).toEqual(freeFeatures(DEFAULT_LIMITS));
     expect(PRO_FEATURES).toEqual(proFeatures());
@@ -129,16 +129,17 @@ describe('PlansView pricing cards and comparison', () => {
     expectRows(card('Pro plan'), PRO_FEATURES);
     const row = openComparison();
     row('Exploit solver', '—', 'Included');
-    row('Session analytics', '—', 'Included');
-    row('Session review', 'Top 3 hands', 'All flagged hands');
-    row('Training exercises', '10 per day', 'Unlimited');
-    row('Mistake bank', '10 spots', 'Unlimited');
-    row('Training history', 'Last session', 'Full history');
+    row('Session analytics', 'VPIP, PFR & 3-bet', 'Full');
+    row('Opponent profiles', '3 players', 'Unlimited');
+    row('Session review', 'Top 5 hands', 'All flagged hands');
+    row('Training exercises', '20 per day', 'Unlimited');
+    row('Mistake bank', '25 spots', 'Unlimited');
+    row('Training history', 'Last 5 sessions', 'Full history');
     row('Session screening', 'Unlimited', 'Unlimited');
     expect(screen.queryByText('Hands per import')).toBeNull();
-    row('Saved hands', '25', '5,000');
-    row('Saved ranges', '3', '200');
-    row('Saved solves', '3', '200');
+    row('Saved hands', '500', '5,000');
+    row('Saved ranges', '10', '200');
+    row('Saved solves', '10', '200');
     row('Standard share links', 'Included', 'Included');
     row('Permanent short links', '0', '500');
   });
@@ -160,9 +161,9 @@ describe('PlansView pricing cards and comparison', () => {
     renderPlans({ plan: { ...FREE_PLAN, limits } });
     expect(within(card('Pro plan')).getByText('20,000 saved hands')).toBeInTheDocument();
     const row = openComparison();
-    row('Saved hands', '25', '20,000');
-    row('Saved ranges', '3', '2,000');
-    row('Saved solves', '3', '3,000');
+    row('Saved hands', '500', '20,000');
+    row('Saved ranges', '10', '2,000');
+    row('Saved solves', '10', '3,000');
     row('Permanent short links', '0', '1,500');
   });
 

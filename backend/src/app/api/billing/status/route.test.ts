@@ -58,7 +58,7 @@ describe('status GET anonymous', () => {
       plan: 'free',
       interval: null,
       expiresAt: null,
-      saveCap: 25,
+      saveCap: 500,
       hasCustomer: false,
       saved: 0,
       billingEnabled: false,

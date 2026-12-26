@@ -1,3 +1,4 @@
+import { chooseOption } from './testDropdown.js';
 import React, { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -95,25 +96,25 @@ describe('Session review', () => {
     render(<Harness/>);
     expect(await screen.findByText('Which player were you?')).toBeInTheDocument();
     expect(screen.queryByText('Hands played')).toBeNull();
-    fireEvent.change(screen.getByLabelText('Review as'), { target: { value: 'name:Reed' } });
+    chooseOption(screen.getByLabelText('Review as'), 'name:Reed');
     expect(queue().getByText('Large river call')).toBeInTheDocument();
     expect(screen.getByText('−40')).toBeInTheDocument();
     fireEvent.click(button('Flag Hand #1', queue()));
     await screen.findByRole('button', { name: 'Flagged 1' });
-    fireEvent.change(screen.getByLabelText('Review as'), { target: { value: 'name:Hero' } });
+    chooseOption(screen.getByLabelText('Review as'), 'name:Hero');
     expect(button('Flagged 0')).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Review as'), { target: { value: 'name:Reed' } });
+    chooseOption(screen.getByLabelText('Review as'), 'name:Reed');
     expect(button('Flagged 1')).toBeInTheDocument();
   });
 
   it('counts every page once, omits absent seats and limits the queue after ranking the entire session', async () => {
     const rows = Array.from({ length: 350 }, (_, i) => row(i, i < 110 ? null : 0));
-    stub(rows, { previewLimit: 3 });
+    stub(rows, { previewLimit: 5 });
     render(<Harness/>);
     expect(await screen.findByText('Reed · 350 imported')).toBeInTheDocument();
     expect(screen.getByText(/110 hands without this player/)).toBeInTheDocument();
     expect(button('All hands 240')).toBeInTheDocument();
-    expect(queue().getAllByRole('listitem')).toHaveLength(3);
+    expect(queue().getAllByRole('listitem')).toHaveLength(5);
     expect(screen.queryByText('Compare EV')).toBeNull();
     expect(fetch.mock.calls.filter(([url]) => url.includes('?session='))).toHaveLength(4);
     click('All hands 240');
@@ -143,11 +144,11 @@ describe('Session review', () => {
   });
 
   it('does not grant analysis if the local plan is Free, even with a stale server response', async () => {
-    stub([row(1), row(2), row(3), row(4)]);
+    stub([row(1), row(2), row(3), row(4), row(5), row(6)]);
     const navigate = vi.fn();
     render(<Harness isPro={false} navigate={navigate}/>);
-    await screen.findByText('3 available on Free');
-    expect(queue().getAllByRole('listitem')).toHaveLength(3);
+    await screen.findByText('5 available on Free');
+    expect(queue().getAllByRole('listitem')).toHaveLength(5);
     expect(details().getByText('25.0%')).toBeInTheDocument();
     expect(screen.queryByText('Compare EV')).toBeNull();
     fireEvent.click(button('See Pro', queue()));
@@ -163,7 +164,7 @@ describe('Session review', () => {
     const replay = vi.fn();
     render(<Harness onReplay={replay}/>);
     expect(await screen.findByText('−€0.40')).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Results in'), { target: { value: 'chips' } });
+    chooseOption(screen.getByLabelText('Results in'), 'chips');
     click(/Biggest pot/);
     expect(details().getByRole('heading', { name: 'Hand #2' })).toBeInTheDocument();
     fireEvent.click(button('Flop bet', details()));
@@ -215,7 +216,7 @@ describe('Review in the app', () => {
   async function upload(size, anonymous = false) {
     window.history.replaceState(null, '', '/calculator');
     render(<AuthProvider><App/></AuthProvider>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Import hands' }));
+    fireEvent.click(await screen.findByLabelText('Import hands', { selector: 'button' }));
     const modal = screen.getByRole('dialog', { name: 'Import hand history' });
     const players = [{ seat: 0, id: 'a', name: 'Alex', stack: 100, hand: ['As', 'Ah'] }, { seat: 1, id: 'b', name: 'Sam', stack: 100 }];
     const log = { playerId: anonymous ? null : 'a', hands: Array.from({ length: size }, (_, i) => {
@@ -231,28 +232,30 @@ describe('Review in the app', () => {
     await screen.findByRole('heading', { name: 'Session review' }, { timeout: 5000 });
   }
 
-  it.each([['free', 3], ['pro', 2000]])('screens 2,000 hands on %s without storing or sending them', async (plan, visible) => {
+  it.each([['free', 5], ['pro', 2000]])('screens 2,000 hands on %s without storing or sending them', async (plan, visible) => {
     stub([], { plan });
     await upload(2000);
-    expect(button('Key hands ' + visible.toLocaleString('en-US'))).toBeInTheDocument();
-    expect(button('All hands 2,000')).toBeInTheDocument();
+    const filter = name => button(name, within(screen.getByRole('group', { name: 'Filter hands' })));
+    expect(filter('Key hands ' + visible.toLocaleString('en-US'))).toBeInTheDocument();
+    expect(filter('All hands 2,000')).toBeInTheDocument();
     expect(screen.getByText('Alex · 2,000 in file')).toBeInTheDocument();
     expect(queue().getAllByText('Premium hand folded')).toHaveLength(Math.min(20, visible));
     expect(details().getByRole('heading', { name: 'Hand #2000' })).toBeInTheDocument();
-    fireEvent.click(button('Flag Hand #2000', queue()));
-    expect(button('Flagged 1')).toBeInTheDocument();
-    click('Replay decision');
+    fireEvent.click(queue().getByLabelText('Flag Hand #2000', { selector: 'button' }));
+    expect(filter('Flagged 1')).toBeInTheDocument();
+    fireEvent.click(button('Replay decision', details()));
     expect(screen.queryByRole('button', { name: 'Favorite' })).toBeNull();
     fireEvent.click(button('Back', within(screen.getByRole('banner'))));
     await screen.findByRole('heading', { name: 'Hand #2000' });
-    expect(button('Flagged 1')).toBeInTheDocument();
+    expect(filter('Flagged 1')).toBeInTheDocument();
     expect(fetch.mock.calls.filter(([url, opts]) => url.includes('/stats/review') || opts?.body)).toEqual([]);
     expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('pn-2000');
-    click('Close session');
-    click('Keep reviewing');
-    expect(button('Flagged 1')).toBeInTheDocument();
-    click('Close session');
-    click('Discard unsaved hands');
+    const close = () => fireEvent.click(screen.getByText('Close session', { selector: 'button' }));
+    close();
+    fireEvent.click(button('Keep reviewing', within(screen.getByRole('alert'))));
+    expect(filter('Flagged 1')).toBeInTheDocument();
+    close();
+    fireEvent.click(button('Discard unsaved hands', within(screen.getByRole('alert'))));
     expect(await screen.findByText('No sessions to review')).toBeInTheDocument();
   });
 
@@ -260,8 +263,9 @@ describe('Review in the app', () => {
     stub([], { plan: 'free', saved });
     await upload(35, true);
     const picker = screen.getByLabelText('Review as');
-    fireEvent.change(picker, { target: { value: within(picker).getByText(/Alex/).value } });
-    expect(await screen.findByRole('button', { name: 'Key hands 3' })).toBeInTheDocument();
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole('option', { name: /Alex/ }));
+    expect(await screen.findByRole('button', { name: 'Key hands 5' })).toBeInTheDocument();
     expect(button('All hands 35')).toBeInTheDocument();
     expect(button('Manage saved hands')).toBeInTheDocument();
     expect(button('Save hand')).toBeDisabled();

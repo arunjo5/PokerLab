@@ -1,6 +1,7 @@
+import { Dropdown } from './Dropdown.jsx';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDownRight, ArrowUpRight, ChartSpline, ChevronDown, ChevronRight, CirclePlay,
+  ArrowDownRight, ArrowUpRight, ChartSpline, ChevronRight, CirclePlay,
   Grid2X2, Pause, Play, RotateCcw, SkipBack, SkipForward, StepBack, StepForward,
 } from 'lucide-react';
 import { SUIT_NAME, SUIT_RED, SuitGlyph } from './Cards.jsx';
@@ -220,10 +221,9 @@ function Analytics({ session, changeSession, openReplay }) {
         <div className="pg-line">
           <strong>Session results</strong>
           <div className="pg-select">
-            <select value={session} aria-label="Sample session" onChange={e => { setIndex(null); changeSession(Number(e.target.value)); }}>
+            <Dropdown value={session} aria-label="Sample session" onChange={e => { setIndex(null); changeSession(Number(e.target.value)); }}>
               {sampleSessions.map(({ label }, k) => <option key={label} value={k}>{label}</option>)}
-            </select>
-            <ChevronDown size={14} />
+            </Dropdown>
           </div>
         </div>
         <div className="pg-values">

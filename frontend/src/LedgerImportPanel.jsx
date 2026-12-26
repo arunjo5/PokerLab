@@ -1,3 +1,4 @@
+import { Dropdown } from './Dropdown.jsx';
 import { useMemo, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { matchLedger } from './ledgerImport.js';
@@ -10,7 +11,7 @@ const format = (n, unit) => {
   return (n < 0 ? '−' : '') + (unit === 'chips' ? amount + ' chips' : unit + amount);
 };
 
-export function LedgerImportPanel({ ledger, log, remove, add, pick, reset }) {
+export function LedgerImportPanel({ ledger, log, pivot, remove, add, pick, reset }) {
   const match = useMemo(() => log ? matchLedger(log, ledger) : null, [log, ledger]);
   const [currency, choose] = useState('$');
   const [major, setMajor] = useState(false);
@@ -38,15 +39,15 @@ export function LedgerImportPanel({ ledger, log, remove, add, pick, reset }) {
       <div className="li-settings">
         <label>Unit
           {match?.unit ? <span>{units[unit]} · from log</span> :
-            <select value={unit} onChange={e => choose(e.target.value)}>
+            <Dropdown aria-label="Unit" value={unit} onChange={e => choose(e.target.value)}>
               {(ledger.decimal ? currencies : [...currencies, 'chips']).map(u => <option key={u} value={u}>{units[u]}</option>)}
-            </select>}
+            </Dropdown>}
         </label>
         {unit !== 'chips' && <label>Ledger amounts
           {ledger.decimal ? <span>Decimal currency</span> :
-            <select value={major ? 'major' : 'minor'} onChange={e => setMajor(e.target.value === 'major')}>
+            <Dropdown aria-label="Ledger amounts" value={major ? 'major' : 'minor'} onChange={e => setMajor(e.target.value === 'major')}>
               <option value="minor">100 = {unit}1</option><option value="major">100 = {unit}100</option>
-            </select>}
+            </Dropdown>}
         </label>}
       </div>
       <p className="li-hint">
@@ -60,7 +61,7 @@ export function LedgerImportPanel({ ledger, log, remove, add, pick, reset }) {
             <span>
               <strong>{p.name}</strong>
               {duplicates.has(p.name) && <small> …{p.id.slice(-5)}</small>}
-              {log && p.logId === log.exportHeroId && <span className="upload-player-you">you</span>}
+              {log && (p.logId === pivot || p.ids?.includes(String(pivot))) && <span className="upload-player-you">you</span>}
               <small>Buy-in {format(p.buyIn * scale, unit)}{p.count && ' · ' + p.count + (p.count === 1 ? ' hand' : ' hands')}</small>
             </span>
             <b>Net {format(p.net * scale, unit)}</b>
