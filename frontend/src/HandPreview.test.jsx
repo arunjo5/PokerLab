@@ -31,6 +31,18 @@ function picker(rows, overrides) {
 }
 
 describe('Quick hand preview', () => {
+  it('shows an entirely refunded big blind as a known zero', () => {
+    const hand = row(1);
+    hand.replay.setup.posts = [{ type: 2, seat: 1, amount: 100 }];
+    hand.replay.hero = 1;
+    hand.replay.actions = [{ type: 'fold', seat: 0, street: 0 }];
+    hand.replay.board = [];
+    hand.replay.won = { 1: 0 };
+    picker([hand]);
+    fireEvent.click(screen.getByLabelText('Preview hand #1'));
+    expect(screen.getByText('Net result')).toHaveTextContent('$0.00');
+  });
+
   it('separates opening the hand from selecting it and shows the complete action, stacks and result', () => {
     const { onConfirm, onClose } = picker([row(85), row(86)]);
     const trigger = screen.getByLabelText('Preview hand #85');

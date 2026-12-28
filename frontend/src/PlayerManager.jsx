@@ -47,7 +47,7 @@ function ManagePerson({ person, profiles, edit, busy, pro }) {
     {person.refs.map(r => <div className="pl-inline" key={r.ref}>
       <b>…{r.ref.slice(-6)}</b><span>{r.aliases.join(' · ') || 'No nicknames'}</span>
       {person.refs.length > 1 && <button className="link-btn" onClick={() => ask({ op:'unlink', ref:r.ref,
-        message:'Move this ID and its previous observations to a separate profile?' })}>Unlink ID</button>}
+        message:'Move this ID and its previous observations to a separate profile?' })}>{person.isSelf ? 'Move to separate profile' : 'Unlink ID'}</button>}
     </div>)}
     {profiles.length > 1 && <div className="pl-inline">
       <Dropdown aria-label="Merge with" value={target} onChange={e => { choose(e.target.value); ask(null); }}>
@@ -69,7 +69,7 @@ function ManagePerson({ person, profiles, edit, busy, pro }) {
   </>;
 }
 
-export function PlayerManager({ directory, refresh, pro, hasHistory, onReset, saving }) {
+export function PlayerManager({ directory, refresh, pro, hasHistory, onReset, saving, navigate }) {
   const [selected, choose] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -96,13 +96,15 @@ export function PlayerManager({ directory, refresh, pro, hasHistory, onReset, sa
     } finally { setBusy(false); }
   }
   return <details className="pl-people">
-    <summary>Manage players <span>{profiles.length} profiles</span><ChevronDown size={16}/></summary>
+    <summary>Manage players <span>{profiles.length} {profiles.length === 1 ? 'profile' : 'profiles'}</span><ChevronDown size={16}/></summary>
     <p>Display names are private to your account. Merges update past observations. Hands without a player ID stay separate.</p>
     {!pro && <p>Tracking {profiles.filter(p => p.tracked).length} of 3 opponents on Free.</p>}
     {person && <Dropdown aria-label="Manage player" value={person.id} onChange={e => { setError(''); choose(e.target.value); }}>
       {profiles.map(p => <option key={p.id} value={p.id}>{p.name} · {p.isSelf ? 'You' : '…' + p.refs[0].ref.slice(-6)}</option>)}
     </Dropdown>}
     {person && <ManagePerson key={person.id + person.name} {...{ person, profiles, edit, busy, pro }}/>}
+    {person?.isSelf && navigate && <p>To forget your own IDs, open Data &amp; Privacy in <button className="link-btn"
+      onClick={() => navigate('account')}>Account settings</button>.</p>}
     {(profiles.some(p => !p.isSelf) || hasHistory) && <div className="pl-inline pl-reset">
       {person && !person.isSelf && <>
         <button className="btn" disabled={busy || saving} onClick={() => ask({

@@ -77,6 +77,18 @@ describe('Pattern screening', () => {
     });
   });
 
+  it('counts BB decisions with dead money without comparing them to ordinary blind defenses', () => {
+    const regular = defend(2, 'fold');
+    const unusual = defend(2, 'fold');
+    unusual.setup.posts = [
+      { type: 3, seat: 1, amount: 1 }, { type: 2, seat: 2, amount: 2 },
+      { type: 5, seat: 0, amount: 1 },
+    ];
+    const result = analyze([regular, ...copies(8, unusual)]);
+    expect(result).toMatchObject({ hands: 9, findings: [] });
+    expect(result.coverage.find(c => c.id === 'bb-folds').sample).toBe(1);
+  });
+
   it('only considers known holdings improving the board for possible missed value', () => {
     const strong = river(0, 'check');
     const result = analyze([...copies(2, strong), ...copies(4, { ...strong, board: cards('5s6d7h8s9c') }),

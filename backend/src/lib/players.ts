@@ -86,11 +86,85 @@ export function resetPlan(current: Profile[], command: unknown) {
 }
 export type ResetPlan = NonNullable<ReturnType<typeof resetPlan>>
 
+// Forgetting a personal ID is different from splitting an opponent profile.
+// Never create a second player, transfer counters, or guess by nickname.
+export function identityPlan(current: Profile[], command: unknown) {
+  if (!record(command, ['op', 'profileId', 'confirmation', 'ref']) ||
+      typeof command.profileId !== 'string' || !command.profileId) return invalid()
+  if (command.op === 'resetIdentity') {
+    if (command.confirmation !== 'RESET IDENTITY' || 'ref' in command) return invalid()
+  } else if (command.op === 'unlinkSelf') {
+    if (!validRef(command.ref) || 'confirmation' in command) return invalid()
+  } else return invalid()
+
+  const self = current.find(p => p.isSelf && p.id === command.profileId)
+  if (!self) throw new PlayerError('Your player profile was not found. Refresh and try again.', 404)
+  const ids = self.refs.filter(r => command.op === 'resetIdentity' || r.ref === command.ref)
+  if (!ids.length) throw new PlayerError('That ID is no longer linked to you. Refresh and try again.', 409)
+  const refs = new Set(ids.map(r => r.ref))
+  const remaining = self.refs.filter(r => !refs.has(r.ref))
+  const kept = current.flatMap(p => p !== self ? [p] : remaining.length ? [{ ...p, refs: remaining }] : [])
+  return { all: false, kept, refs, slots: new Set(ids.map(r => r.slot)), reserved: new Set(kept.map(p => p.name)) }
+}
+
+type ReplayIdentity = {
+  hero?: number | null
+  refs?: (string | null)[]; setup?: { seats?: { name?: string }[] }; hiddenOpponents?: number[]
+  stats?: { opp?: Record<string, number[]> }
+}
+
+// Preserve seat indexes and the explicit hero for historical hand results.
+// Hidden seats cannot resurface as anonymous opponents in replay analytics.
+export function forgetReplayIdentity<T extends { replay?: unknown; playerNames?: unknown }>(
+  row: T, reset: ReturnType<typeof identityPlan>,
+): T {
+  const replay = row.replay as ReplayIdentity | null
+  if (!Array.isArray(replay?.refs)) return row
+  const forgotten = new Set<number>()
+  const refs = replay.refs.map((ref, i) => {
+    if (!ref || !reset.refs.has(ref)) return ref
+    forgotten.add(i)
+    return null
+  })
+  if (!forgotten.size) return row
+  const hidden = new Set(Array.isArray(replay.hiddenOpponents) ? replay.hiddenOpponents : [])
+  forgotten.forEach(i => hidden.add(i))
+  const data = { ...replay, refs, hiddenOpponents: Array.from(hidden) }
+  // Legacy river stats are keyed by display name. An anonymous label must
+  // not collide with another seat's original name or current profile name.
+  const labels = new Set<string>(), occupied = new Set<string>()
+  const remember = (name: unknown, i: number) => {
+    if (typeof name === 'string') (forgotten.has(i) ? labels : occupied).add(name.trim().slice(0, 40))
+  }
+  if (Array.isArray(replay.setup?.seats)) replay.setup.seats.forEach((seat, i) => remember(seat?.name, i))
+  if (Array.isArray(row.playerNames)) row.playerNames.forEach(remember)
+  const replacements = new Map<number, string>()
+  const taken = (name: string) => occupied.has(name) || reset.reserved.has(name)
+  forgotten.forEach(i => {
+    const base = `Player ${i + 1}`
+    let name = replay.hero === i ? 'You' : base
+    if (taken(name)) name = base
+    for (let suffix = 2; taken(name); suffix++) name = base + ' (' + suffix + ')'
+    occupied.add(name)
+    replacements.set(i, name)
+  })
+  if (Array.isArray(replay.setup?.seats)) {
+    const seats = replay.setup.seats.map((seat, i) =>
+      forgotten.has(i) && seat ? { ...seat, name: replacements.get(i) } : seat)
+    data.setup = { ...replay.setup, seats }
+  }
+  const playerNames = Array.isArray(row.playerNames) ?
+    row.playerNames.map((name, i) => replacements.get(i) ?? name) : row.playerNames
+  const opp = replay.stats?.opp
+  if (opp && typeof opp === 'object' && !Array.isArray(opp)) {
+    data.stats = { ...replay.stats, opp: Object.fromEntries(Object.entries(opp).filter(([key]) => !labels.has(key))) }
+  }
+  return { ...row, replay: data, playerNames }
+}
+
 // Saved replays remain playable. Exclude reset seats from derived opponent
 // reads, including legacy, per-name river counters used by the solver.
-export function hiddenSeats(replay: {
-  refs?: string[]; setup?: { seats?: { name?: string }[] }; hiddenOpponents?: number[]
-}, reset: ResetPlan) {
+export function hiddenSeats(replay: ReplayIdentity, reset: ResetPlan) {
   const seats = replay.setup?.seats
   if (!Array.isArray(seats)) return null
   const hidden = new Set(Array.isArray(replay.hiddenOpponents) ? replay.hiddenOpponents : [])

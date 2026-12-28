@@ -27,3 +27,13 @@ export async function apiCall(url, opts) {
 }
 
 export const jsonBody = (body) => ({ headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+export async function resetAccountData(account, body) {
+  const res = await fetch('/api/account/data', {
+    method: 'POST', credentials: 'include',
+    headers: { 'Content-Type': 'application/json', 'X-PokerLab-Account': account },
+    body: JSON.stringify(body),
+  });
+  const result = await res.json().catch(() => null);
+  if (!res.ok || result?.ok !== true) throw new Error(result?.error || 'Could not confirm the change. Refresh and check your settings.');
+}

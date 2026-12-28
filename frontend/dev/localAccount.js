@@ -7,8 +7,10 @@ import { Buffer } from 'node:buffer';
 import { env } from 'node:process';
 import { STATS_VERSION } from '../src/sessionStats.js';
 import {
-  checkSeats, directoryResponse, editDirectory, hiddenSeats, observationBudget, observationFull, observationInputs, PAGE_HANDS, resetPlan, seatAssignments, validRef,
+  checkSeats, directoryResponse, editDirectory, forgetReplayIdentity, hiddenSeats, identityPlan, observationBudget,
+  observationFull, observationInputs, PAGE_HANDS, resetPlan, seatAssignments, validRef,
 } from '../../backend/src/lib/players.ts';
+import { isDataReset } from '../../backend/src/lib/pokerData.ts';
 import { namedHand, previewHero, profileNames, publicHand } from '../../backend/src/lib/handStorage.ts';
 import { seedAccount } from './seedAccount.js';
 import { changeSessions, imported, localSessions, reviewSession } from './localSessions.js';
@@ -247,6 +249,24 @@ function ledgerRequest(db, params, method, body) {
   return { saved: true };
 }
 
+// Keep anonymous self seats in position for historical "against you" reads.
+const maskedSeats = (hand, reset, self = false) => hand.seats.map(s =>
+  reset.refs.has(s.ref) ? { ref: null, stats: [], ...(self && { self: true }) } : s);
+
+function resetAccount(db, body) {
+  if (isDataReset(body)) {
+    // Persist an empty workspace. Removing the file would reseed demo data on restart.
+    return { hands: [], ranges: [], solves: [], links: [] };
+  }
+  if (body?.op !== 'unlinkSelf' && body?.op !== 'resetIdentity') fail(400, 'Invalid data reset request.');
+  const reset = identityPlan(db.profiles || [], body);
+  return {
+    ...db, profiles: reset.kept,
+    hands: db.hands.map(row => forgetReplayIdentity(row, reset)),
+    observations: (db.observations || []).map(hand => ({ ...hand, seats: maskedSeats(hand, reset, true) })),
+  };
+}
+
 function accountRequest(db, { pathname, searchParams }, method, body) {
   const route = method + ' ' + pathname;
   switch (route) {
@@ -257,7 +277,7 @@ function accountRequest(db, { pathname, searchParams }, method, body) {
       const refs = seatAssignments(db.profiles);
       if (reset?.all) db.observations = [];
       for (const hand of db.observations || []) {
-        if (reset) hand.seats = hand.seats.map(s => reset.refs.has(s.ref) ? { ref:null, stats:[] } : s);
+        if (reset) hand.seats = maskedSeats(hand, reset);
         checkSeats(hand.seats.map(s => s.ref).filter(Boolean), refs);
       }
       for (const hand of db.hands) {
@@ -454,11 +474,19 @@ export function localAccount(file) {
       }
       if (!signedIn) fail(401, 'Please sign in to Local Pro');
       if (req.method === 'GET') return json(accountRequest(db, url, req.method));
-      const body = await readBody(req, route === 'POST /sessions' ? SESSION_BYTES : route === 'POST /training' ? MAX_TRAINING_BODY :
+      const resetting = route === 'POST /account/data';
+      if (resetting) {
+        const site = req.headers['sec-fetch-site'];
+        if (site && site !== 'same-origin') fail(403, 'Forbidden');
+        if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') fail(415, 'Expected JSON.');
+        if (req.headers['x-pokerlab-account'] !== user.id) fail(409, 'Your account changed. Refresh the page and try again.');
+      }
+      const body = await readBody(req, resetting ? 4096 : route === 'POST /sessions' ? SESSION_BYTES : route === 'POST /training' ? MAX_TRAINING_BODY :
         url.pathname === '/bankroll' ? (req.method === 'DELETE' ? 512 : LEDGER_BYTES) : undefined);
+      if (!signedIn) fail(401, 'Please sign in to Local Pro');
       if (route === 'POST /sessions' && body?.op === 'check') return json(changeSessions(db, body));
-      const next = structuredClone(db);
-      const response = accountRequest(next, url, req.method, body);
+      const next = resetting ? resetAccount(db, body) : structuredClone(db);
+      const response = resetting ? { ok: true } : accountRequest(next, url, req.method, body);
       if (next.training && (url.pathname.startsWith('/searches') || url.pathname === '/sessions')) {
         const hands = new Set(next.hands.map(row => row.id));
         for (const item of next.training.bank) if (item.ref.handId && !hands.has(item.ref.handId)) item.archived = true;

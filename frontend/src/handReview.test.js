@@ -104,6 +104,62 @@ describe('screenHand', () => {
     expect(screenHand(forced, 0)).toMatchObject({ net: -1, vpip: false, decisions: [] });
   });
 
+  it('counts a fully returned lone big blind as a settled zero for all seats only with a confirmed award', () => {
+    const table = { ...setup(100, 100, 100), posts: [{ type: 2, seat: 1, amount: 2 }] };
+    const r = { setup: table, actions: [act(2, 'fold'), act(0, 'fold')], won: { 1: 0 } };
+    expect(screenHand(r, 1)).toEqual({ net: 0, pot: 0, vpip: false, decisions: [] });
+    for (const seat of [0, 2]) expect(screenHand(r, seat)).toMatchObject({ net: 0, pot: 0, vpip: false });
+    for (const won of [undefined, {}, { 2: 0 }, { 1: 0, 2: 2 }]) {
+      expect(screenHand({ ...r, won }, 1)).toBeNull();
+      expect(screenHand({ ...r, won }, 0).net).toBeNull();
+    }
+    expect(screenHand({ setup: setup(100, 100), actions: [act(0, 'fold')], won: { 1: 0 } }, 0).net).toBeNull();
+  });
+
+  it('includes a forced showdown when the shorter blind is all-in and the remaining player has no action', () => {
+    const table = { ...setup(100, 1), sb: 5, bb: 10, posts: [
+      { type: 3, seat: 0, amount: 5 }, { type: 2, seat: 1, amount: 1 },
+    ] };
+    const r = { setup: table, actions: [], board: cards('As Qh 8h 7c 3c'), won: { 0: 2 } };
+    expect(screenHand(r, 0)).toEqual({ net: 1, pot: 2, vpip: false, decisions: [] });
+    expect(screenHand(r, 1)).toEqual({ net: -1, pot: 2, vpip: false, decisions: [] });
+  });
+
+  it('charges only the actual difference when calling an all-in blind heads up', () => {
+    const table = { ...setup(1000, 75), sb: 50, bb: 100, posts: [
+      { type: 3, seat: 0, amount: 50 }, { type: 2, seat: 1, amount: 75 },
+    ] };
+    const r = { setup: table, actions: [act(0, 'call')], board: cards('As Qh 8h 7c 3c'), won: { 1: 150 } };
+    const result = screenHand(r, 0);
+    expect(result).toMatchObject({ net: -75, pot: 150, vpip: true, decisions: [{ call: 25, paid: 25 }] });
+    expect(result.decisions[0].price).toBeCloseTo(100 * 25 / 150);
+  });
+
+  it('includes a returning player’s dead blind in the pot but credits only the live post against the call', () => {
+    const table = { ...setup(100, 100, 100, 100), posts: [
+      { type: 3, seat: 1, amount: 1 }, { type: 2, seat: 2, amount: 2 },
+      { type: 5, seat: 3, amount: 1 }, { type: 4, seat: 3, amount: 2 },
+    ] };
+    const actions = [act(3, 'check'), act(0, 'raise', 8), act(1, 'fold'), act(2, 'fold'), act(3, 'call'),
+      act(3, 'check', 0, 1), act(0, 'bet', 8, 1), act(3, 'fold', 0, 1)];
+    const r = { setup: table, actions, board: cards('5s 8d 2c'), won: { 0: 20 } };
+    const guest = screenHand(r, 3);
+    expect(guest).toMatchObject({ net: -9, pot: 20, vpip: true });
+    expect(guest.decisions[0]).toMatchObject({ call: 0, paid: 0, pot: 6 });
+    expect(guest.decisions[1]).toMatchObject({ call: 6, paid: 6, eligiblePot: 14 });
+    expect(guest.decisions[1].price).toBeCloseTo(100 * 6 / 20);
+    expect(screenHand(r, 0).net).toBe(12);
+  });
+
+  it('does not treat a forced straddle as voluntary investment when ranking a preflop fold', () => {
+    const table = { ...setup(100, 100, 100, 100), posts: [
+      { type: 3, seat: 1, amount: 1 }, { type: 2, seat: 2, amount: 2 },
+      { type: 'straddle', seat: 3, amount: 4 },
+    ] };
+    const r = { setup: table, actions: [act(0, 'raise', 20), act(1, 'fold'), act(2, 'fold'), act(3, 'fold')], won: { 0: 11 } };
+    expect(screenHand(r, 3)).toMatchObject({ net: -4, vpip: false, decisions: [{ call: 16, score: 0 }] });
+  });
+
   it('flags a large pot even when facing a small bet and ranks equivalent stakes equally', () => {
     function review(unit) {
       const table = { ...setup(200 * unit, 200 * unit), sb: unit, bb: 2 * unit };
@@ -131,6 +187,8 @@ describe('screenHand', () => {
     const r = river(checks(3));
     for (const bad of [
       null, {}, { ...r, setup: setup(100, NaN) }, { ...r, board: [] },
+      { ...r, setup: { ...r.setup, posts: null } },
+      { ...r, setup: { ...r.setup, posts: [{ type: 2, seat: 9, amount: 2 }] } },
       { ...r, board: cards('Ac 3s Jd Qc 9d') }, { ...r, board: cards('1d 3s Jd Qc 9d') },
       ...[[act(0, 'fold', 0, 1e9)], [act(99, 'check')], [act(0, 'raise', -1)],
         [act(0, 'raise', Infinity)], [act(0, 'fold'), act(0, 'check')],

@@ -96,7 +96,8 @@ function Method({ hands }) {
     <p><b>Preflop.</b> A nine-band study guide compares your action with a baseline for position, price and effective stack.
       We check first-in decisions, responses to a single 2–4 bb open, the opener’s response to a single 3-bet
       up to five times the open, and big blind play against a heads-up limp. This requires at least
-      12 bb effective heads up or 20 bb at larger tables, with no antes.</p>
+      12 bb effective heads up or 20 bb at larger tables. We grade preflop only when both blinds
+      are posted in full, with no antes, straddles or extra posts.</p>
     <p>Matching the action earns 100. A different way of continuing, a fold or play near the cutoff,
       or a matching raise outside the usual size range earns 50. Clear disagreements earn 0.
       Open raises above 4 bb, 3-bets above five times the open and 4-bets above four times the 3-bet

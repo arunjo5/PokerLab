@@ -132,6 +132,28 @@ describe('Session benchmarks', () => {
     expect(row.replay).not.toHaveProperty('won');
   });
 
+  it('preserves extra posts for later prices and excludes them from standard opening ranges', () => {
+    const game = open('BTN', 'AsAd', 'raise');
+    const posts = [
+      { type: 3, seat: 1, amount: 1 }, { type: 2, seat: 2, amount: 2 },
+      { type: 4, seat: 4, amount: 2 }, { type: 5, seat: 4, amount: 1 },
+    ];
+    game.setup.posts = posts;
+    // HJ checks the live post. Flop pot is 6 + 6 + 1 + 2 live + 1 dead.
+    game.actions[1] = decide(0, 4, 'check');
+    game.actions.push(decide(0, 1, 'fold'), decide(0, 2, 'call'), decide(0, 4, 'fold'),
+      decide(1, 2, 'bet', 4), decide(1, 0, 'call'));
+    game.board = cards('QdTc2h');
+    const [row] = fixture(game);
+    expect(row.replay.setup.posts).toEqual(posts);
+    const { entries, totals } = planGrades([row]);
+    expect(totals).toEqual([1, 1, 0, 0]);
+    expect(entries).toMatchObject([{ street: 1, explanation: expect.stringContaining('needs 16.7% equity') }]);
+    const opener = open('UTG', 'AsAd', 'raise');
+    opener.setup.posts = posts;
+    expect(planGrades(fixture(opener)).entries).toEqual([]);
+  });
+
   it('grades all-in prices using both example ranges, but leaves future betting unscored', () => {
     const checks = run(fixture(allIn(1), allIn(2, 'fold'))).filter(e => e.entry);
     expect(checks.map(e => e.entry).sort((a, b) => a.street - b.street)).toMatchObject([

@@ -414,6 +414,47 @@ describe('auto-save commitToHistory + page-exit', () => {
     fireEvent.change(potInputs().pot, { target: { value: '100' } });
   }
 
+  it('resets only after a verified response and prevents a page-exit save from restoring old data', async () => {
+    let finish;
+    const save = vi.fn().mockResolvedValueOnce(ok({})).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await signedInSnapshot({
+      '/api/auth/session': ok({ user: { ...USER, id:'owner' } }),
+      '/api/players': ok({ profiles: [] }),
+      '/api/account/data': save,
+    });
+    localStorage.setItem('pokerlab:study-goal:owner', 'my goal');
+    localStorage.setItem('pokerlab:study-goal:other', 'another goal');
+    sessionStorage.setItem('pokerlab_redirect_v1', 'draft');
+    fireEvent.click(await findChip());
+    fireEvent.click(screen.getByText('Account settings'));
+    fireEvent.click(screen.getByText('Data & Privacy'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset all poker data' }));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.change(dialog.getByRole('textbox'), { target: { value: 'RESET ALL DATA' } });
+    const submit = dialog.getByRole('button', { name: 'Reset all poker data' });
+    fireEvent.click(submit);
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Could not confirm');
+    expect(localStorage.getItem('holdem_player_names_v1')).toContain('Hero');
+    expect(localStorage.getItem('pokerlab:study-goal:owner')).toBe('my goal');
+    expect(sessionStorage.getItem('pokerlab_redirect_v1')).toBe('draft');
+    const [, opts] = save.mock.lastCall;
+    expect(opts).toMatchObject({ method:'POST', credentials:'include',
+      headers:{ 'X-PokerLab-Account':'owner', 'Content-Type':'application/json' } });
+    expect(JSON.parse(opts.body)).toEqual({ op:'resetData', confirmation:'RESET ALL DATA' });
+    fireEvent.click(submit);
+    fireEvent(window, new Event('pagehide'));
+    await act(async () => finish(ok({ ok:true })));
+    expect(screen.getByText(/All poker data reset/)).toBeVisible();
+    expect(localStorage.getItem('holdem_player_names_v1')).toBeNull();
+    expect(localStorage.getItem('pokerlab:study-goal:owner')).toBeNull();
+    expect(localStorage.getItem('pokerlab:study-goal:other')).toBe('another goal');
+    expect(sessionStorage.getItem('pokerlab_redirect_v1')).toBeNull();
+    expect(localStorage.getItem('holdem_theme_v1')).toBe('dark');
+    expect(await findChip()).toBeVisible();
+    fireEvent(window, new Event('pagehide'));
+    expect(callsTo('/api/searches', 'POST')).toHaveLength(0);
+  });
+
   it('clearAll with no snapshot issues no POST', async () => {
     mockFetch({ '/api/auth/session': ok({ user: USER }) });
     renderApp();

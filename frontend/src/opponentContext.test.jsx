@@ -70,6 +70,14 @@ describe('starting size, street populations and river models', () => {
       expect(profileDraft(scopeProfile(three,{ position:'BB' }))).toBeNull();
     }
   });
+  it('keeps archived responses to my bets after my player identity is forgotten', () => {
+    const archive = [observationFor(row('b',3),'s1')];
+    archive[0].seats[1] = { ref:null, stats:[], self:true };
+    const players = opponentProfiles([],{directory:directory.filter(p => !p.isSelf),archive});
+    expect(players.map(p => p.name)).toEqual(['James','Tom']);
+    expect(players[0].history[0]).toMatchObject({shared:true,players:3});
+    expect(profileDraft(players[0],true).exploit.source.obs).toMatchObject({faced:1,call:1});
+  });
   it('reads old compact hands without guessing how many players stayed in a multi-player pot', () => {
     const archive = [row('a'),row('b',3)].map(r => observationFor(r,'s1'));
     for (const h of archive) for (const seat of h.seats) seat.stats = [1,...seat.stats.slice(1,19)];

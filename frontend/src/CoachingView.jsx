@@ -108,7 +108,7 @@ export default function CoachingView({ header, view, account, pro, selection, up
         </div>}
       </div>
       {groups && <HistoryFilters value={selection.filters} change={filters => update({ ...selection, filters })}/>}
-      {profiles && <PlayerManager directory={people.directory} refresh={people.retry} pro={paid} hasHistory={!!replays?.length}
+      {profiles && <PlayerManager directory={people.directory} refresh={people.retry} pro={paid} hasHistory={!!replays?.length} navigate={navigate}
         onReset={temporary?.resetOpponents} saving={!!temporary?.progress || temporary?.sync?.done != null}/>}
       {profiles && people.error && <p className="rv-note">Table observations unavailable. <button className="link-btn" onClick={people.retry}>Retry</button></p>}
       {profiles && !paid && groups && <p className="rv-note">Free includes three opponent profiles. <button className="link-btn" onClick={upgrade}>Compare tendencies with Pro</button></p>}

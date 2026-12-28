@@ -246,7 +246,7 @@ describe('short all-in calls & raises', () => {
     expect(st.nextSeat).toBe(1);
   });
 
-  it('short all-in raise below min-raise resets lastRaiseSize and reopens action (current behavior)', () => {
+  it('keeps the last full raise after a short all-in and only offers a call or fold to prior actors', () => {
     const setup = mkSetup(6);
     setup.seats[5].stack = 8;
     const st = E.initState(setup);
@@ -255,10 +255,25 @@ describe('short all-in calls & raises', () => {
     E.applyAction(st, { seat: 5, type: 'raise', amount: 8 }); // increment 2 < lastRaiseSize 4
     expect(st.allin[5]).toBe(true);
     expect(st.toCall).toBe(8);
-    // standard NLHE would keep 4 and not reopen; engine treats it as a full raise
-    expect(st.lastRaiseSize).toBe(2);
-    expect(st.acted[3]).toBe(false);
-    expect(st.acted[4]).toBe(false);
+    expect(st.lastRaiseSize).toBe(4);
+    expect(E.legalOptions(st, setup)).toMatchObject({ seat: 0, canRaise: true, minRaiseTo: 12 });
+    for (const seat of [0, 1, 2]) E.applyAction(st, { seat, type: 'fold' });
+    expect(E.legalOptions(st, setup)).toMatchObject({ seat: 3, canCall: true, callAmt: 2, canRaise: false });
+    E.applyAction(st, { seat: 3, type: 'call' });
+    expect(E.legalOptions(st, setup)).toMatchObject({ seat: 4, canCall: true, callAmt: 2, canRaise: false });
+  });
+
+  it('reopens raising once multiple short all-ins add up to a full increment', () => {
+    const setup = mkSetup(6);
+    setup.seats[5].stack = 8;
+    setup.seats[0].stack = 10;
+    const st = E.initState(setup);
+    E.applyAction(st, { seat: 3, type: 'raise', amount: 6 });
+    E.applyAction(st, { seat: 4, type: 'call' });
+    E.applyAction(st, { seat: 5, type: 'raise', amount: 8 });
+    E.applyAction(st, { seat: 0, type: 'raise', amount: 10 });
+    for (const seat of [1, 2]) E.applyAction(st, { seat, type: 'fold' });
+    expect(E.legalOptions(st, setup)).toMatchObject({ seat: 3, canRaise: true, minRaiseTo: 14 });
   });
 
   it('all-in "raise" capped below toCall leaves toCall and lastRaiseSize unchanged', () => {

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { checkSeats, directoryResponse, editDirectory, hiddenSeats, observationBudget, observationInputs, resetPlan, seatAssignments } from './players'
+import {
+  checkSeats, directoryResponse, editDirectory, forgetReplayIdentity, hiddenSeats, identityPlan,
+  observationBudget, observationInputs, PlayerError, resetPlan, seatAssignments,
+} from './players'
 import { compactImport, expandHand, namedHand, profileNames, publicHand } from './handStorage'
 
 const ref = (n: number) => n.toString(16).padStart(64, '0')
@@ -94,6 +97,68 @@ describe('private, reversible player identity', () => {
     expect(namedHand(row, profileNames(people)).replay.stats.opp).toEqual({Pat:[1]})
     expect(publicHand(row).replay).not.toHaveProperty('hiddenOpponents')
     expect(namedHand({ replay:{...row.replay,hiddenOpponents:[0,1,2]} },new Map()).replay.stats.opp).toEqual({})
+  })
+})
+
+describe('forgetting personal player IDs', () => {
+  const profiles = editDirectory([], identify([hero, person(2, 'Ace'), { ...person(3, 'Alt'), isSelf:true }]), true)
+  const [me, other] = profiles
+  const unlink = { op:'unlinkSelf', profileId:me.id, ref:ref(3) }
+  const reset = { op:'resetIdentity', profileId:me.id, confirmation:'RESET IDENTITY' }
+
+  it('forgets one ID without converting it to an opponent, including the last linked ID', () => {
+    const first = identityPlan(profiles, unlink)
+    expect(first.kept).toEqual([{ ...me, refs:[me.refs[0]] }, other])
+    expect(first.refs).toEqual(new Set([ref(3)]))
+    expect(first.slots).toEqual(new Set([2]))
+    expect(() => identityPlan(first.kept, unlink)).toThrow(PlayerError)
+    const last = identityPlan(first.kept, { ...unlink, ref:ref(1) })
+    expect(last.kept).toEqual([other])
+    expect(last.slots).toEqual(new Set([0]))
+    expect(me.refs).toHaveLength(2)
+  })
+
+  it('forgets every self ID only with an explicit confirmation for the current profile', () => {
+    const plan = identityPlan(profiles, reset)
+    expect(plan).toMatchObject({ all:false, kept:[other], refs:new Set([ref(1),ref(3)]), slots:new Set([0,2]) })
+    expect(() => identityPlan(plan.kept, reset)).toThrow(PlayerError)
+    for (const command of [
+      null, {}, {op:'resetAll',confirmation:'RESET'}, { ...reset, op:'deleteOpponent' },
+      { ...reset, confirmation:undefined }, { ...reset, confirmation:'RESET' }, { ...reset, confirmation:'reset identity' },
+      { ...reset, profileId:other.id }, { ...reset, profileId:'stale' }, { ...reset, ref:ref(1) },
+      { ...unlink, profileId:other.id }, { ...unlink, ref:ref(2) }, { ...unlink, ref:'invalid' },
+      { ...unlink, confirmation:'RESET IDENTITY' }, { ...unlink, unknown:true },
+    ]) expect(() => identityPlan(profiles, command)).toThrow(PlayerError)
+  })
+
+  it('clears only matching replay seats and names, preserving existing masks and all gameplay', () => {
+    const plan = identityPlan(profiles, unlink)
+    const row = { playerNames:['Ace','Me','Kim'], replay:{
+      refs:[ref(2),ref(3),null], hero:1, hiddenOpponents:[2], board:[4,5,6], actions:[{seat:1,type:'raise'}],
+      setup:{ bb:2, seats:[{name:'Ace'},{name:'Alt',cards:[1,2]},{name:'Kim'}] },
+      stats:{ hero:1, net:12, opp:{ Me:[1], Alt:[1], Ace:[1] } },
+    } }
+    const after = forgetReplayIdentity(row, plan)
+    expect(after).toEqual({ playerNames:['Ace','You','Kim'], replay:{
+      ...row.replay, refs:[ref(2),null,null], hiddenOpponents:[2,1],
+      setup:{ bb:2, seats:[{name:'Ace'},{name:'You',cards:[1,2]},{name:'Kim'}] },
+      stats:{ hero:1, net:12, opp:{ Ace:[1] } },
+    } })
+    expect(row.replay.setup.seats[1].name).toBe('Alt')
+    expect(forgetReplayIdentity(after, plan)).toBe(after)
+    const unlinked = { replay:{ ...row.replay, refs:[ref(2),ref(1),null] } }
+    expect(forgetReplayIdentity(unlinked, plan)).toBe(unlinked)
+    const legacy = { replay:{ setup:row.replay.setup } }
+    expect(forgetReplayIdentity(legacy, plan)).toBe(legacy)
+  })
+
+  it('avoids duplicate labels when another player already uses You or the seat number', () => {
+    const row = { replay:{ refs:[ref(3),ref(2)], hero:0, setup:{ seats:[{name:'Alt'},{name:'You'}] },
+      stats:{ opp:{ You:[1] } } } }
+    const plan = identityPlan([me,{...other,name:'Player 1'}], unlink)
+    const { replay } = forgetReplayIdentity(row, plan)
+    expect(replay.setup.seats).toEqual([{name:'Player 1 (2)'},{name:'You'}])
+    expect(replay.stats).toEqual(row.replay.stats)
   })
 })
 

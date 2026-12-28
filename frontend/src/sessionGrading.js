@@ -24,7 +24,10 @@ export function gradingInputs(hands) {
       hero, decisions: decisions.map(({ frame, street, type, pot, call, eligiblePot, board }) =>
         ({ frame, street, type, pot, call, eligiblePot, board })),
       replay: {
-        setup: { seats, sb: setup.sb, bb: setup.bb, ante: setup.ante, antes: setup.antes },
+        setup: {
+          seats, sb: setup.sb, bb: setup.bb, ante: setup.ante, antes: setup.antes,
+          ...(setup.posts && { posts: setup.posts.map(({ seat, amount, type }) => ({ seat, amount, type })) }),
+        },
         actions: actions.map(({ street, seat, type, amount }) => ({ street, seat, type, amount })),
       },
     };
@@ -36,7 +39,9 @@ export function gradingInputs(hands) {
 function preflop(row, d, format) {
   const { hero, replay: { setup, actions } } = row;
   const { seats, bb: blind } = setup;
-  if (!format || setup.ante || setup.antes?.some(Boolean)) return null;
+  // The guide assumes two regular blinds. Keep unusual posts for pot and
+  // stack reconstruction on later streets, where the actual price matters.
+  if (!format || setup.posts || setup.ante || setup.antes?.some(Boolean)) return null;
   const dealt = E.dealtOrder(setup);
   const positions = E.positionsForCount(dealt.length);
   const position = seat => positions[dealt.indexOf(seat)];

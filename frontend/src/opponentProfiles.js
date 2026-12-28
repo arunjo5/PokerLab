@@ -4,7 +4,7 @@ import { unitFor } from './reviewSession.js';
 import { byReference } from './playerDirectory.js';
 import { screenHand } from './handReview.js';
 import { ReplayEngine as E } from './replayerEngine.js';
-import { handLabel, sessionKey } from './sessionStats.js';
+import { handLabel, sessionKey, threeBetOpportunity } from './sessionStats.js';
 import { ipKeys, oopKeys, riverBoard, spot as sampleSpot } from './playgroundExample.js';
 
 const playing = seat => seat && seat.stack > 0 && !seat.sittingOut && !seat.sitOut && seat.dealtIn !== false;
@@ -74,9 +74,7 @@ function observations(replay) {
     }
     if (street === 0) {
       const raised = type === 'raise' || type === 'bet';
-      const canRaise = state.streetContrib[seat] + state.stacks[seat] > state.toCall &&
-        state.stacks.some((stack, i) => i !== seat && !state.folded[i] && stack + state.streetContrib[i] > state.toCall);
-      if (opens === 1 && !hand.pfr && canRaise && !hand.chances) {
+      if (opens === 1 && !hand.pfr && !hand.chances && threeBetOpportunity(state, seat)) {
         hand.chances = true;
         hand.threeBet = raised;
       }
@@ -253,7 +251,8 @@ export function opponentProfiles(rows, { directory = [], archive = [], wholeTabl
   for (const row of archive) {
     if (used.has(row.handKey)) continue;
     used.add(row.handKey);
-    const self = new Set(row.seats.flatMap(({ ref }, i) => linked.get(ref)?.isSelf ? [i] : []));
+    // An unlinked ID can still mark our seat in a past hand without identifying the player.
+    const self = new Set(row.seats.flatMap((seat, i) => seat.self || linked.get(seat.ref)?.isSelf ? [i] : []));
     for (const { ref, stats } of row.seats) {
       const hand = unpack(stats, self, row.seats.length);
       if (!hand || !linked.has(ref)) continue;

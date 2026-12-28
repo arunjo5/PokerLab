@@ -105,6 +105,70 @@ test('real account saves one full report, extends the replay selection, archives
   expect(errors).toEqual([]);
 });
 
+test('unlink and identity reset keep a saved session until a confirmed data reset clears it across tabs', async ({ page, context }) => {
+  const get = async path => (await page.request.get('/api/' + path)).json();
+  const button = name => page.getByRole('button', { name, exact: true });
+  const modal = page.getByRole('dialog');
+  const confirm = async (label, phrase) => {
+    await button(label).click();
+    const submit = modal.getByRole('button', { name: label });
+    await expect(submit).toBeDisabled();
+    await modal.getByRole('textbox').fill(phrase);
+    await submit.click();
+    await expect(modal).toHaveCount(0);
+  };
+  await signIn(page.request);
+  const { user } = await get('auth/session');
+  await page.goto('/analytics/bankroll');
+  await button('Import ledger').first().click();
+  await modal.locator('input[type=file]').first().setInputFiles(sessionFiles());
+  await modal.getByRole('button', { name: /Alex/ }).click();
+  await button('Save session').click();
+  await modal.getByLabel(/All my hands/).check();
+  await modal.getByRole('button', { name: 'Save session' }).click();
+  await expect(page.getByText(/Session saved · 237 hands in report/)).toBeVisible();
+  const ledger = await get('bankroll');
+  expect(ledger.records).toHaveLength(1);
+  const guest = { ref:'a'.repeat(64), aliases:['Guest'], isSelf:true };
+  const linked = await page.request.post('/api/players', { data: { op:'identify', players:[guest] } });
+  expect(linked.ok()).toBe(true);
+
+  await page.setViewportSize({ width:375, height:780 });
+  await page.goto('/account');
+  await page.getByText('Data & Privacy').click();
+  await expect(page.locator('.privacy-ids li')).toHaveCount(2);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await button('Unlink ID …aaaaaa').click();
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+  await button('Unlink ID …aaaaaa').click();
+  await modal.getByRole('button', { name:'Unlink ID' }).click();
+  await expect(page.locator('.privacy-ids li')).toHaveCount(1);
+  await confirm('Reset player identity', 'RESET IDENTITY');
+  await expect(page.getByText(/No PokerNow IDs/)).toBeVisible();
+  const { profiles } = await get('players');
+  expect(profiles.some(p => p.isSelf)).toBe(false);
+  expect(profiles.some(p => p.name === 'Chris')).toBe(true);
+  expect((await get('sessions?list=1')).sessions).toMatchObject([{ hands:237, replays:237, ledger:true }]);
+  expect(await get('bankroll')).toEqual(ledger);
+
+  const second = await context.newPage();
+  await second.goto('/analytics/opponents');
+  await expect(second.getByText('Manage players')).toBeVisible();
+  await confirm('Reset all poker data', 'RESET ALL DATA');
+  await expect(page.getByText(/All poker data reset/)).toBeVisible();
+  await expect(second.getByRole('heading', { name:'Account settings' })).toBeVisible();
+  await expect(second.getByText(/0 of 500 hands saved/)).toBeVisible();
+  await second.close();
+  await page.reload();
+  await expect(page.getByText(/0 of 500 hands saved/)).toBeVisible();
+  expect((await get('auth/session')).user.id).toBe(user.id);
+  expect((await get('sessions?list=1')).sessions).toEqual([]);
+  expect((await get('bankroll')).records).toEqual([]);
+  expect((await get('players')).profiles).toEqual([]);
+  expect((await get('observations')).hands).toEqual([]);
+});
+
 test('an interrupted extension leaves the earlier report intact until the whole log is accepted', async ({ page }) => {
   const button = name => page.getByRole('button', { name, exact: true });
   const reports = async () => (await (await page.request.get('/api/sessions?list=1')).json()).sessions;

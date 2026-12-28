@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Account, ExportHands } from './Account.jsx';
 
@@ -78,6 +78,107 @@ describe('Account recovery codes', () => {
     });
     fireEvent.click(summary);
     expect(screen.queryByText(code)).toBeNull();
+  });
+});
+
+describe('Data & Privacy', () => {
+  const refs = [{ ref: 'a'.repeat(64), aliases: ['Ace', 'Al'] }, { ref: 'b'.repeat(64), aliases: ['Guest'] }];
+  const self = { id: 'my-profile', name: 'Alex', isSelf: true, refs };
+  const other = { id: 'other-profile', name: 'Other', refs: [] };
+  const button = name => screen.getByRole('button', { name });
+  const dialog = () => within(screen.getByRole('dialog'));
+  function open(onReset, saving = false) {
+    render(<Account user={{ id: 'me', email: 'alex' }} plan={{ plan: 'free' }} onReset={onReset} saving={saving}/>);
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Data & Privacy'));
+  }
+
+  it('only shows my nicknames and confirms removing the final ID even on Free', async () => {
+    const onReset = vi.fn();
+    fetch.mockResolvedValueOnce(response({ profiles: [other, { ...self, refs: refs.slice(0, 1) }] }))
+      .mockResolvedValueOnce(response({ profiles: [other] }));
+    open(onReset);
+    const unlink = await screen.findByRole('button', { name: 'Unlink ID …aaaaaa' });
+    expect(screen.getByText(/Ace · Al/)).toBeVisible();
+    expect(document.body).not.toHaveTextContent('Other');
+    expect(document.body).not.toHaveTextContent(refs[0].ref);
+    fireEvent.click(unlink);
+    expect(screen.getByRole('dialog')).toHaveTextContent('last ID');
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(onReset).not.toHaveBeenCalled();
+    fireEvent.click(unlink);
+    fireEvent.click(dialog().getByRole('button', { name: 'Unlink ID' }));
+    expect(onReset).toHaveBeenCalledWith({ op: 'unlinkSelf', profileId: self.id, ref: refs[0].ref });
+    expect(await screen.findByText(/No PokerNow IDs/)).toBeVisible();
+    expect(screen.queryByText('Reset player identity')).toBeNull();
+    expect(button('Reset all poker data')).toBeEnabled();
+  });
+
+  it('keeps the other ID and provides clear feedback after unlinking', async () => {
+    const onReset = vi.fn();
+    fetch.mockResolvedValueOnce(response({ profiles: [self] }))
+      .mockResolvedValueOnce(response({ profiles: [{ ...self, refs: refs.slice(0, 1) }] }));
+    open(onReset);
+    fireEvent.click(await screen.findByRole('button', { name: 'Unlink ID …bbbbbb' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('other IDs will stay linked');
+    fireEvent.click(dialog().getByRole('button', { name: 'Unlink ID' }));
+    expect(onReset).toHaveBeenCalledWith({ op: 'unlinkSelf', profileId: self.id, ref: refs[1].ref });
+    expect(await screen.findByText('PokerNow ID unlinked.')).toHaveFocus();
+    expect(await screen.findByText(/Ace · Al/)).toBeVisible();
+    expect(screen.queryByText(/Guest/)).toBeNull();
+  });
+
+  it.each([
+    ['Reset player identity', { op: 'resetIdentity', profileId: self.id, confirmation: 'RESET IDENTITY' }],
+    ['Reset all poker data', { op: 'resetData', confirmation: 'RESET ALL DATA' }],
+  ])('requires the exact phrase for %s and allows a retry after an error', async (label, body) => {
+    let finish;
+    const onReset = vi.fn().mockRejectedValueOnce(new Error('Try later')).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fetch.mockResolvedValueOnce(response({ profiles: [self] })).mockResolvedValueOnce(response({ profiles: [] }));
+    open(onReset);
+    await screen.findByText(/Ace · Al/);
+    fireEvent.click(button(label));
+    const submit = dialog().getByRole('button', { name: label });
+    const type = value => fireEvent.change(dialog().getByRole('textbox'), { target: { value } });
+    expect(submit).toBeDisabled();
+    type(body.confirmation.toLowerCase());
+    expect(submit).toBeDisabled();
+    type(body.confirmation);
+    fireEvent.click(submit);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Try later');
+    expect(screen.getByText(/Ace · Al/)).toBeInTheDocument();
+    fireEvent.click(submit);
+    expect(submit).toBeDisabled();
+    expect(dialog().getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(onReset).toHaveBeenCalledTimes(2);
+    expect(onReset).toHaveBeenLastCalledWith(body);
+    await act(async () => finish());
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText(/No PokerNow IDs/)).toBeVisible();
+  });
+
+  it('allows recovery from a failed lookup and blocks changes during an active save', async () => {
+    fetch.mockResolvedValueOnce(response({ error: 'Offline' }, false)).mockResolvedValueOnce(response({ profiles: [self] }));
+    open(vi.fn(), true);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Offline');
+    expect(button('Reset all poker data')).toBeDisabled();
+    fireEvent.click(button('Try again'));
+    expect(await screen.findByRole('button', { name: 'Reset player identity' })).toBeDisabled();
+    expect(button('Unlink ID …aaaaaa')).toBeDisabled();
+  });
+
+  it('keeps the data intact while a hand export is running', async () => {
+    let finish;
+    fetch.mockResolvedValueOnce(response({ profiles: [self] }))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    open(vi.fn());
+    await screen.findByText(/Ace · Al/);
+    fireEvent.click(button('Export hands'));
+    expect(button('Unlink ID …bbbbbb')).toBeDisabled();
+    expect(button('Reset player identity')).toBeDisabled();
+    expect(button('Reset all poker data')).toBeDisabled();
+    await act(async () => finish(response({}, false)));
+    expect(button('Reset all poker data')).toBeEnabled();
   });
 });
 

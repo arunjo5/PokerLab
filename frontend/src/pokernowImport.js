@@ -3,7 +3,7 @@
 // Cash stays in hundredths of its currency. Tournament chips stay in whole units.
 // pokernowCsv.js feeds the same raw hands from the text log.
 
-import { ReplayEngine } from './replayerEngine.js';
+import { POST, ReplayEngine } from './replayerEngine.js';
 import { cardToId, evaluate7 } from './pokerEngine.js';
 
 // Winners of one board among the showdown contenders, splitting `amount` (cents).
@@ -23,9 +23,80 @@ function boardResult(board, contenders, seats, amount) {
 }
 
 const EV = {
-  CHECK: 0, POST_BB: 2, POST_SB: 3, CALL: 7, BET_RAISE: 8,
+  CHECK: 0, CALL: 7, BET_RAISE: 8,
   DEAL: 9, WIN: 10, FOLD: 11, SHOW: 12, END: 15, UNCALLED: 16,
 };
+const postTypes = new Set(Object.values(POST));
+
+// Keep ordinary replays compact and backward compatible. If the export
+// records any posts, only fall back to the implicit blinds when both the
+// seats and the amounts agree. A missing SB is a real vacant position.
+function applyPosts(setup, hand, seatIndex) {
+  if (hand.invalidPosts) return false;
+  const posts = [];
+  for (const { payload } of hand.events) {
+    if (!postTypes.has(payload.type)) continue;
+    const seat = seatIndex.get(payload.seat);
+    if (seat == null || !Number.isSafeInteger(payload.value) || payload.value <= 0) return false;
+    // A returning player can also occupy a blind. The extra live event
+    // specifies their new total, including the blind already paid.
+    const prior = payload.type === POST.LIVE && posts.find(p =>
+      p.seat === seat && (p.type === POST.SB || p.type === POST.BB));
+    if (prior) {
+      if (payload.value < prior.amount) return false;
+      prior.amount = payload.value;
+    } else {
+      posts.push({ type: payload.type, seat, amount: payload.value });
+    }
+    // In PokerNow JSON the exported stack already excludes dead money.
+    // The CSV stack line precedes the posts. Replay starts before both.
+    if (payload.type === POST.DEAD && !hand.stackBeforeDead) setup.seats[seat].stack += payload.value;
+  }
+  if (!posts.length) return true;
+  const order = ReplayEngine.dealtOrder(setup);
+  const blinds = ReplayEngine.blindSeats(order.length);
+  if (posts.length === 2 &&
+      posts.some(p => p.type === POST.SB && p.seat === order[blinds.sb] && p.amount === setup.sb) &&
+      posts.some(p => p.type === POST.BB && p.seat === order[blinds.bb] && p.amount === setup.bb)) return true;
+  if (!ReplayEngine.validPosts({ ...setup, posts })) return false;
+  setup.posts = posts;
+  return true;
+}
+
+// A missing blind and a dead post can cancel out in the pot total. For
+// unusual postings, independently check each seat against the export.
+// Live wagers are street totals, dead chips and refunds are separate.
+function matchesContributions(setup, events, seatIndex, last) {
+  const street = setup.seats.map(() => 0);
+  const paid = setup.seats.map((s, i) => s.sittingOut ? 0 :
+    Math.min(s.stack, setup.antes ? setup.antes[i] : setup.ante));
+  let refund = false;
+  for (const { payload: p } of events) {
+    if (p.type === EV.DEAL) { street.fill(0); continue; }
+    const i = seatIndex.get(p.seat);
+    if (p.type === EV.WIN) {
+      if (i == null || last.folded[i]) return false;
+    } else if (p.type === EV.UNCALLED) {
+      if (i == null || !(p.value > 0)) return false;
+      paid[i] -= p.value;
+      refund = true;
+    } else if (p.type === POST.DEAD) {
+      paid[i] += p.value;
+    } else if (postTypes.has(p.type) || p.type === EV.CALL || p.type === EV.BET_RAISE) {
+      if (i == null || p.value < street[i]) return false;
+      paid[i] += p.value - street[i];
+      street[i] = p.value;
+    }
+  }
+  // Some exports omit the final uncalled return. The replay can refund
+  // one live seat in that case, but never charge a seat extra.
+  return paid.every((amount, i) => {
+    if (last.committed[i] === amount) return true;
+    if (refund || last.folded[i] || !(amount > last.committed[i])) return false;
+    refund = true;
+    return true;
+  });
+}
 
 function toCard(str) {
   return { v: str[0], s: str[1] }; // 'Qc' -> {v:'Q',s:'c'}
@@ -56,7 +127,6 @@ export function convertHand(h, heroId, roster, members) {
   const order = seatOrder(players, h.dealerSeat);
   const physToIdx = new Map(order.map((s, i) => [s, i]));
   const bySeat = new Map(players.map((p) => [p.seat, p]));
-  const labels = ReplayEngine.positionsForCount(order.length);
 
   // hole cards from players[].hand, plus any showdown reveals
   const cardsBySeat = new Map();
@@ -77,13 +147,12 @@ export function convertHand(h, heroId, roster, members) {
     cardsBySeat.set(heroP.seat, [toCard(h.yourHand[0]), toCard(h.yourHand[1])]);
   }
 
-  const seats = order.map((physSeat, i) => {
+  const seats = order.map(physSeat => {
     const p = bySeat.get(physSeat);
     return {
       name: members?.get(String(p.id))?.name || p.name || '',
       ...(p.sittingOut || p.sitOut || p.dealtIn === false ? { sittingOut: true } : {}),
       stack: p.stack || 0,
-      pos: labels[i],
       cards: cardsBySeat.get(physSeat) || null,
     };
   });
@@ -97,11 +166,11 @@ export function convertHand(h, heroId, roster, members) {
     ...(['€', '£', '¥'].includes(h.currency) ? { currency: h.currency } : {}),
     seats,
   };
-  if (seats.some(s => s.sittingOut || !s.stack)) {
-    seats.forEach((s, i) => { s.pos = ReplayEngine.posLabel(setup, i); });
-  }
   // a big-blind ante is posted by one seat, so it rides per seat
   if (h.antes) setup.antes = order.map((physSeat) => Number(h.antes[physSeat]) || 0);
+  const postsValid = applyPosts(setup, h, physToIdx);
+  const labels = ReplayEngine.positionsForSetup(setup);
+  seats.forEach((seat, i) => { seat.pos = labels[i]; });
 
   // type 7/8 aren't reliably call vs bet, so classify by the committed value
   // vs the current street bet: over it is a bet/raise, otherwise a call.
@@ -111,16 +180,13 @@ export function convertHand(h, heroId, roster, members) {
   const run2ByStreet = {};
   const wonBySeat = {};     // seat index -> total chips collected this hand (cents)
   let street = 0;
-  let streetBet = setup.bb; // preflop the BB is the standing bet
+  let streetBet = setup.posts?.findLast(p => p.type === POST.STRADDLE)?.amount ?? setup.bb;
   let winTotal = 0;
 
   for (const e of h.events) {
     const p = e.payload;
     const idx = physToIdx.get(p.seat);
     switch (p.type) {
-      case EV.POST_SB:
-      case EV.POST_BB:
-        break; // engine posts blinds
       case EV.CHECK:
         actions.push({ seat: idx, type: 'check', street });
         break;
@@ -180,7 +246,20 @@ export function convertHand(h, heroId, roster, members) {
   try {
     const frames = ReplayEngine.buildReplay(setup, actions, board);
     const last = frames[frames.length - 1];
-    valid = Math.abs(last.pot + dead - rake - winTotal) <= 1;
+    const difference = last.pot + dead - rake - winTotal;
+    valid = postsValid && (setup.posts
+      ? difference === 0 && matchesContributions(setup, h.events, physToIdx, last)
+      : Math.abs(difference) <= 1);
+    if (setup.posts && last.pot === 0) {
+      // A walk with only a BB has no prize. Some logs only record the
+      // uncalled return. Require evidence before reporting a known zero.
+      const [bb] = setup.posts;
+      const refunded = h.events.some(({ payload: p }) => p.type === EV.UNCALLED &&
+        physToIdx.get(p.seat) === bb.seat && p.value === bb.amount);
+      valid = valid && setup.posts.length === 1 && last.handOver && !last.folded[bb.seat] &&
+        actions.every(a => a.type === 'fold') && (refunded || wonBySeat[bb.seat] === 0);
+      if (valid) wonBySeat[bb.seat] = 0;
+    }
 
     // Run it twice: award half the pot per board to that board's winner(s).
     // Only keep it if the per-board split reconciles with PokerNow's payouts.
