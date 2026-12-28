@@ -1,3 +1,4 @@
+import { ConfirmDialog } from './ConfirmDialog.jsx';
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useLibrary } from './LibraryContext.jsx';
 import { PlayingCard, EmptyCardSlot, SuitGlyph, SUIT_RED, SUIT_NAME, Chevron } from './Cards.jsx';
@@ -261,6 +262,7 @@ function PresetMenu({ groups, onPick }) {
 
 // saved ranges dropdown, next to the presets
 function MyRangesMenu({ lib, onPick }) {
+  const [pending, setPending] = useState(null);
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   useEffect(() => {
@@ -274,6 +276,14 @@ function MyRangesMenu({ lib, onPick }) {
       <button type="button" className="preset-trigger" onClick={() => setOpen(o => !o)}>
         My ranges <Chevron className="preset-caret" />
       </button>
+      {pending && <ConfirmDialog title="Delete saved range?" action="Delete range" onCancel={() => setPending(null)}
+        onConfirm={async () => {
+          const result = await lib.deleteRange(pending.id);
+          if (result?.ok !== false) setPending(null);
+          return result;
+        }}>
+        “{pending.name}” will be permanently removed from your saved ranges.
+      </ConfirmDialog>}
       {open && (
         <div className="preset-menu myranges-menu">
           {lib.ranges.length === 0 ? (
@@ -284,7 +294,7 @@ function MyRangesMenu({ lib, onPick }) {
                 <span className="myrange-name">{r.name}</span>
                 <span className="myrange-count">{combosFromKeys(r.keys)} combos</span>
               </button>
-              <button type="button" className="myrange-del" aria-label={`Delete ${r.name}`} title="Delete" onClick={() => lib.deleteRange(r.id)}>×</button>
+              <button type="button" className="myrange-del" aria-label={`Delete ${r.name}`} title="Delete" onClick={() => setPending(r)}>×</button>
             </div>
           ))}
         </div>

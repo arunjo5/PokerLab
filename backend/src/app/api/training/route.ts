@@ -48,13 +48,17 @@ export async function GET(request: NextRequest) {
       cursor.bank === null ? [] : prisma.trainingMistake.findMany({
         where: { userId }, orderBy: [{ dueAt: 'asc' }, { key: 'asc' }],
         ...(cursor.bank && { cursor: { userId_key: { userId, key: cursor.bank } }, skip: 1 }),
-        take: pro ? BANK_PAGE + 1 : FREE_BANK, select: { key: true, item: true },
+        take: pro ? BANK_PAGE + 1 : FREE_BANK, select: { key: true, item: true, searchId: true },
       }),
     ])
     return json({
       plan, remaining,
       history: sessions.slice(0, TRAINING_PAGE).map(row => row.summary),
-      bank: mistakes.slice(0, BANK_PAGE).map(row => row.item),
+      bank: mistakes.slice(0, BANK_PAGE).map(row => {
+        const item = row.item as Prisma.JsonObject
+        const ref = item?.ref as Prisma.JsonObject | undefined
+        return row.searchId === null && ref?.handId ? { ...item, archived: true } : item
+      }),
       nextCursor: nextCursor(
         sessions.length > TRAINING_PAGE ? sessions[TRAINING_PAGE - 1].id : null,
         mistakes.length > BANK_PAGE ? mistakes[BANK_PAGE - 1].key : null,

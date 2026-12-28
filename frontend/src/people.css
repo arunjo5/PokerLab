@@ -57,6 +57,11 @@
 .pl-people > .dropdown { width:min(100%,320px); }
 .pl-people .pl-inline label { flex:1 1 200px; max-width:320px; }
 .pl-people .pl-inline .dropdown { max-width:100%; }
+.pl-people .pl-reset { border-top:1px solid var(--border); margin:16px 0 0; padding-top:12px; gap:8px; }
+.pl-people .pl-reset button:last-child { color:var(--red); margin-left:auto; }
+@media(max-width:560px) {
+  .pl-people .pl-reset .btn { flex:1 1 150px; min-height:44px; justify-content:center; }
+}
 
 .pl-hand-date {font-size:12px; margin:0 0 10px; font-variant-numeric:tabular-nums;}
 .history-library .pl-filters { margin-block:12px; }

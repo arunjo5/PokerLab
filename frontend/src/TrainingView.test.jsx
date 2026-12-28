@@ -27,7 +27,7 @@ function fixture({ pro = true, remaining = 10, before } = {}) {
     if (url === '/api/auth/providers') return ok({});
     if (url === '/api/billing/status') return ok({ plan: data.plan, saved: 5, saveCap: pro ? 5000 : 25 });
     if (url.startsWith('/api/searches?')) return ok({ searches: [] });
-    if (url === '/api/stats/review?sessions=1') return ok({ sessions: [{ id: 'fri', label: 'Friday', hands: rows.length }] });
+    if (url === '/api/sessions?list=1') return ok({ sessions: [{ id: 'fri', label: 'Friday', hands: rows.length }] });
     if (url.startsWith('/api/stats/review?session=')) return ok({ hands: rows, previewLimit: pro ? null : 5 });
     if (url.startsWith('/api/searches/')) return ok({ search: rows[0] });
     if (url !== '/api/training') return failure('Unexpected request');

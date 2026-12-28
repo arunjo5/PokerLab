@@ -82,9 +82,9 @@ export function PlansView({ header, onExit, onNavigate, themeToggle, userMenu, u
     ['What can I try without an account?', 'Use the equity calculator, build a replay or solve a heads-up river. You can also try the Pro tools with sample hands.'],
     ['Which hand histories can I import?', 'Import PokerNow JSON or CSV logs and English PokerStars or GGPoker text histories. Sign in to save your imported hands.'],
     ['How does the exploit solver work?', 'It uses an opponent’s first river decisions to model their play. With fewer observations, estimates stay closer to GTO. You can also set your own frequencies and compare the upside with the risk if your opponent adjusts.'],
-    ['What happens when I reach my hand limit?', 'New hands can replace older hands. Favorites are kept first, then recently opened hands. Download a copy from Account settings before adding more hands.'],
+    ['What happens when I reach my hand limit?', 'You can still save complete session reports. Archive replays in Library → Sessions to free space. Calculator saves can replace older hands, keeping favorites first.'],
     ['How do I cancel?', 'Open Account settings and choose Manage subscription to see your billing details and cancel through Stripe. Your account will return to Free when your paid access ends.'],
-    ['Will I lose my hands if I downgrade?', 'If your history exceeds the Free limit after a downgrade, it stays available to view and export. New saves pause until you make space or upgrade.'],
+    ['Will I lose my hands if I downgrade?', 'If your history exceeds the Free limit after a downgrade, it stays available to view and export. New replays pause until you make space or upgrade. Session reports remain available.'],
   ];
   return <>
     {header || <SiteHeader view="plans" navigate={v => v === 'home' ? onExit() : onNavigate(v)} themeToggle={themeToggle} userMenu={userMenu} isPro={isPro} user={user}/>}

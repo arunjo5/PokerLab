@@ -28,7 +28,7 @@ function stub(rows, { previewLimit = null, patch, extra, plan = 'pro', saved = 0
     if (url === '/api/auth/providers') return ok({});
     if (url === '/api/billing/status') return ok({ plan, saved, saveCap: plan === 'pro' ? 5000 : 25 });
     if (url.startsWith('/api/searches?')) return ok({ searches: [] });
-    if (url === '/api/stats/review?sessions=1') {
+    if (url === '/api/sessions?list=1') {
       return ok({ sessions: rows.length ? [{ id: rows[0].replay.session?.id || 's1', label: 'Home game', hands: rows.length }] : [] });
     }
     if (url.startsWith('/api/stats/review?session=')) {
@@ -252,10 +252,10 @@ describe('Review in the app', () => {
     expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('pn-2000');
     const close = () => fireEvent.click(screen.getByText('Close session', { selector: 'button' }));
     close();
-    fireEvent.click(button('Keep reviewing', within(screen.getByRole('alert'))));
+    fireEvent.click(button('Cancel', within(screen.getByRole('dialog'))));
     expect(filter('Flagged 1')).toBeInTheDocument();
     close();
-    fireEvent.click(button('Discard unsaved hands', within(screen.getByRole('alert'))));
+    fireEvent.click(button('Discard unsaved hands', within(screen.getByRole('dialog'))));
     expect(await screen.findByText('No sessions to review')).toBeInTheDocument();
   });
 
@@ -277,6 +277,12 @@ describe('Review in the app', () => {
     const rows = [];
     const patch = vi.fn(body => ok(body));
     stub(rows, { plan: 'free', patch, extra: (url, opts) => {
+      if (url === '/api/sessions') {
+        const body = JSON.parse(opts.body);
+        return ok(body.op === 'check' ? { existing: [] } : { ...body.session, hands: 10, complete: true });
+      }
+      if (url === '/api/players') return ok({ profiles: [] });
+      if (url === '/api/observations') return ok({ added: 10, duplicates: 0 });
       if (url !== '/api/searches/import') return error;
       const { items } = JSON.parse(opts.body);
       rows.push(...items.map(item => ({ ...item, id: 'db-' + item.handId })));
@@ -287,9 +293,11 @@ describe('Review in the app', () => {
     await upload(10);
     fireEvent.click(button('Flag Hand #10', queue()));
     expect(patch).not.toHaveBeenCalled();
-    click('Save hands');
+    click('Save session');
+    fireEvent.click(await screen.findByRole('button', { name: /Choose hands/ }));
     click('Select flagged');
-    click('Save 1 hand');
+    click('Add 1 replay');
+    fireEvent.click(button('Save session', within(screen.getByRole('dialog'))));
     await screen.findByText('In library');
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ handId: 'pn-10', replay: { reviewFlags: { 0: true } } });

@@ -132,12 +132,12 @@ const readBlob = (blob) => new Promise((res, rej) => {
   fr.readAsText(blob);
 });
 
-// minimal convertible PokerNow log: nobody acts, so the button collects the blinds
+// A playable PokerNow decision, followed by the big blind collecting the pot.
 const pnPlayer = (seat, id, name) => ({ seat, id, name, stack: 10000 });
 const pnHand = (n, players) => ({
   number: String(n), gameType: 'th', dealerSeat: players[0].seat,
   smallBlind: 50, bigBlind: 100, players,
-  events: [{ payload: { type: 10, seat: players[0].seat, value: 150 } }],
+  events: [{ payload: { type: 11, seat: players[0].seat } }, { payload: { type: 10, seat: players[1].seat, value: 100 } }],
 });
 const PN_AB = () => [pnPlayer(0, 'p_alice', 'alice'), pnPlayer(1, 'p_bob', 'bob')];
 const pnAbLog = (nums) => ({ playerId: 'p_alice', hands: nums.map((n) => pnHand(n, PN_AB())) });
@@ -327,6 +327,7 @@ describe('optimistic history CRUD', () => {
     await openDrawer();
     await screen.findByText('one');
     fireEvent.click(screen.getByLabelText('Delete'));
+    fireEvent.click(screen.getByText('Delete hand'));
     expect(screen.queryByText('one')).toBeNull();
     const dels = callsTo('/api/searches/h1', 'DELETE');
     expect(dels).toHaveLength(1);
@@ -350,6 +351,7 @@ describe('optimistic history CRUD', () => {
     const drawer = await openDrawer();
     await screen.findByText('one');
     fireEvent.click(within(drawer).getByText('Clear all'));
+    fireEvent.change(within(drawer).getByRole('textbox', { name: /Type CLEAR/ }), { target: { value: 'CLEAR' } });
     fireEvent.click(within(drawer).getByText('Clear'));
     expect(screen.queryByText('one')).toBeNull();
     expect(screen.queryByText('three')).toBeNull();
@@ -623,6 +625,12 @@ describe('modal hoisting across views', () => {
     mockFetch({
       '/api/auth/session': ok({ user: USER }),
       '/api/billing/status': ok({ plan: 'free', saveCap: 25, saved: 0 }),
+      '/api/sessions': (_, { body }) => {
+        const request = JSON.parse(body);
+        return ok(request.op === 'check' ? { existing: [] } : { ...request.session, hands: 2, complete: true });
+      },
+      '/api/players': ok({ profiles: [] }),
+      '/api/observations': ok({ added: 2, duplicates: 0 }),
       '/api/searches/import': (_, { body }) => ok({
         saved: 1, duplicates: 0, dropped: 0,
         stored: [{ handId: JSON.parse(body).items[0].handId, id: 'stored-1', duplicate: false }],
@@ -638,14 +646,18 @@ describe('modal hoisting across views', () => {
     const dialog = screen.getByRole('dialog', { name: 'Import hand history' });
     dropPnLog(dialog, pnAbLog([1, 2]));
     fireEvent.click((await screen.findByText('alice')).closest('button'));
-    const save = await screen.findByRole('button', { name: 'Save hands' });
+    const save = await screen.findByRole('button', { name: 'Save session' });
     expect(screen.queryByRole('dialog', { name: 'Import hand history' })).toBeNull();
     expect(callsTo('/api/searches', 'POST')).toHaveLength(0);
     fireEvent.click(save);
-    const picker = within(screen.getByRole('dialog', { name: 'Save hands' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Choose hands/ }));
+    const picker = within(screen.getByRole('dialog', { name: 'Choose replays' }));
     enterHand(picker.getByPlaceholderText(/Type a hand number/), '1');
-    fireEvent.click(picker.getByRole('button', { name: 'Save 1 hand' }));
-    expect(await screen.findByText('1 hand added to history')).toBeInTheDocument();
+    fireEvent.click(picker.getByRole('button', { name: 'Add 1 replay' }));
+    fireEvent.click(await within(screen.getByRole('dialog', { name: 'Save session' })).findByRole('button', { name: 'Save session' }));
+    expect(await screen.findByText(/Session saved · 2 hands in report/)).toBeInTheDocument();
+    const report = callsTo('/api/sessions', 'POST').map(([, o]) => JSON.parse(o.body)).find(r => r.op === 'save');
+    expect(report.items).toHaveLength(2);
     const posts = callsTo('/api/searches/import', 'POST');
     expect(posts).toHaveLength(1);
     expect(JSON.parse(posts[0][1].body)).toMatchObject({

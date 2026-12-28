@@ -71,7 +71,40 @@ export function checkSeats(refs: string[], assignments: ReturnType<typeof seatAs
     seen.add(seat.id)
   }
 }
+// The directory and the counters must be updated in one transaction. Resolve
+// the affected seats from this account's directory before removing any IDs.
+export function resetPlan(current: Profile[], command: unknown) {
+  if (!record(command, ['op', 'profileId', 'confirmation'])) return null
+  const all = command.op === 'resetAll'
+  if (!all && command.op !== 'resetStats' && command.op !== 'deleteOpponent') return null
+  if (all && (command.confirmation !== 'RESET' || command.profileId !== undefined)) return invalid()
+  const people = current.filter(p => !p.isSelf && (all || p.id === command.profileId))
+  if (!all && people.length !== 1) throw new PlayerError('Choose an opponent to update.', 404)
+  const ids = people.flatMap(p => p.refs)
+  const kept = command.op === 'resetStats' ? current : current.filter(p => p.isSelf || (!all && p.id !== command.profileId))
+  return { all, kept, refs: new Set(ids.map(r => r.ref)), slots: new Set(ids.map(r => r.slot)) }
+}
+export type ResetPlan = NonNullable<ReturnType<typeof resetPlan>>
+
+// Saved replays remain playable. Exclude reset seats from derived opponent
+// reads, including legacy, per-name river counters used by the solver.
+export function hiddenSeats(replay: {
+  refs?: string[]; setup?: { seats?: { name?: string }[] }; hiddenOpponents?: number[]
+}, reset: ResetPlan) {
+  const seats = replay.setup?.seats
+  if (!Array.isArray(seats)) return null
+  const hidden = new Set(Array.isArray(replay.hiddenOpponents) ? replay.hiddenOpponents : [])
+  const labels: string[] = []
+  seats.forEach((seat, i) => {
+    if (!reset.all && !reset.refs.has(replay.refs?.[i] ?? '')) return
+    hidden.add(i)
+    if (typeof seat?.name === 'string') labels.push(seat.name.trim().slice(0, 40))
+  })
+  return hidden.size ? { hidden: Array.from(hidden), labels } : null
+}
 export function editDirectory(current: Profile[], command: unknown, pro: boolean) {
+  const reset = resetPlan(current, command)
+  if (reset) return reset.kept
   if (!record(command, ['op','name','players','profileId','sourceId','tracked','ref','isSelf','aliases','group','sameHand'])) return invalid()
   const profiles = structuredClone(current)
   // A downgrade keeps the former archive. Only the first three tracked
@@ -98,7 +131,8 @@ export function editDirectory(current: Profile[], command: unknown, pro: boolean
     const groups = new Map<string, Profile>()
     const seen = new Set<string>()
     const byRef = new Map(profiles.flatMap(p => p.refs.map(r => [r.ref, p] as const)))
-    let next = byRef.size
+    // Deletion leaves gaps. A live slot must never be reassigned.
+    let next = profiles.flatMap(p => p.refs).reduce((n, ref) => Math.max(n, ref.slot + 1), 0)
     for (const entry of input) {
       if (!record(entry, ['op','ref','name','aliases','isSelf','profileId','group']) ||
           !validRef(entry.ref) || seen.has(entry.ref) ||

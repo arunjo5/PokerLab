@@ -1,3 +1,4 @@
+import { ConfirmDialog } from './ConfirmDialog.jsx';
 import React, { useRef, useEffect, useState } from 'react';
 import { SuitGlyph, SUIT_RED } from './Cards.jsx';
 import { HistoryFilters, filterHistory } from './HistoryFilters.jsx';
@@ -196,6 +197,7 @@ function LinkRow({ link, url, onOpen, onDelete, onRename }) {
 export function HistoryDrawer({
   open,
   inline = false,
+  sessions,
   onImport,
   onClose,
   history,
@@ -225,20 +227,22 @@ export function HistoryDrawer({
   const showLinks = Array.isArray(links);
   // the tab can vanish mid-view (free user deleting their last link)
   useEffect(() => { if (!showLinks && filter === 'links') setFilter('all'); }, [showLinks, filter]);
-  const [confirmingClear, setConfirmingClear] = useState(false);
-  useEffect(() => { if (!open) { setFilter('all'); setConfirmingClear(false); } }, [open]);
+  const [confirmation, setConfirmation] = useState(null);
+  const showSessions = inline && sessions && filter === 'sessions';
+  const showHands = !showSessions && filter !== 'links';
+  useEffect(() => { if (!open) { setFilter('all'); setConfirmation(null); } }, [open]);
 
   useEffect(() => {
-    if (!open || inline) return;
+    if (!open || inline || confirmation) return;
     const close = e => { if (e.key === 'Escape') onClose(); };
     document.addEventListener('keydown', close);
     return () => document.removeEventListener('keydown', close);
-  }, [open, inline, onClose]);
+  }, [open, inline, onClose, confirmation]);
   const keyword = query.trim().toLowerCase();
   const [paused, setPaused] = useState(false);
   const [visible, setVisible] = useState(60);
   const filtering = keyword || dates.period || dates.format;
-  const searching = inline && open && filtering && filter !== 'links' && hasMore && !error && !loading;
+  const searching = inline && open && filtering && showHands && hasMore && !error && !loading;
   useEffect(() => {
     if (!searching || loadingMore || paused) return;
     const timer = setTimeout(async () => {
@@ -249,13 +253,14 @@ export function HistoryDrawer({
   useEffect(() => {
     setVisible(60);
     setPaused(false);
-    setConfirmingClear(false);
+    setConfirmation(null);
   }, [keyword, filter, dates]);
   if (!open) return null;
 
   const total = hasMore || loading ? Math.max(saved || 0, history.length) : history.length;
+  const remaining = Math.max(0, cap - total);
   const starredCount = history.filter(h => h.starred).length;
-  const list = filterHistory(history, dates).filter(h => {
+  const list = !showHands ? [] : filterHistory(history, dates).filter(h => {
     if (filter === 'starred' && !h.starred) return false;
     if (!keyword) return true;
     const names = h.replay?.setup?.seats?.map(s => s?.name) || h.playerNames || [];
@@ -285,18 +290,26 @@ export function HistoryDrawer({
           {inline ? <button className="btn btn-primary" onClick={onImport}>Import hands</button> : <button className="modal-x" onClick={onClose} aria-label="Close">×</button>}
         </div>
 
+        {inline && cap > 0 && total >= cap * .8 && (
+          <div role="status" className={'library-cap' + (total >= cap * .95 ? ' near-full' : '')}>
+            <strong>{remaining ? remaining.toLocaleString('en-US') + (remaining === 1 ? ' space left.' : ' spaces left.') : 'Library full.'}</strong>{' '}
+            {sessions ? 'Archive replays in Sessions to free up space.' : 'Remove saved hands to free up space.'}
+          </div>
+        )}
         <div className="drawer-tabs">
-          <button className={'drawer-tab ' + (filter === 'all' ? 'active' : '')} onClick={() => setFilter('all')}>
-            All<span className="drawer-tab-count">{inline ? total : history.length}</span>
+          <button className={'drawer-tab ' + (filter === 'all' ? 'active' : '')} aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
+            All<span className="drawer-tab-count">{(inline ? total : history.length).toLocaleString('en-US')}</span>
           </button>
-          <button className={'drawer-tab ' + (filter === 'starred' ? 'active' : '')} onClick={() => { setFilter('starred'); if (onNeedStarred) onNeedStarred(); }}>
+          {inline && sessions && <button className={'drawer-tab ' + (showSessions ? 'active' : '')}
+            aria-pressed={showSessions} onClick={() => setFilter('sessions')}>Sessions</button>}
+          <button className={'drawer-tab ' + (filter === 'starred' ? 'active' : '')} aria-pressed={filter === 'starred'} onClick={() => { setFilter('starred'); if (onNeedStarred) onNeedStarred(); }}>
             <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style={{ marginRight: 4 }}>
               <path d="M12 2.5l2.9 6.3 6.9.8-5.1 4.7 1.4 6.7L12 17.7l-6.1 3.3 1.4-6.7L2.2 9.6l6.9-.8z" />
             </svg>
-            Starred{(!inline || !hasMore || filter === 'starred') && <span className="drawer-tab-count">{starredCount}</span>}
+            Starred{(!inline || !hasMore || filter === 'starred') && <span className="drawer-tab-count">{starredCount.toLocaleString('en-US')}</span>}
           </button>
           {showLinks && (
-            <button className={'drawer-tab ' + (filter === 'links' ? 'active' : '')} onClick={() => setFilter('links')}>
+            <button className={'drawer-tab ' + (filter === 'links' ? 'active' : '')} aria-pressed={filter === 'links'} onClick={() => setFilter('links')}>
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ marginRight: 4 }}>
                 <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.5 1.5" /><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5" />
               </svg>
@@ -304,29 +317,16 @@ export function HistoryDrawer({
             </button>
           )}
           {history.length > 0 && filter === 'all' && !filtering && (
-            confirmingClear ? (
-              <span className="drawer-clear-confirm">
-                <span className="drawer-clear-q">Clear all unfavorited hands?</span>
-                <button
-                  className="drawer-clear-yes"
-                  onClick={() => { onClear(); setConfirmingClear(false); }}
-                >Clear</button>
-                <button
-                  className="drawer-clear-no"
-                  onClick={() => setConfirmingClear(false)}
-                >Cancel</button>
-              </span>
-            ) : (
-              <button className="drawer-tab-clear" onClick={() => setConfirmingClear(true)}>
-                Clear all
-              </button>
-            )
+            <button className="drawer-tab-clear" onClick={() => setConfirmation({
+              title: 'Clear all unfavorited hands?', action: 'Clear', phrase: 'CLEAR', run: onClear,
+              description: 'This permanently removes every unstarred hand from your library, including hands on other pages. Starred hands stay in your library.',
+            })}>Clear all</button>
           )}
         </div>
 
-        {inline && filter !== 'links' && (total > 0 || filtering) && <HistoryFilters value={dates} change={setDates}/>}
-        {inline && filter !== 'links' && <input type="search" className="library-search share-link" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search by hand, player or card" aria-label="Search hand history"/>}
-        <div className="drawer-body">
+        {inline && showHands && (total > 0 || filtering) && <HistoryFilters value={dates} change={setDates}/>}
+        {inline && showHands && <input type="search" className="library-search share-link" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search by hand, player or card" aria-label="Search hand history"/>}
+        {showSessions ? sessions : <div className="drawer-body">
           {showLinks && filter === 'links' ? (
             linksLoading ? (
               <div className="drawer-empty">
@@ -343,7 +343,10 @@ export function HistoryDrawer({
                 link={l}
                 url={linkUrl(l.code)}
                 onOpen={() => onOpenLink(l.code)}
-                onDelete={() => onDeleteLink(l.code)}
+                onDelete={() => setConfirmation({
+                  title: 'Delete shared link?', action: 'Delete link', run: () => onDeleteLink(l.code),
+                  description: 'Anyone with the link to “' + (l.name || l.code) + '” will lose access. This cannot be undone.',
+                })}
                 onRename={(name) => onRenameLink(l.code, name)}
               />
             ))
@@ -384,7 +387,11 @@ export function HistoryDrawer({
                   item={h}
                   onLoad={() => onLoad(h)}
                   onToggleFavorite={() => onToggleFavorite(h.id, !h.starred)}
-                  onDelete={() => onDelete(h.id)}
+                  onDelete={() => setConfirmation({
+                    title: h.starred ? 'Delete starred hand?' : 'Delete saved hand?', action: 'Delete hand',
+                    run: () => onDelete(h.id),
+                    description: (h.name ? '“' + h.name + '”' : 'This hand') + ' will be permanently removed from your library.',
+                  })}
                 />
               ))}
             </>
@@ -392,7 +399,7 @@ export function HistoryDrawer({
           {searching && (paused
             ? <button className="btn btn-ghost drawer-more" onClick={() => setPaused(false)}>Retry search</button>
             : <div role="status" className="library-progress">Searching all saved hands…</div>)}
-          {filter !== 'links' && !error && !loading && (
+          {showHands && !error && !loading && (
             inline && list.length > visible
               ? <button className="btn btn-ghost drawer-more" onClick={() => setVisible(n => n + 60)}>Show more</button>
               : filter === 'all' && hasMore && !filtering && list.length > 0 &&
@@ -400,7 +407,12 @@ export function HistoryDrawer({
                   {loadingMore ? 'Loading…' : 'Load more'}
                 </button>
           )}
-        </div>
+        </div>}
+        {confirmation && <ConfirmDialog {...confirmation} onCancel={() => setConfirmation(null)}
+          onConfirm={() => {
+            setConfirmation(null);
+            confirmation.run();
+          }}>{confirmation.description}</ConfirmDialog>}
       </aside>
     </>
   );

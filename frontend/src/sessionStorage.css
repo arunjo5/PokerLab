@@ -1,0 +1,39 @@
+.ss-modal { width: 474px; text-align: left; }
+.ss-modal form { padding: clamp(16px, 4vw, 24px); display: grid; gap: 16px; }
+.ss-modal :is(header, footer), .ss-item, .ss-actions { display: flex; align-items: center; gap: 10px; }
+.ss-modal header, .ss-item { justify-content: space-between; }
+.ss-modal footer { justify-content: flex-end; flex-wrap: wrap; }
+.ss-modal h2, .ss-list h2 { margin: 0; font: 600 21px/1.25 var(--font-ui); letter-spacing: -.03em; }
+.ss-modal p, .ss-list p, .ss-modal small, .ss-replace { color: var(--text-dim); font: 400 14px/1.5 var(--font-ui); margin: 0; }
+.ss-modal fieldset { border: 1px solid var(--border-2); border-radius: 12px; min-width: 0; margin: 0; padding: 0; }
+.ss-modal legend, .ss-field { font: 600 14px/1.4 var(--font-ui); }
+.ss-modal legend { margin-left: 10px; padding: 0 5px; }
+.ss-field input { display: block; padding: 10px 12px; border-radius: 9px; font: 400 16px var(--font-ui); margin-top: 7px;
+  border: 1px solid var(--border-2); background: var(--bg); width: 100%; color: var(--text); }
+.ss-option, .ss-replace { display: flex; gap: 10px; align-items: center; cursor: pointer; }
+.ss-option { padding: 12px 14px; font: 500 15px/1.4 var(--font-ui); color: var(--text);
+  background: transparent; border: 0; width: 100%; min-height: 46px; }
+.ss-option + .ss-option { border-top: 1px solid var(--border); }
+.ss-option small { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
+.ss-option:has(:disabled) { color: var(--text-muted, var(--text-dim)); cursor: default; }
+.ss-option input, .ss-replace input { accent-color: var(--gold); width: 16px; height: 16px; margin: 0; flex-shrink: 0; }
+.ss-option.selected, .ss-option:has(:checked), .ss-option:hover:not(:has(:disabled)) { background: color-mix(in srgb, var(--gold) 7%, transparent); color: var(--gold); }
+.ss-option:last-child { border-radius: 0 0 12px 12px; }
+.ss-choose { padding-left: 40px; }
+.ss-modal .btn { min-height: 44px; }
+.ss-modal [role=alert] { color: var(--red); }
+.ss-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; text-align: left; }
+.ss-list h2 { font-size: 18px; }
+.ss-item { padding: 16px; flex-wrap: wrap; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; }
+.ss-item > div { min-width: 0; }
+.ss-item h3 { margin: 0 0 5px; font: 600 16px var(--font-ui); overflow-wrap: anywhere; }
+.ss-item p { font-size: 13px; }
+.ss-actions { flex-wrap: wrap; gap: 5px; }
+.ss-actions .btn { padding: 7px 11px; font-size: 14px; }
+.ss-actions button { min-width: 38px; min-height: 38px; }
+@media (max-width: 540px) {
+  .ss-actions button { min-width: 44px; min-height: 44px; }
+  .ss-option { padding-inline: 10px; font-size: 14px; }
+  .ss-choose { padding-left: 36px; }
+  .ss-option small { font-size: 12px; }
+}

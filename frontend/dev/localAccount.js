@@ -7,10 +7,12 @@ import { Buffer } from 'node:buffer';
 import { env } from 'node:process';
 import { STATS_VERSION } from '../src/sessionStats.js';
 import {
-  checkSeats, directoryResponse, editDirectory, observationBudget, observationFull, observationInputs, PAGE_HANDS, seatAssignments, validRef,
+  checkSeats, directoryResponse, editDirectory, hiddenSeats, observationBudget, observationFull, observationInputs, PAGE_HANDS, resetPlan, seatAssignments, validRef,
 } from '../../backend/src/lib/players.ts';
 import { namedHand, previewHero, profileNames, publicHand } from '../../backend/src/lib/handStorage.ts';
 import { seedAccount } from './seedAccount.js';
+import { changeSessions, imported, localSessions, reviewSession } from './localSessions.js';
+import { checkSeat, replaySession, SESSION_BYTES, staleReview } from '../../backend/src/lib/sessionData.ts';
 import {
   conflict, LEDGER_BYTES, LEDGER_PAGE, olderLedger, superseded, validDelete, validKey, validSave, validSession,
 } from '../../backend/src/lib/bankroll.ts';
@@ -21,7 +23,7 @@ import {
 const user = { id: 'local-pro', email: 'local@pokerlab.test', name: 'Alex', isFixture: true };
 const limits = {
   free: { saveCap: 500, shareLinks: 0, ranges: 10, solves: 10 },
-  pro: { saveCap: 5000, shareLinks: 500, ranges: 200, solves: 200 },
+  pro: { saveCap: 10000, shareLinks: 500, ranges: 200, solves: 200 },
 };
 const resourceMap = new Map([
   ['ranges', ['ranges', 'range', limits.pro.ranges]],
@@ -58,7 +60,7 @@ function resolveNames(db, rows) {
 function page(rows, params, key, size) {
   const cursor = params.get('cursor');
   const start = cursor ? rows.findIndex(h => h.id === cursor) + 1 : 0;
-  const count = Math.min(200, Math.max(1, Math.floor(Number(params.get('limit')) || size)));
+  const count = Math.min(size === 100 ? 500 : 200, Math.max(1, Math.floor(Number(params.get('limit')) || size)));
   const items = rows.slice(start, start + count);
   return { [key]: items, nextCursor: start + count < rows.length ? items.at(-1).id : null };
 }
@@ -67,6 +69,7 @@ function saveHands(db, items, preserveExisting = false) {
   if (typeof preserveExisting !== 'boolean' || !Array.isArray(items) || !items.length ||
       items.length > (preserveExisting ? 100 : 25)) fail(400, 'Invalid batch');
   const seen = new Map(db.hands.map(h => [h.handId, h.id]));
+  const measured = new Map((db.measurements || []).map(h => [h.handId, h]));
   const cap = limits.pro.saveCap;
   const limit = used => ({ plan: 'pro', cap, used, atCap: used >= cap });
   const added = [];
@@ -90,6 +93,11 @@ function saveHands(db, items, preserveExisting = false) {
       }
       stored.set(handId, { handId, id: seen.get(handId), duplicate: true });
       continue;
+    }
+    if (preserveExisting && item.isReplay && item.replay && measured.has(handId)) {
+      const match = measured.get(handId);
+      checkSeat(match, item.replay.hero ?? item.replay.stats?.hero);
+      item.replay.session = replaySession(db.reports.find(r => r.id === match.sessionId));
     }
     const createdAt = new Date(Date.now() - items.length + added.length).toISOString();
     const id = randomUUID();
@@ -120,10 +128,6 @@ function saveHands(db, items, preserveExisting = false) {
 }
 
 const reviewId = /^[a-zA-Z0-9_-]{1,100}$/;
-const imported = h => h.isReplay && h.replay && (h.handId || h.replay.session);
-const reviewSession = h => reviewId.test(h.replay.session?.id ?? '')
-  ? h.replay.session.id : 'day:' + h.createdAt.slice(0, 10);
-
 function recent(a, b) {
   return (b.playedAt || '').localeCompare(a.playedAt || '') ||
     b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id);
@@ -147,13 +151,14 @@ function reviewPage(db, params) {
       if (row.createdAt > session.importedAt) session.importedAt = row.createdAt;
       session.hands++;
     }
-    return { sessions: [...index.values()].sort((a, b) => (b.at || "").localeCompare(a.at || "")), previewLimit: null };
+    return { sessionHistory: true, sessions: [...index.values()].sort((a, b) => (b.at || "").localeCompare(a.at || "")), previewLimit: null };
   }
   const filtered = session ? rows.filter(row => reviewSession(row) === session) : rows;
+  if (cursor && !filtered.some(h => h.id === cursor)) fail(409, staleReview);
   const result = page(filtered, params, 'hands', 100);
-  result.hands = resolveNames(db, result.hands).map(({ id, name, createdAt, playedAt, favorite, replay: { stats: _stats, opp: _opp, ...replay } }) =>
-    ({ id, name, createdAt, importedAt: createdAt, playedAt: playedAt || null, favorite: !!favorite, replay }));
-  return { ...result, previewLimit: null };
+  result.hands = resolveNames(db, result.hands).map(({ id, handId, name, createdAt, playedAt, favorite, replay: { stats: _stats, opp: _opp, ...replay } }) =>
+    ({ id, handId, name, createdAt, importedAt: createdAt, playedAt: playedAt || null, favorite: !!favorite, replay }));
+  return { ...result, previewLimit: null, sessionHistory: true };
 }
 
 const trainingStatus = { plan: 'pro', remaining: null };
@@ -247,10 +252,24 @@ function accountRequest(db, { pathname, searchParams }, method, body) {
   switch (route) {
     case 'GET /players': return directoryResponse(db.profiles || [], true);
     case 'POST /players': {
-      db.profiles = editDirectory(db.profiles || [], body, true);
+      const reset = resetPlan(db.profiles || [], body);
+      db.profiles = reset?.kept ?? editDirectory(db.profiles || [], body, true);
       const refs = seatAssignments(db.profiles);
-      for (const hand of db.observations || []) checkSeats(hand.seats.map(s => s.ref), refs);
+      if (reset?.all) db.observations = [];
+      for (const hand of db.observations || []) {
+        if (reset) hand.seats = hand.seats.map(s => reset.refs.has(s.ref) ? { ref:null, stats:[] } : s);
+        checkSeats(hand.seats.map(s => s.ref).filter(Boolean), refs);
+      }
       for (const hand of db.hands) {
+        if (reset && hand.isReplay && hand.replay) {
+          const mask = hiddenSeats(hand.replay, reset);
+          if (mask) {
+            hand.replay.hiddenOpponents = mask.hidden;
+            const opp = hand.replay.stats?.opp;
+            if (opp && reset.all) hand.replay.stats.opp = {};
+            else if (opp) for (const name of mask.labels) delete opp[name];
+          }
+        }
         if (Array.isArray(hand.replay?.refs)) checkSeats(hand.replay.refs.filter((ref, i) =>
           refs.has(ref) && !hand.replay.setup?.seats?.[i]?.sittingOut && hand.replay.setup?.seats?.[i]?.stack !== 0), refs);
       }
@@ -265,7 +284,11 @@ function accountRequest(db, { pathname, searchParams }, method, body) {
       for (const h of hands) {
         checkSeats(h.seats.map(s => s.ref), refs);
         if (seen.has(h.handKey)) {
-          seen.get(h.handKey).playedAt ??= h.playedAt;
+          const prior = seen.get(h.handKey);
+          prior.playedAt ??= h.playedAt;
+          if (h.sessionId !== prior.sessionId && !prior.memberships?.includes(h.sessionId)) {
+            (prior.memberships ??= []).push(h.sessionId);
+          }
           continue;
         }
         seen.set(h.handKey, h);
@@ -281,9 +304,10 @@ function accountRequest(db, { pathname, searchParams }, method, body) {
       if ((cursor !== null && !validRef(cursor)) || (sessionId !== null && !validSession(sessionId))) {
         fail(400, 'Invalid observation filter.');
       }
-      const rows = (db.observations || []).filter(h => (!cursor || h.handKey > cursor) && (!sessionId || h.sessionId === sessionId))
+      const rows = (db.observations || []).filter(h => (!cursor || h.handKey > cursor) &&
+        (!sessionId || h.sessionId === sessionId || h.memberships?.includes(sessionId)))
         .sort((a, b) => a.handKey.localeCompare(b.handKey));
-      const hands = rows.slice(0, PAGE_HANDS);
+      const hands = rows.slice(0, PAGE_HANDS).map(({ memberships: _memberships, ...hand }) => hand);
       return { hands, nextCursor: rows.length > PAGE_HANDS ? hands.at(-1).handKey : null };
     }
     case 'GET /bankroll':
@@ -291,8 +315,11 @@ function accountRequest(db, { pathname, searchParams }, method, body) {
     case 'DELETE /bankroll': return ledgerRequest(db, searchParams, method, body);
     case 'GET /training': return trainingPage(db, searchParams);
     case 'POST /training': return updateTraining(db, body);
+    case 'GET /sessions': return localSessions(db, searchParams);
+    case 'POST /sessions': return changeSessions(db, body);
     case 'GET /export':
-      return page(db.hands.map(publicHand).sort((a, b) => a.id.localeCompare(b.id)), searchParams, 'hands', 100);
+      if (searchParams.get('reports') === '1') return localSessions(db, searchParams, true);
+      return { sessionHistory: true, ...page(db.hands.map(publicHand).sort((a, b) => a.id.localeCompare(b.id)), searchParams, 'hands', 100) };
     case 'GET /searches': {
       const rows = searchParams.get('starred') === '1' ? db.hands.filter(h => h.favorite) : db.hands;
       const result = page([...rows].sort(recent), searchParams, 'searches', 60);
@@ -332,13 +359,16 @@ function accountRequest(db, { pathname, searchParams }, method, body) {
       return { id, hero, flagged };
     }
     case 'GET /stats/hands': {
-      const result = page(db.hands.filter(h => h.isReplay && h.replay).sort(recent), searchParams, 'hands', 100);
-      result.hands = resolveNames(db, result.hands).map(({ id, createdAt, playedAt, name, replay }) => ({
-        id, createdAt, importedAt: createdAt, playedAt: playedAt || null, name, stats: replay.stats, session: replay.session,
+      const rows = db.hands.filter(h => h.isReplay && h.replay).sort(recent);
+      const cursor = searchParams.get('cursor');
+      if (cursor && !rows.some(h => h.id === cursor)) fail(409, staleReview);
+      const result = page(rows, searchParams, 'hands', 100);
+      result.hands = resolveNames(db, result.hands).map(({ id, handId, createdAt, playedAt, name, replay }) => ({
+        id, handId, createdAt, importedAt: createdAt, playedAt: playedAt || null, name, stats: replay.stats, session: replay.session,
         ...(validRef(replay.observationKey) && { observationKey: replay.observationKey }),
         replay: replay.stats?.v >= STATS_VERSION ? undefined : replay,
       }));
-      return result;
+      return { ...result, sessionHistory: true };
     }
     case 'POST /stats/backfill':
       for (const { id, stats } of body.items) {
@@ -424,13 +454,14 @@ export function localAccount(file) {
       }
       if (!signedIn) fail(401, 'Please sign in to Local Pro');
       if (req.method === 'GET') return json(accountRequest(db, url, req.method));
-      const body = await readBody(req, route === 'POST /training' ? MAX_TRAINING_BODY :
+      const body = await readBody(req, route === 'POST /sessions' ? SESSION_BYTES : route === 'POST /training' ? MAX_TRAINING_BODY :
         url.pathname === '/bankroll' ? (req.method === 'DELETE' ? 512 : LEDGER_BYTES) : undefined);
+      if (route === 'POST /sessions' && body?.op === 'check') return json(changeSessions(db, body));
       const next = structuredClone(db);
       const response = accountRequest(next, url, req.method, body);
-      if (next.training && url.pathname.startsWith('/searches')) {
+      if (next.training && (url.pathname.startsWith('/searches') || url.pathname === '/sessions')) {
         const hands = new Set(next.hands.map(row => row.id));
-        next.training.bank = next.training.bank.filter(item => !item.ref.handId || hands.has(item.ref.handId));
+        for (const item of next.training.bank) if (item.ref.handId && !hands.has(item.ref.handId)) item.archived = true;
       }
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
       writeFileSync(file + '.tmp', JSON.stringify(next), { mode: 0o600 });

@@ -202,7 +202,8 @@ describe('loading a saved solve', () => {
       '/api/solves': (u, o) => (o.method === 'DELETE' ? ok({}) : ok({ solves: [savedSolve(), savedSolve({ id: 's2', name: 'Turn probe' })] })),
     });
     await waitFor(() => expect(rows()).toHaveLength(2));
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete River jam' })); });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete River jam' }));
+    await act(async () => { fireEvent.click(screen.getByText('Delete solve')); });
     expect(callsTo('/api/solves/s1', 'DELETE')).toHaveLength(1);
     expect(rows()).toHaveLength(1);
     expect(worker().posted).toHaveLength(0);

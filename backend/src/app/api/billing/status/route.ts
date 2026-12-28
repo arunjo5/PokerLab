@@ -5,6 +5,8 @@ import { limit, getClientIp } from '@/lib/rateLimit'
 import { getPlan, PLAN_LIMITS } from '@/lib/plan'
 import { billingEnabled } from '@/lib/stripe'
 
+export const dynamic = 'force-dynamic'
+
 // anonymous callers only learn whether billing is on; plan details need a session
 export async function GET(request: NextRequest) {
   try {

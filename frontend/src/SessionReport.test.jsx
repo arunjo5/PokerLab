@@ -41,13 +41,19 @@ async function upload(plan) {
   vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
     if (url === '/api/auth/session') return ok({ user: { id: 'player', name: 'Alex', email: 'player@example.test' } });
     if (url === '/api/auth/providers') return ok({});
-    if (url === '/api/billing/status') return ok({ plan, saved: 25, saveCap: plan === 'pro' ? 5000 : 25 });
+    if (url === '/api/billing/status') return ok({ plan, saved: 500, saveCap: plan === 'pro' ? 10000 : 500 });
     if (url.startsWith('/api/searches?')) return ok({ searches: [] });
-    if (url === '/api/stats/review?sessions=1') return ok({ sessions: [] });
+    if (url === '/api/sessions?list=1') return ok({ sessions: [] });
     if (url === '/api/stats/hands?limit=100') return ok({ hands: [
       earlier('Friday', '2026-10-09T12:00:00Z'), earlier('Later', '2026-10-20T12:00:00Z'),
       earlier('Tournament', '2026-10-04T12:00:00Z', false),
     ] });
+    if (url === '/api/sessions') {
+      const body = JSON.parse(options.body);
+      return ok(body.op === 'check' ? { existing: [] } : { ...body.session, hands: body.items.length, complete: true });
+    }
+    if (url === '/api/players') return ok({ profiles: [] });
+    if (url === '/api/observations') return ok({ added: 12, duplicates: 0 });
     if (url.startsWith('/api/bankroll')) {
       if (options.method === 'POST') {
         records.push(JSON.parse(options.body).record);
@@ -64,7 +70,7 @@ async function upload(plan) {
   fireEvent.change(modal.querySelector('input[type="file"]'), { target: { files } });
   fireEvent.click(await within(modal).findByRole('button', { name: /Alex/ }));
   await screen.findByText('The ledger matches the result from these hands.');
-  await screen.findByRole('button', { name: 'Save to bankroll' });
+  await screen.findByRole('button', { name: 'Save session' });
 }
 
 beforeEach(() => {
@@ -111,22 +117,28 @@ describe('Session reports', () => {
       expect(screen.queryByRole('button', { name: 'Save hands' })).toBeNull();
     }
     expect(writes()).toEqual([]);
-    click('Save to bankroll');
-    await screen.findByText('Saved to bankroll');
-    expect(writes()).toHaveLength(1);
-    const [[url, options]] = writes();
+    click('Save session');
+    const modal = within(screen.getByRole('dialog', { name: 'Save session' }));
+    fireEvent.click(await modal.findByLabelText(/Statistics only/));
+    fireEvent.click(modal.getByRole('button', { name: 'Save session' }));
+    await screen.findByText(/Session saved · 12 hands in report/);
+    const report = writes().map(([, opts]) => JSON.parse(opts.body)).find(b => b.op === 'save');
+    expect(report.items).toHaveLength(12);
+    expect(report.items[0]).not.toHaveProperty('replay');
+    expect(writes().some(([url]) => url === '/api/searches/import')).toBe(false);
+    const [[url, options]] = writes().filter(([url]) => url === '/api/bankroll');
     expect(url).toBe('/api/bankroll');
     const data = JSON.parse(options.body);
     expect(validSave(data)).toBe(true);
-    expect(data.record).toMatchObject({ sessionId: expect.any(String), net: -600, minutes: 90 });
+    expect(data.record).toMatchObject({ sessionId: report.session.id, net: -600, minutes: 90 });
     expect(data.record.opponents).toHaveLength(plan === 'pro' ? 2 : 0);
     expect(options.body).not.toContain('example-');
     click('Hand review');
     expect(screen.getByRole('button', { name: 'All hands 12' })).toBeInTheDocument();
     if (plan === 'free') expect(screen.getByRole('button', { name: 'Key hands 5' })).toBeInTheDocument();
     click('Session report');
-    expect(await screen.findByText('Saved to bankroll')).toBeInTheDocument();
-    expect(writes()).toHaveLength(1);
+    expect(await screen.findByText(/Ledger linked/)).toBeInTheDocument();
+    expect(writes().filter(([url]) => url === '/api/bankroll')).toHaveLength(1);
   });
 
   it('preserves the original label and link on re-import and retries a conflict without submitting again', async () => {

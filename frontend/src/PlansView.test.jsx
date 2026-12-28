@@ -222,7 +222,8 @@ describe('PlansView chrome', () => {
     const details = question.closest('details');
     expect(details).toHaveAttribute('open');
     expect(details).toHaveTextContent(/view and export/);
-    expect(details).toHaveTextContent(/New saves pause/);
+    expect(details).toHaveTextContent(/New replays pause/);
+    expect(details).toHaveTextContent(/Session reports remain available/);
   });
 });
 

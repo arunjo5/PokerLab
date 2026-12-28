@@ -1,6 +1,6 @@
 # PokerLab — Backend
 
-PokerLab’s Next.js API handles accounts, saved hands, ranges, solves, player profiles, training progress, bankroll entries, and billing. The [frontend](../frontend/README.md) runs the poker engines and screens imported files in the browser.
+PokerLab’s Next.js API handles accounts, session reports, saved hands, ranges, solves, player profiles, training progress, bankroll entries, and billing. The [frontend](../frontend/README.md) runs the poker engines and screens imported files in the browser.
 
 ## Stack
 
@@ -64,14 +64,17 @@ npx prisma db push
 npx prisma generate
 ```
 
-Phase 5 adds played dates, private player directories, compact observations and training summaries. For a Phase 4 database you can instead apply [phase5.sql](prisma/phase5.sql) once with `psql -X -v ON_ERROR_STOP=1 -f prisma/phase5.sql` using the target database’s PG environment variables and regenerate the client. Old imports with no reliable play date stay undated until reimported. If Prisma reports a destructive change, stop and check for unrelated schema drift. The build regenerates the client but does not update the database.
+For a SQL upgrade from Phase 5, apply [phase6.sql](prisma/phase6.sql) once **instead of** `db push`. Set PostgreSQL’s connection environment variables for the intended database, then run `psql -X -v ON_ERROR_STOP=1 -f prisma/phase6.sql` and `npx prisma generate`. From Phase 4, apply [phase5.sql](prisma/phase5.sql) first. The build generates a client but does not migrate the database.
+
+Phase 6 adds separate report and upload tables, shared observation memberships and a nullable training reference when a replay is removed. Existing replays and ledgers remain intact. Reimport the original log to add a full report for older sessions. Unknown playing dates remain undated. Check any destructive schema drift before continuing.
 
 ## Scripts
 
 - `npm run dev` / `npm run build` / `npm run start`
 - `npm run lint` — next lint
 - `npm run test` — Vitest
-- `npm run test:postgres` — integration tests with `POKERLAB_TEST_DATABASE_URL` pointing to a local `pokerlab_phase5_test` database with the current schema
+- `npm run test:postgres` — integration tests with `POKERLAB_TEST_DATABASE_URL` pointing to a local `pokerlab_phase5_test` database with the current schema. Includes isolated account, import, archive, deletion and retry checks.
+- `npm run test:postgres -- integration/storage.postgres.mjs` — repeat the synthetic heads-up benchmark for 237 and 10,000 hands. Temporary tables include the real indexes and TOAST storage. The output separates report bytes, optional replay bytes and the combined total. Player observations and ledger records are measured separately by `storage:report`.
 - `npm run storage:report` — read-only database and table sizes, estimated row counts and average table bytes per account. The average includes indexes and fixed overhead. This measures a single database. Project-wide billing may include other storage.
 
 ## Structure
@@ -87,7 +90,8 @@ src/
 │   ├── api/searches/             saved-hand list + create (LRU-capped)
 │   ├── api/searches/[id]/        favorite, rename, touch, or delete one
 │   ├── api/searches/import/      bulk hand-history import, deduped by the site's hand id
-│   ├── api/export/               paginated export of saved hands
+│   ├── api/sessions/             personal reports and session management
+│   ├── api/export/               paginated export of saved hands and reports
 │   ├── api/billing/              status, Stripe Checkout + Customer Portal sessions
 │   ├── api/webhooks/stripe/      signed webhook that mirrors subscriptions onto users
 │   ├── api/share/                Pro short links: create + list, resolve/rename/delete one
@@ -111,6 +115,8 @@ src/
 │   ├── billing.ts                subscription → user sync used by the webhook
 │   ├── shareLinks.ts             short-link codes, payload validation
 │   ├── library.ts                range-key and solver-spot validation for saved items
+│   ├── sessionData.ts            session inputs, progress and reconciliation
+│   ├── sessionStore.ts           packed measurements and account-scoped writes
 │   ├── bankroll.ts               ledger validation and update rules
 │   ├── training.ts               training request validation and pagination
 │   ├── credentialVersion.ts      session invalidation on password reset
@@ -125,14 +131,16 @@ Prisma models in `prisma/schema.prisma`:
 
 - `User` — account, plan, and Stripe customer/subscription fields
 - `Account` · `Session` · `VerificationToken` — Auth.js tables
-- `Search` — saved calculator scenarios and replays. The unique `(userId, handId)` pair prevents duplicate imports. The default limits are 500 hands on Free and 5,000 on Pro.
+- `Search` — saved calculator scenarios and replays. The unique `(userId, handId)` pair prevents duplicate imports. Free has 500 library slots and Pro has 10,000.
+- `ImportSession` · `SessionHand` — progress, playing and import dates, and packed personal measurements per unique deal. Reports use no replay slots.
+- `SessionUploadPart` — compressed, private batches for one upload. The final transaction publishes the complete report and replaces those batches with a retry receipt. Abandoned batches and receipts expire after 24 hours and are reclaimed when another upload starts.
 - `PlayerDirectory` · `Observation` — private profile links and compact counters per deal. Reimporting a hand can fill a missing date without counting the same deal twice.
 - `TrainingMonth` — older Free reports grouped by month and exercise type
 - `ShareLink` — Pro short links keyed by a public `code`
 - `SavedRange` · `SavedSolve` — the per-account library, each capped by plan
 - `LedgerEntry` — a ledger summary identified by account and opaque key. A saved session ID can link to one ledger per account. Deleting the account removes its ledgers. The ledger and replay library have independent lifetimes.
 - `TrainingSession` — exercise reservations and completed score summaries, keyed by account and run ID
-- `TrainingMistake` — due dates and exercise references, keyed by account and exercise. Deleting a saved hand removes its linked exercises. Account deletion removes all training and profile data.
+- `TrainingMistake` — due dates and exercise references, keyed by account and exercise. Removing a replay marks linked exercises as archived while retaining the mistake history. Account deletion removes all training and profile data.
 
 ## API
 
@@ -146,7 +154,7 @@ Prisma models in `prisma/schema.prisma`:
 - `POST /api/searches/import` — optional session saves use `{ items, preserveExisting: true }` with up to 100 distinct hand IDs per request (1 MiB maximum). Each transaction returns `stored` entries with the saved ID, source ID and duplicate status. If new hands would exceed storage, the batch returns 409 without removing earlier hands. Legacy requests without this option retain the 25-item limit and LRU pruning.
 - `PATCH /api/searches/[id]` — toggle favorite, rename, or touch (mark recently used)
 - `DELETE /api/searches/[id]` — delete a hand
-- `GET /api/export` — signed-in hand export. Pass the returned `nextCursor` as `cursor` until it is null. Each page contains up to 100 hands and targets a 3.5 MB response budget.
+- `GET /api/export` — signed-in hand export. Pass the returned `nextCursor` as `cursor` until it is null. The default page contains up to 100 hands. Pass `?limit=500` for larger pages or `?reports=1` to page separately through personal measurements. Responses target 3.5 MB.
 - `GET /api/billing/status` — current plan, save cap, and usage
 - `POST /api/billing/checkout` — start a Stripe Checkout session (`{ interval: "month" | "year" }`)
 - `POST /api/billing/portal` — open the Stripe Customer Portal
@@ -159,13 +167,25 @@ Prisma models in `prisma/schema.prisma`:
 - `PATCH /api/ranges/[id]` · `DELETE /api/ranges/[id]` — rename or replace keys / delete
 - `GET /api/solves` · `POST /api/solves` — list / save a solver spot (`{ name, config, summary }`)
 - `PATCH /api/solves/[id]` · `DELETE /api/solves/[id]` — rename / delete
-- `GET /api/players` · `POST /api/players` — read profiles or use `identify`, `link`, `rename`, `merge`, `unlink` or `track`. Free can track three opponents.
+- `GET /api/players` · `POST /api/players` — read profiles or use `identify`, `link`, `rename`, `merge`, `unlink` or `track`. Free can track three opponents. `resetStats` retains names and aliases. `deleteOpponent` removes the profile. `resetAll` requires `confirmation: "RESET"`. These operations leave personal results and bankroll intact.
 - `GET /api/observations` · `POST /api/observations` — fetch up to 500 deals per page (optional `sessionId` and `cursor`) or record up to 250 observations per request. No hole cards or action logs are stored here. `POKERLAB_MAX_OBSERVATIONS` optionally sets a positive integer limit per account. A batch exceeding that limit after deduplication returns `409 observation_limit`. Existing observations and prior successful batches survive. Repeated batches are safe to retry. This does not limit browser screening or the hand library.
-- `GET /api/stats/hands` — basic saved hand stats on Free and full results on Pro, up to 100 per page. Missing or outdated stats include a full replay for recalculation.
+- `GET /api/stats/hands` — basic saved hand stats on Free and full results on Pro. Both stats endpoints default to 100 hands and support `?limit=500`. Missing or outdated stats include a full replay for recalculation.
 - `POST /api/stats/backfill` — store client-computed stats on older imported hands (Pro)
 - `GET /api/stats/review?sessions=1` — list saved imports, most recently played first. Use `/api/stats/review` to page through saved replays or add `?session=<id>` for one session. The browser screens the hands and shows up to five key hands on Free or all on Pro.
 - `PATCH /api/stats/review` — set or clear a player's flag using `{ id, hero, flagged }`. Updates only that seat in the owned replay's `reviewFlags` JSON. No schema migration is required.
 - `GET /api/training` · `POST /api/training` — signed-in training progress and practice sessions.
+
+### Saved sessions
+
+`GET /api/sessions?list=1` lists reports, replay counts, favorites, ledger links and table observation counts. Legacy groups can contain only replays, a ledger or table observations. `GET /api/sessions` returns `{ items, nextCursor }` with up to 500 measurements per page. Filter by `session` and continue with `cursor`. Match optional replays by `handId` to count each deal once.
+
+Send same-origin JSON to `POST /api/sessions`. Each operation uses the authenticated account.
+
+- `{ op: "check", handIds }` looks up up to 1,000 deals. The response includes matching IDs and any saved review flags.
+- `{ op: "save", session, expected, offset, items, final, uploadId }` stores all of the player's measured hands in batches of up to 500 (3.5 MB). Send the total personal hand count and zero-based offset. Multiple batches require a unique `uploadId` shared across the file and its retries. Keep session metadata and batch boundaries unchanged. Until the final batch passes all checks, earlier reports and legacy replays remain available. Use the final session ID and label for later writes.
+- `{ op: "rename", id, label }` updates the report, replays and linked ledger.
+- `{ op: "archive", id, keepFavorites }` frees replay slots while retaining the complete report, bankroll and observations. Favorites remain unless explicitly removed. Reimport missing measurements first.
+- `{ op: "delete", id, confirm: "DELETE" }` removes the report, all its replays including favorites, its linked ledger and observations unique to that session. Other sessions retain shared observations. To prevent late batches from restoring deleted history, any in-progress uploads for this account must restart after deletion. Date-only legacy buckets cannot be edited as one session.
 
 ### Bankroll
 

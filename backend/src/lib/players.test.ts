@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkSeats, directoryResponse, editDirectory, observationBudget, observationInputs, seatAssignments } from './players'
+import { checkSeats, directoryResponse, editDirectory, hiddenSeats, observationBudget, observationInputs, resetPlan, seatAssignments } from './players'
 import { compactImport, expandHand, namedHand, profileNames, publicHand } from './handStorage'
 
 const ref = (n: number) => n.toString(16).padStart(64, '0')
@@ -58,6 +58,42 @@ describe('private, reversible player identity', () => {
     const paused = editDirectory(p,{op:'track',profileId:p[1].id,tracked:false},false)
     expect(editDirectory(paused,command,false).map(r=>r.tracked)).toEqual([false,false,true,true,true])
     expect(directoryResponse(p,true).profiles[4].tracked).toBe(true)
+  })
+
+  it('never reassigns occupied slots after a deletion and keeps aliases on a statistics reset', () => {
+    const before = editDirectory([], identify([hero,person(2,'James'),person(3,'Kim'),person(4,'Ace')]),true)
+    const profileId = before[1].id
+    const linked = editDirectory(before,{ op:'merge',profileId,sourceId:before[3].id },true)
+    const reset = { op:'resetStats',profileId }
+    expect(editDirectory(linked,reset,true)).toEqual(linked)
+    const plan = resetPlan(linked,reset)!
+    expect(plan.slots).toEqual(new Set([1,3]))
+    expect(plan.refs).toEqual(new Set([ref(2),ref(4)]))
+    const deleted = editDirectory(linked,{ op:'deleteOpponent',profileId },true)
+    const after = editDirectory(deleted,identify([person(5,'Eli')]),true)
+    expect(after.map(p => p.refs[0].slot)).toEqual([0,2,3])
+  })
+
+  it('requires an explicit bulk confirmation, rejects self and unknown IDs and preserves own identity', () => {
+    const original = editDirectory([], identify([hero,person(2,'James')]),true)
+    for (const body of [{op:'resetAll'}, {op:'resetAll',confirmation:'reset'}, {op:'resetAll',confirmation:'RESET',profileId:original[1].id},
+      {op:'resetStats',profileId:original[0].id}, {op:'deleteOpponent',profileId:original[0].id}, {op:'deleteOpponent',profileId:'missing'}]) {
+      expect(() => editDirectory(original,body,true)).toThrow()
+    }
+    expect(editDirectory(original,{op:'resetAll',confirmation:'RESET'},true)).toEqual([original[0]])
+  })
+
+  it('masks stale backfills under both a nickname and its display name without exposing mask metadata', () => {
+    const people = editDirectory([], identify([hero,person(2,'James'),person(3,'Pat')]),true)
+    const reset = resetPlan(people,{ op:'resetStats',profileId:people[1].id })!
+    const replay = { refs:[ref(1),ref(2),ref(3)], setup:{ seats:[{name:'Me'},{name:'Ace'},{name:'Pat'}] },
+      stats:{ opp:{ Ace:[1], James:[1], Pat:[1] } } }
+    const mask = hiddenSeats(replay,reset)!
+    expect(mask).toEqual({hidden:[1],labels:['Ace']})
+    const row = { replay:{ ...replay, hiddenOpponents:mask.hidden } }
+    expect(namedHand(row, profileNames(people)).replay.stats.opp).toEqual({Pat:[1]})
+    expect(publicHand(row).replay).not.toHaveProperty('hiddenOpponents')
+    expect(namedHand({ replay:{...row.replay,hiddenOpponents:[0,1,2]} },new Map()).replay.stats.opp).toEqual({})
   })
 })
 

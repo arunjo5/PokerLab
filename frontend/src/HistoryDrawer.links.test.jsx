@@ -148,6 +148,8 @@ describe('HistoryDrawer Links tab body', () => {
     const { props } = renderDrawer({ links: [link()] });
     openLinksTab();
     fireEvent.click(within(rowFor('Turn probe')).getByLabelText('Delete link'));
+    expect(props.onDeleteLink).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Delete link'));
     expect(props.onDeleteLink).toHaveBeenCalledWith('AbCdEf12');
   });
 

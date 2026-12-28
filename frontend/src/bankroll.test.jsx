@@ -2,6 +2,7 @@ import { chooseOption } from './testDropdown.js';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { Bankroll } from './Bankroll.jsx';
+import BankrollView from './BankrollView.jsx';
 import {
   bankrollSummary, formatAmount, formatDuration, orderedLedgers, periodResults, playDay, sharedTables,
 } from './bankroll.js';
@@ -172,5 +173,38 @@ describe('Bankroll dashboard', () => {
     rerender(<Bankroll {...open} records={[]} pro/>);
     fireEvent.click(screen.getByRole('button', { name: 'Choose files' }));
     expect(open.onImport).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Bankroll ledger removal', () => {
+  it('requires confirmation, retains the dialog on failure and deletes only the displayed version', async () => {
+    const record = { ...games[0], updatedAt: '2026-04-08T13:00:00Z' };
+    const writes = [];
+    const ok = body => ({ ok: true, json: async () => body });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options = {}) => {
+      if (url.startsWith('/api/stats/review')) return ok({ sessions: [] });
+      if (url !== '/api/bankroll') throw new Error('Unexpected request');
+      if (options.method === 'DELETE') {
+        writes.push(JSON.parse(options.body));
+        return ok({ deleted: writes.length > 1 });
+      }
+      return ok({ records: writes.length > 1 ? [] : [record], plan: 'pro' });
+    });
+    try {
+      render(<BankrollView pro/>);
+      fireEvent.click(await screen.findByText(record.label));
+      fireEvent.click(screen.getByText('Delete ledger'));
+      expect(within(screen.getByRole('dialog')).getByText('Cancel')).toHaveFocus();
+      fireEvent.click(screen.getByText('Cancel'));
+      expect(writes).toEqual([]);
+      fireEvent.click(screen.getByText('Delete ledger'));
+      fireEvent.click(screen.getByText('Remove ledger'));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t confirm removal.');
+      fireEvent.click(screen.getByText('Remove ledger'));
+      expect(await screen.findByText('Ledger removed.')).toBeVisible();
+      expect(writes).toEqual(Array(2).fill({ key: record.key, version: record.updatedAt }));
+    } finally {
+      fetch.mockRestore();
+    }
   });
 });

@@ -24,7 +24,7 @@ const create = asMock(prisma.savedRange.create)
 
 const SELECT = { id: true, name: true, keys: true, createdAt: true, updatedAt: true }
 const FREE = { plan: 'free', interval: null, expiresAt: null, saveCap: 500, limits: PLAN_LIMITS.free, hasCustomer: false }
-const PRO = { plan: 'pro', interval: 'year', expiresAt: null, saveCap: 5000, limits: PLAN_LIMITS.pro, hasCustomer: true }
+const PRO = { plan: 'pro', interval: 'year', expiresAt: null, saveCap: 10000, limits: PLAN_LIMITS.pro, hasCustomer: true }
 
 const AT = new Date('2026-01-15T12:00:00.000Z')
 const ZW = String.fromCharCode(0x200b)

@@ -173,7 +173,7 @@ function Decisions({ week, pro }) {
 }
 
 function Reviews({ week, bank, onBank }) {
-  const due = bank.filter(item => Date.parse(item.due) <= Date.now()).length;
+  const due = bank.filter(item => !item.archived && Date.parse(item.due) <= Date.now()).length;
   return <section className="tp-reviews">
     <h3>Mistake reviews</h3>
     {week.tracked ? <>

@@ -115,7 +115,7 @@ describe('freeFeatures / proFeatures', () => {
 
   it('uses the default save caps before status data arrives', () => {
     expect(freeFeatures()).toContain('500 saved hands');
-    expect(proFeatures()).toContain('5,000 saved hands');
+    expect(proFeatures()).toContain('10,000 saved hands');
     expect(freeFeatures()).toEqual(freeFeatures(DEFAULT_LIMITS));
     expect(PRO_FEATURES).toEqual(proFeatures());
     expect(PRO_FEATURES).toEqual(proFeatures(DEFAULT_LIMITS));
@@ -137,7 +137,7 @@ describe('PlansView pricing cards and comparison', () => {
     row('Training history', 'Last 5 sessions', 'Full history');
     row('Session screening', 'Unlimited', 'Unlimited');
     expect(screen.queryByText('Hands per import')).toBeNull();
-    row('Saved hands', '500', '5,000');
+    row('Saved hands', '500', '10,000');
     row('Saved ranges', '10', '200');
     row('Saved solves', '10', '200');
     row('Standard share links', 'Included', 'Included');

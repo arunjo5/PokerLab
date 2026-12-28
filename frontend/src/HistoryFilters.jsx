@@ -1,21 +1,22 @@
 import { Dropdown } from './Dropdown.jsx';
-import { handFormat } from './handFormat.js';
+import { dealtCount, formatForCount } from './handFormat.js';
 import { periodBounds, inPeriod } from './historyDates.js';
 import './people.css';
+
+export function historyMatchesFormat(row, format) {
+  if (!format) return true;
+  const n = row.stats?.players ?? row.seats?.length ??
+    (typeof row.players === 'number' ? row.players : dealtCount(row.replay));
+  if (/^(?:[2-9]|10)$/.test(format)) return n === Number(format);
+  return (formatForCount(n) || row.format || row.stats?.format) === format;
+}
 
 export function filterHistory(rows, filters) {
   if (!rows) return rows;
   const bounds = periodBounds(filters);
   const format = filters?.format;
   if (!bounds && !format) return rows;
-  return rows.filter(row => {
-    if (!inPeriod(row, bounds)) return false;
-    if (!format) return true;
-    const n = row.stats?.players;
-    const f = row.format || row.stats?.format || (row.replay ? handFormat(row.replay)
-      : n === 2 ? 'heads-up' : n > 6 ? 'full-ring' : n > 2 ? 'short-handed' : null);
-    return f === format;
-  });
+  return rows.filter(row => inPeriod(row, bounds) && historyMatchesFormat(row, format));
 }
 
 export function HistoryFilters({ value = {}, change, dates = true, format = true }) {
@@ -34,6 +35,7 @@ export function HistoryFilters({ value = {}, change, dates = true, format = true
     {format && <label>Format<Dropdown aria-label="Table format" {...field('format')}>
       <option value="">All tables</option><option value="heads-up">Heads-up</option>
       <option value="short-handed">3–6 players</option><option value="full-ring">7+ players</option>
+      {[3,4,5,6,7,8,9,10].map(n => <option key={n} value={String(n)}>{n} players</option>)}
     </Dropdown></label>}
     {value.period && <small>UTC · Undated hands excluded</small>}
     {(value.period || value.format) && <button className="link-btn" onClick={() => change({})}>Clear filters</button>}

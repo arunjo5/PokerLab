@@ -7,7 +7,7 @@ export async function readLedgers(filter, signal) {
   let cursor = '', pro = true;
   do {
     const query = cursor ? '?cursor=' + encodeURIComponent(cursor) : filter;
-    const data = await apiCall('/api/bankroll' + query, { signal });
+    const data = await apiCall('/api/bankroll' + query, { signal, retryLimit: 2 });
     signal.throwIfAborted();
     if (!data.ok || !Array.isArray(data.records)) throw new Error(data.error || 'Couldn’t load your bankroll.');
     pro &&= data.plan === 'pro';
@@ -39,8 +39,8 @@ export function useLedgers(filter = '', listSessions = false) {
   return { ...(result?.key === key && result), reload: () => setRevision(n => n + 1) };
 }
 
-export function ledgerWrite(method, data) {
-  return apiCall('/api/bankroll', { method, ...jsonBody(data) });
+export function ledgerWrite(method, data, signal) {
+  return apiCall('/api/bankroll', { method, signal, retryLimit: signal ? 2 : 0, ...jsonBody(data) });
 }
 
 export function ledgerPayload(ledger, sessionId, pro, prior) {

@@ -1,5 +1,6 @@
 // Review a single import, never an opponent's hand inferred from showdown cards.
 import { apiCall, jsonBody } from './api.js';
+import { listSessions, mergeHistory, reportHistory } from './sessionArchive.js';
 import { screenHand } from './handReview.js';
 import { handLabel } from './sessionStats.js';
 
@@ -7,23 +8,23 @@ const endpoint = '/api/stats/review';
 export const FREE_PICKS = 5;
 
 export async function sessionIndex(signal) {
-  const result = await apiCall(endpoint + '?sessions=1', { signal });
-  if (!result.ok || !Array.isArray(result.sessions)) throw new Error(result.error || 'Could not load your sessions.');
-  return result.sessions;
+  return (await listSessions(signal)).filter(s => s.hands > 0 || s.complete === false);
 }
 
 // Without a session filter the same account-scoped endpoint pages through
 // all saved imports. Never use partial pages for a coaching recommendation.
 export async function sessionHands(session, signal, onProgress) {
   const byId = new Map(), cursors = new Set();
-  let cursor = '', previewLimit = null;
+  let cursor = '', previewLimit = null, history = false;
   do {
     const query = new URLSearchParams(session == null ? {} : { session });
     if (cursor) query.set('cursor', cursor);
+    if (history) query.set('limit', '500');
     const params = query.toString();
-    const page = await apiCall(params ? endpoint + '?' + params : endpoint, { signal });
+    const page = await apiCall(params ? endpoint + '?' + params : endpoint, { signal, retryLimit: 2 });
     signal?.throwIfAborted();
     if (!page.ok || !Array.isArray(page.hands)) throw new Error(page.error || 'Could not load this session.');
+    history ||= !!page.sessionHistory;
     if (page.previewLimit !== null) previewLimit = FREE_PICKS;
     for (const h of page.hands) byId.set(h.id, h);
     onProgress?.(byId.size);
@@ -31,7 +32,12 @@ export async function sessionHands(session, signal, onProgress) {
     if (cursor && cursors.has(cursor)) throw new Error('Could not finish loading this session.');
     cursors.add(cursor);
   } while (cursor && !signal?.aborted);
-  return { rows: [...byId.values()], previewLimit };
+  const rows = [...byId.values()];
+  if (history) {
+    const items = await reportHistory(session, signal);
+    if (items.length) return { rows, analytics: mergeHistory(rows, items), previewLimit };
+  }
+  return { rows, previewLimit };
 }
 
 export function saveReviewFlag(id, hero, flagged) {

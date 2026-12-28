@@ -7,7 +7,7 @@ export const unitName = unit => unit === 'chips' ? 'Chips' : 'Cash (' + unit + '
 export function groupImports(rows) {
   const groups = new Map();
   for (const row of rows) {
-    const unit = unitFor(row.replay);
+    const unit = unitFor(row.replay || { setup: row.stats });
     if (!groups.has(unit)) groups.set(unit, []);
     groups.get(unit).push(row);
   }
@@ -44,7 +44,7 @@ export async function runAnalysis(rows, options, signal) {
   }
 }
 
-// A full Pro library can span 50 pages. Reuse it briefly across Training,
+// A full Pro library can span many pages. Reuse it briefly across Training,
 // the analytics tabs and replay returns, in memory in this app instance only.
 export function useSavedImports(account, pro, enabled, cache) {
   const revision = useStatsRevision();
@@ -62,9 +62,9 @@ export function useSavedImports(account, pro, enabled, cache) {
     if (cache) cache.current = null;
     const ac = new AbortController();
     const report = value => { if (!ac.signal.aborted) setState({ key, ...value }); };
-    sessionHands(null, ac.signal, count => report({ count })).then(({ rows, previewLimit }) => {
+    sessionHands(null, ac.signal, count => report({ count })).then(({ rows, analytics, previewLimit }) => {
       if (ac.signal.aborted) return;
-      const value = { groups: groupImports(rows), paid: pro && previewLimit === null };
+      const value = { groups: groupImports(analytics || rows), paid: pro && previewLimit === null };
       if (cache) cache.current = { scope, value, time: Date.now() };
       report(value);
     }).catch(() => report({ error: 'Couldn’t load your saved hands.' }));

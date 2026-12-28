@@ -1,3 +1,5 @@
+import { SessionSave } from './SessionSave.jsx';
+import { ConfirmDialog } from './ConfirmDialog.jsx';
 import { playedTime } from './historyDates.js';
 import { SavePlayers } from './PlayerManager.jsx';
 import { OpponentProfiles } from './OpponentProfiles.jsx';
@@ -98,7 +100,7 @@ function Decision({ row, decision: d, choose, canPreview, pro, onReplay, onSolve
   </>;
 }
 
-function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onSolver, navigate, flagEdits, setFlagEdits, temporary, report, onPractice, trainingActive, account, session, onTarget }) {
+function ReviewQueue({ analytics, rows, hero, player, selection, select, pro, onReplay, onSolver, navigate, flagEdits, setFlagEdits, temporary, report, onPractice, trainingActive, account, session, onTarget }) {
   const { hands, ranked, absent, skipped: unreadable } = useMemo(
     () => report || screenSession(rows, player), [rows, player, report]);
   const skipped = unreadable + (temporary?.scan.skipped || 0);
@@ -194,8 +196,9 @@ function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onS
         'Play key decisions with the outcome hidden.'}</span>
       </div>}
     </div>
+    {analytics && <p className="rv-note">Showing {plural(rows.length)} with saved replays. Your session report includes all {plural(analytics.length)}.</p>}
     <HistoryFilters value={selection.filters} change={filters => toList({ filters, tab: 'all' })}/>
-    <div className="rv-kpis">
+    {(!analytics || analytics.length === rows.length) && <div className="rv-kpis">
       <div><span>Hands played</span><strong>{count(inPlay.length)}</strong>
         <small>{hero} · {temporary ? count(temporary.scan.total) + ' in file' : count(rows.length) + ' imported'}</small></div>
       <div><span>Net result</span><strong className={net > 0 ? 'rv-gain' : net < 0 ? 'rv-loss' : ''}>{reviewAmount(net, unit, true)}</strong>
@@ -206,7 +209,7 @@ function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onS
       </button>
       <div><span>Key hands <Info label="Key hands" text="Ranked by the type of decision and chips at risk in big blinds. Each hand counts once, regardless of who won."/></span>
         <strong>{count(keyCount)}</strong><small>{pro || keyCount === picks.length ? 'Ranked by priority' : picks.length + ' available on Free'}</small></div>
-    </div>
+    </div>}
     {(absent > 0 || skipped > 0) && <p className="rv-note">{[
       absent && plural(absent) + ' without this player at the table',
       skipped && plural(skipped) + ' without a usable action history',
@@ -268,7 +271,7 @@ function ReviewQueue({ rows, hero, player, selection, select, pro, onReplay, onS
         }}><ArrowLeft size={14}/>Back to hands</button>
         <div className="rv-detail-head">
           <h2>{row.label}</h2>
-          {temporary && (temporary.stored.has(row.id) ? <small className="rv-saved">In library</small> :
+          {temporary && (!temporary.persist || temporary.receipt?.complete) && (temporary.stored.has(row.id) ? <small className="rv-saved">In library</small> :
             <button className="link-btn" disabled={!temporary.remaining || !!temporary.progress}
               onClick={() => temporary.save([row])}>Save hand</button>)}
           <div className="rv-mobile-flag">{flag(row)}</div>
@@ -311,12 +314,60 @@ function useLoad(fetchData) {
   return { data, error, tryAgain: () => { setError(null); retry(n => n + 1); } };
 }
 
+function StoredReport({ session, onImport, rows, analytics, selection, select, isPro, previewLimit, account, navigate, onReplay, onSolver, onTarget, trainingActive }) {
+  const units = [...new Set(analytics.map(r => unitFor({ setup: r.stats })))];
+  const unit = units.includes(selection.unit) ? selection.unit : units[0];
+  const filtered = useMemo(() => filterHistory(analytics.filter(r => unitFor({ setup: r.stats }) === unit),
+    selection.filters), [analytics, selection.filters, unit]);
+  const hands = useMemo(() => screenSession(filtered.filter(r => r.replay)).hands, [filtered]);
+  const net = filtered.some(r => r.insight?.[2]) ? null : filtered.reduce((sum, r) => sum + r.stats.net, 0);
+  const update = changes => select({ ...selection, session: session.id, unit, ...changes });
+  const replay = (hand, d) => update({ hand: hand.id, detail: true, section: 'hands', frame: d?.frame ?? null,
+    tab: 'all', sort: 'recent', search: '' });
+  return <>
+    <div className="rv-sections">
+      <div className="rv-switch" role="group" aria-label="Session view">
+        <button aria-pressed="false" disabled={!rows.length} onClick={() => update({ section: 'hands', filters: {} })}>Hand review</button>
+        <button aria-pressed="true">Session report</button>
+      </div>
+      <span className="rv-note">{count(rows.length)} of {plural(analytics.length)} available to replay</span>
+    </div>
+    {!rows.length && <p className="rv-note">Reimport the original file to add replays or practice your decisions.{' '}
+      <button className="link-btn" onClick={onImport}>Import replays</button></p>}
+    {units.length > 1 && <Menu label="Results in" value={unit} onChange={unit => update({ unit })}
+      options={units.map(value => ({ value, label: value }))}/>}
+    <HistoryFilters value={selection.filters} change={filters => update({ filters })}/>
+    {!filtered.length ? <Empty title="No hands match these filters">Try another date range or table size.</Empty> : <>
+      <div className="rv-kpis">
+        <div><span>Hands played</span><strong>{count(filtered.length)}</strong></div>
+        <div><span>Net result</span><strong className={net > 0 ? 'rv-gain' : net < 0 ? 'rv-loss' : ''}>{reviewAmount(net, unit, true)}</strong></div>
+        <div><span>Biggest pot</span><strong>{reviewAmount(filtered.reduce((n,r) => Math.max(n,r.stats.pot),0),unit)}</strong></div>
+        <div><span>Key hands</span><strong>{count(filtered.filter(r => r.insight?.[9] > 0).length)}</strong></div>
+      </div>
+      <React.Suspense fallback={<p role="status" className="rv-note">Preparing session report…</p>}>
+        <SessionReport analytics={filtered} hands={hands} filters={selection.filters} handNet={net}
+          pro={isPro && previewLimit === null} {...{ account, session, unit, navigate, onSolver, onReplay }}
+          onDecision={replay} onTarget={trainingActive ? null : onTarget}/>
+      </React.Suspense>
+    </>}
+  </>;
+}
+
 function Session({ session, ...props }) {
   const fetchHands = React.useCallback(signal => sessionHands(session.id, signal), [session.id]);
   const { data, error, tryAgain } = useLoad(fetchHands);
   if (error) return <Empty title="Couldn’t open this session" action="Try again" onClick={tryAgain}>{error}</Empty>;
   if (!data) return <p className="rv-note" role="status">Reviewing {plural(session.hands)}…</p>;
-  return <SessionData session={session} {...data} {...props}/>;
+  if (session.complete === false) return <Empty title="Session save interrupted" action="Import hand history" onClick={props.onImport}>
+    {session.hands} of {session.expected} hands received. Reimport the original log to finish saving. Incomplete results are excluded from your stats.
+  </Empty>;
+  if (data.analytics?.length && (!data.rows.length || props.selection.section !== 'hands')) {
+    return <StoredReport session={session} {...data} {...props}/>;
+  }
+  return <>
+    {session.legacy && <p className="rv-note">Older import · Only saved replays are available. Reimport the original log to save the full report.</p>}
+    <SessionData session={session} {...data} {...props}/>
+  </>;
 }
 
 function PlayerReview({ rows, player, ...props }) {
@@ -365,11 +416,25 @@ function SessionData({ session, rows, previewLimit, selection, select, isPro, te
   </>;
 }
 
+function SaveWait({ resumeAt }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.ceil((resumeAt - now) / 1000);
+  return <span aria-live="off">{seconds > 0 ? 'Saving resumes automatically in ' + seconds + 's.' : 'Resuming…'}</span>;
+}
+
 function TemporaryReview({ temporary, selection, select, navigate, playerCache, ...props }) {
   const { scan, session, stored, remaining, save, flags, progress, failure, close } = temporary;
   const [picking, setPicking] = useState(false);
   const [confirm, setConfirm] = useState(false);
-  const unsaved = scan.observe ? 0 : scan.rows.length - stored.size;
+  const { persist, receipt, saveIssue } = temporary;
+  const total = persist ? scan.report.hands.length : scan.rows.length;
+  const unsaved = scan.observe ? 0 : total - stored.size;
+  const pending = persist && !receipt?.complete;
+  const storedLabel = receipt?.session?.label || sessionName(session);
   const syncing = temporary.sync?.done != null;
   function finish() {
     close();
@@ -380,32 +445,47 @@ function TemporaryReview({ temporary, selection, select, navigate, playerCache, 
     <div className="stats-head">
       <div>
         <h1 className="stats-title">Session review</h1>
-        <div className="stats-sub rv-file">{sessionName(session)} · {session.at ? session.at.slice(0,10) : 'Date unknown'} · {scan.observe ? 'Observation only' : count(stored.size) + ' of ' + plural(scan.rows.length) + ' in library'}</div>
+        <div className="stats-sub rv-file">{storedLabel} · {session.at ? session.at.slice(0,10) : 'Date unknown'} · {scan.observe ? 'Observation only' : count(stored.size) + ' of ' + plural(total) + ' in library'}</div>
       </div>
       <div className="rv-actions">
         <button className="link-btn" onClick={() => select({ saved: true })}>Saved sessions</button>
-        {!!unsaved && !!remaining && <button className="btn btn-primary" disabled={!!progress}
+        {pending ? <button className="btn btn-primary" disabled={!!progress} onClick={() => setPicking(true)}>Save session</button> :
+          !!unsaved && !!remaining && <button className="btn btn-primary" disabled={!!progress}
           onClick={() => setPicking(true)}>Save hands</button>}
-        <button className="btn btn-ghost" disabled={!!progress || syncing} onClick={() => unsaved ? setConfirm(true) : finish()}>Close session</button>
+        <button className="btn btn-ghost" disabled={!!progress || syncing} onClick={() => unsaved || (scan.observe && !temporary.sync?.added && !temporary.sync?.duplicates) ? setConfirm(true) : finish()}>Close session</button>
       </div>
     </div>
-    {confirm ? <div className="rv-actions rv-status" role="alert">
-      <span>Close this review? {count(unsaved)} unsaved {unsaved === 1 ? 'hand' : 'hands'} will be cleared from this tab.</span>
-      <button className="btn btn-ghost" onClick={() => setConfirm(false)}>Keep reviewing</button>
-      <button className="btn" onClick={finish}>Discard unsaved hands</button>
-    </div> : progress ? <div className="rv-actions rv-status" role="status">
-      Saving {count(progress.done)} of {plural(progress.total)}…
-      <progress aria-label="Saving hands" value={progress.done} max={progress.total}/>
+    {confirm && <ConfirmDialog title="Close this review?" action="Discard unsaved hands" onCancel={() => setConfirm(false)} onConfirm={finish}>
+      {scan.observe ? 'Unsaved player statistics will be cleared from this tab.' :
+        count(unsaved) + ' unsaved ' + (unsaved === 1 ? 'hand' : 'hands') + ' will be cleared from this tab.'}
+      {receipt?.session && ' Your saved report will remain available.'}
+    </ConfirmDialog>}
+    {progress ? <div className="rv-actions rv-status" role="status">
+      {progress.label || 'Saving'}{progress.total ? ' · ' + count(progress.done) + ' of ' + count(progress.total) : ''}…
+      {progress.resumeAt && <SaveWait resumeAt={progress.resumeAt}/>}
+      {!!progress.total && <progress aria-label="Saving hands" value={progress.done} max={progress.total}/>}
+    </div> : saveIssue ? <div className="rv-failure rv-actions" role="alert">
+      <span>{receipt?.session && 'Report saved. '}{receipt?.ledger && 'Ledger linked. '}{saveIssue.stage} incomplete. {saveIssue.message}</span>
+      <button className="link-btn" onClick={() => persist(saveIssue.options)}>Retry save</button>
     </div> : failure ? <div className="rv-failure rv-actions" role="alert">
       <span>{count([...failure.stored.values()].filter(r => !r.duplicate).length)} saved · {count(failure.failed.length)} remaining. {failure.error}</span>
       <button className="link-btn" onClick={() => save(failure.failed)}>Retry failed hands</button>
+    </div> : receipt?.complete ? <div className="rv-actions rv-status" role="status">
+      <span>Session saved · {plural(total)} in report{receipt.ledger && ' · Ledger linked'}
+        {receipt.players && <> · Table history · {count(temporary.sync.added)} added · {count(temporary.sync.duplicates)} already tracked
+          {!!temporary.sync.skipped && ' · ' + count(temporary.sync.skipped) + ' skipped'}</>}
+      </span>
+      <button className="link-btn" onClick={() => select({ saved: true, session: receipt.session.id, section: 'report' })}>View saved report</button>
+    </div> : pending ? <div className="rv-note">
+      Save your report for all {plural(total)}. Choose which replays to keep in your library.
+      {scan.table?.length > 0 && ' Player stats include all ' + plural(scan.table.length) + ' at the table.'}
     </div> : !!unsaved && <div className="rv-note">
       Unsaved hands stay in this tab until you close the session or reload.
       {remaining ? ' Room for ' + plural(remaining) + ' in your library.' :
         <> Your library is full. <button className="link-btn" onClick={() => navigate('library')}>Manage saved hands</button></>}
     </div>}
     {!!scan.duplicates && <p className="rv-note">{plural(scan.duplicates)} repeated in this file and counted once.</p>}
-    <SavePlayers temporary={temporary} onSaved={() => { if (playerCache) playerCache.current = null; }}/>
+    {!persist && <SavePlayers temporary={temporary} onSaved={() => { if (playerCache) playerCache.current = null; }}/>}
     {scan.observe ? <>
       <p className="rv-note">Observation only. This table won’t affect your score, results or bankroll.</p>
       <OpponentProfiles rows={scan.table} directory={temporary.directory?.profiles || scan.people.map(p => ({
@@ -417,7 +497,8 @@ function TemporaryReview({ temporary, selection, select, navigate, playerCache, 
         }}/>
     </> : <SessionData rows={scan.rows} previewLimit={null} session={session} temporary={temporary}
       selection={selection} select={select} navigate={navigate} {...props}/>}
-    {picking && <SaveHandsDialog scan={scan} stored={stored} flags={flags} maxHands={remaining}
+    {picking && pending && <SessionSave temporary={temporary} pro={props.isPro} onClose={() => setPicking(false)}/>}
+    {picking && !pending && <SaveHandsDialog scan={persist ? { ...scan, rows: scan.report.hands } : scan} stored={stored} flags={flags} maxHands={remaining}
       onClose={() => setPicking(false)} onConfirm={rows => { setPicking(false); save(rows); }}/>}
   </>;
 }
@@ -447,7 +528,7 @@ function ReviewContent({ selection, select, navigate, onImport, reload, resume, 
         </Empty>
       : <>
         {selection.session && !selected && <p className="rv-note" role="status">That session is no longer available. Showing the latest import.</p>}
-        <Session key={session.id} session={session} selection={selected ? selection : {}} select={select} navigate={navigate} {...props}/>
+        <Session key={session.id} onImport={onImport} session={session} selection={selected ? selection : {}} select={select} navigate={navigate} {...props}/>
       </>}
   </>;
 }

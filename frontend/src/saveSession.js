@@ -1,4 +1,4 @@
-import { jsonBody } from './api.js';
+import { fetchBatch, jsonBody } from './api.js';
 import { analyzeHand } from './sessionStats.js';
 
 const MAX_HANDS = 100;
@@ -70,7 +70,7 @@ function saveError(response, data) {
   return 'Could not save the remaining hands. Please try again.';
 }
 
-export async function saveSession(rows, session, { signal, onProgress } = {}) {
+export async function saveSession(rows, session, { signal, onProgress, retryLimit, onWait } = {}) {
   const stored = new Map(), groups = new Map();
   let limit = null;
   const result = error => ({ stored, limit, error, failed: rows.filter(row => !stored.has(row.id)) });
@@ -85,7 +85,7 @@ export async function saveSession(rows, session, { signal, onProgress } = {}) {
   try {
     for (const items of batches(groups, session)) {
       if (signal?.aborted) return result('Saving stopped.');
-      const response = await fetch('/api/searches/import', {
+      const response = await fetchBatch('/api/searches/import', { retryLimit, onWait,
         method: 'POST', credentials: 'include', signal, ...jsonBody(payload(items)),
       });
       const data = await response.json().catch(() => null);

@@ -145,15 +145,15 @@ describe('UploadModal hand-history hands', () => {
     expect([8, 9, 10].map(handRow).every(Boolean)).toBe(true);
   });
 
-  it('shows dollar stakes and the board on a cash hand row', async () => {
+  it('shows stakes and separates hole cards from the board on a cash hand row', async () => {
     const { container } = renderModal();
     await openHands(container, spec('gg-cash.txt'), 'Hero', 'gg-cash.txt', 'text/plain');
     const row = handRow(1);
     expect(within(row).getByText('$0.25/$0.5')).toBeInTheDocument();
     expect(within(row).getByText(/6 players · Hero/)).toBeInTheDocument();
-    // the row shows the board; the hero's Ad Kh ride on the hand itself
+    expect(within(row).getByRole('img', { name: /Your hand · A of diamonds, K of hearts/ })).toBeVisible();
     expect([...row.querySelectorAll('.card-chip-rank')].map((el) => el.textContent))
-      .toEqual(['3', '3', '10', '7', 'K']);
+      .toEqual(['A', 'K', '3', '3', '10', '7', 'K']);
   });
 
   it('shows chip stakes, not dollars, on a tournament hand row', async () => {

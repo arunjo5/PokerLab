@@ -49,6 +49,7 @@ export function defaults(mode) {
 }
 
 export function allowed(item, pro) {
+  if (item.archived) return false;
   if (pro || item.mode === 'personal') return true;
   if (!modes[item.mode] || modes[item.mode].pro) return false;
   const { rates, ...settings } = defaults(item.mode);

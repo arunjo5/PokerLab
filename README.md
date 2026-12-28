@@ -15,7 +15,7 @@
 
 [PokerLab](https://pokerlab.dev) uses Monte Carlo simulation to calculate equity for up to nine players. Set each player’s cards or range and compare equity with pot odds. The river solver uses CFR+ to estimate a GTO strategy for your chosen bet sizes.
 
-Import a PokerNow, PokerStars, or GGPoker hand history to screen the full session in your browser. Replay key hands or practice decisions with the outcome hidden. Pair a PokerNow log with its ledger CSV to track your bankroll.
+Import a PokerNow, PokerStars, or GGPoker hand history to screen the full session in your browser. Save the complete report and choose which hands to replay or practice. Pair a PokerNow log with its ledger CSV to track your bankroll.
 
 Track your results and study up to three opponents for free. Pro adds session comparisons, detailed grades, unlimited opponent profiles, and custom drills. The exploit solver uses an opponent’s river tendencies to estimate the gain over GTO play and the risk if they adjust. [Try sample hands](https://pokerlab.dev/demo).
 

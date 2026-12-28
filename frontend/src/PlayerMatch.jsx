@@ -41,7 +41,7 @@ export function PlayerMatch({ directory, edits, change }) {
   return <details className="pl-match-panel" onToggle={e => setExpanded(e.currentTarget.open)}>
     <summary>Match players {pending > 0 && <small>{pending} suggested</small>}<ChevronDown size={15}/></summary>
     {expanded && <>
-    <p>Give guests a name or link them to someone you know. Save player stats after hand review to remember these choices.</p>
+    <p>Give guests a name or link them to someone you know. Save the session or the table’s player stats to remember these choices.</p>
     {directory.unavailable && <p role="alert">Saved profiles unavailable. You can still review this file locally.</p>}
     {directory.people.size > 8 && <input type="search" aria-label="Find player" placeholder="Find player" value={query} onChange={e => search(e.target.value)}/>}
     <div className="pl-scroll">

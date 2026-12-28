@@ -22,8 +22,8 @@ afterEach(() => {
 })
 
 describe('PLAN_LIMITS', () => {
-  it('caps free at 500 saves and pro at 5000', () => {
-    expect(PLAN_LIMITS).toEqual({ free: { saveCap: 500, shareLinks: 0, ranges: 10, solves: 10 }, pro: { saveCap: 5000, shareLinks: 500, ranges: 200, solves: 200 } })
+  it('caps free at 500 saves and pro at 10000', () => {
+    expect(PLAN_LIMITS).toEqual({ free: { saveCap: 500, shareLinks: 0, ranges: 10, solves: 10 }, pro: { saveCap: 10000, shareLinks: 500, ranges: 200, solves: 200 } })
   })
 })
 
@@ -79,7 +79,7 @@ describe('getPlan', () => {
       plan: 'pro',
       interval: 'month',
       expiresAt: expires.toISOString(),
-      saveCap: 5000, limits: PLAN_LIMITS.pro,
+      saveCap: 10000, limits: PLAN_LIMITS.pro,
       hasCustomer: true,
     })
   })
@@ -89,7 +89,7 @@ describe('getPlan', () => {
       plan: 'pro', planInterval: 'year', planExpiresAt: null, stripeCustomerId: null,
     })
     expect(await getPlan('u1')).toEqual({
-      plan: 'pro', interval: 'year', expiresAt: null, saveCap: 5000, limits: PLAN_LIMITS.pro, hasCustomer: false,
+      plan: 'pro', interval: 'year', expiresAt: null, saveCap: 10000, limits: PLAN_LIMITS.pro, hasCustomer: false,
     })
   })
 
@@ -115,7 +115,7 @@ describe('getPlan', () => {
       plan: 'pro', planInterval: 'month', planExpiresAt: expires, stripeCustomerId: 'cus_1',
     })
     expect(await getPlan('u1')).toEqual({
-      plan: 'pro', interval: 'month', expiresAt: expires.toISOString(), saveCap: 5000, limits: PLAN_LIMITS.pro, hasCustomer: true,
+      plan: 'pro', interval: 'month', expiresAt: expires.toISOString(), saveCap: 10000, limits: PLAN_LIMITS.pro, hasCustomer: true,
     })
   })
 

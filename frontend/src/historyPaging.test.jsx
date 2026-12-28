@@ -320,6 +320,7 @@ describe('bulk clear', () => {
     const plansBefore = callsTo('/api/billing/status', 'GET').length;
     const listsBefore = listGets().length;
     fireEvent.click(within(drawer).getByText('Clear all'));
+    fireEvent.change(within(drawer).getByRole('textbox', { name: /Type CLEAR/ }), { target: { value: 'CLEAR' } });
     fireEvent.click(within(drawer).getByText('Clear'));
     expect(screen.queryByText('one')).toBeNull();
     expect(screen.getByText('two')).toBeInTheDocument();
@@ -342,6 +343,7 @@ describe('bulk clear', () => {
     await screen.findByText('one');
     const listsBefore = listGets().length;
     fireEvent.click(within(drawer).getByText('Clear all'));
+    fireEvent.change(within(drawer).getByRole('textbox', { name: /Type CLEAR/ }), { target: { value: 'CLEAR' } });
     fireEvent.click(within(drawer).getByText('Clear'));
     expect(screen.queryByText('one')).toBeNull();
     await waitFor(() => expect(toastText()).toBe('Could not clear history'));

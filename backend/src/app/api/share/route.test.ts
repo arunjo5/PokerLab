@@ -42,7 +42,7 @@ const count = asMock(prisma.shareLink.count)
 const create = asMock(prisma.shareLink.create)
 const findMany = asMock(prisma.shareLink.findMany)
 
-const PRO = { plan: 'pro', interval: 'year', expiresAt: null, saveCap: 5000, hasCustomer: true }
+const PRO = { plan: 'pro', interval: 'year', expiresAt: null, saveCap: 10000, hasCustomer: true }
 const FREE = { plan: 'free', interval: null, expiresAt: null, saveCap: 25, hasCustomer: false }
 
 const PAYLOAD = '~N4IgzgpgTgLgngBwFAA'

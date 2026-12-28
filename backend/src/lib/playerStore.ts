@@ -4,7 +4,7 @@ import { prisma } from './prisma'
 import { namedHand, profileNames } from './handStorage'
 import {
   checkSeats, collision, directoryResponse, editDirectory, observationBudget, observationFull, PAGE_HANDS, PlayerError, seatAssignments,
-  type ObservationInput, type Profile,
+  hiddenSeats, resetPlan, type ObservationInput, type Profile, type ResetPlan,
 } from './players'
 
 type Tx = Prisma.TransactionClient
@@ -21,8 +21,8 @@ async function readDirectory(tx: Tx, userId: string) {
 }
 
 export async function canonicalRows<T extends { replay?: unknown }>(rows: T[], userId: string) {
-  if (!rows.some(row => Array.isArray((row.replay as {refs?: unknown} | null)?.refs))) return rows
-  const names = profileNames(await readDirectory(prisma, userId))
+  const linked = rows.some(row => Array.isArray((row.replay as {refs?: unknown} | null)?.refs))
+  const names = linked ? profileNames(await readDirectory(prisma, userId)) : new Map<string, string>()
   return rows.map(row => namedHand(row, names))
 }
 
@@ -39,7 +39,9 @@ export async function readPlayers(userId: string, pro: boolean) {
 export function updatePlayers(userId: string, command: unknown, pro: boolean) {
   return prisma.$transaction(async tx => {
     const current = await lockedDirectory(tx, userId)
-    const profiles = editDirectory(current, command, pro)
+    const reset = resetPlan(current, command)
+    const profiles = reset?.kept ?? editDirectory(current, command, pro)
+    if (reset) await clearOpponentHistory(tx, userId, reset)
     const old = seatAssignments(current)
     // Only a newly combined group can conflict. Check stored tables and
     // manually saved hands without transferring their contents over the wire.
@@ -66,12 +68,12 @@ export function updatePlayers(userId: string, command: unknown, pro: boolean) {
     }
     await tx.playerDirectory.upsert({ where: { userId }, create: { userId, profiles }, update: { profiles } })
     return directoryResponse(profiles, pro)
-  })
+  }, { timeout: 30000 })
 }
 
 // Counts are almost always zero or one, so each field normally occupies one
 // byte. Marker 255 escapes to a 24-bit value. Never store cards or actions.
-export function packCounters(seats: ObservationInput['seats']) {
+export function packCounters(seats: { stats: number[] }[]) {
   const data: number[] = []
   for (const { stats } of seats) {
     data.push(stats.length)
@@ -95,6 +97,57 @@ export function unpackCounters(data: Uint8Array) {
     counters.push(stats)
   }
   return counters
+}
+
+// Keep the original seat order even after a player is removed. Encoded
+// bettor indexes and the exact starting table size depend on those slots.
+async function clearOpponentHistory(tx: Tx, userId: string, reset: ResetPlan) {
+  if (reset.all) {
+    await tx.observation.deleteMany({ where: { userId } })
+  } else {
+    while (true) {
+      const rows = await tx.observation.findMany({
+        where: { userId, slots: { hasSome: Array.from(reset.slots) } }, take: PAGE_HANDS,
+        select: { handKey: true, slots: true, counters: true },
+      })
+      if (!rows.length) break
+      const updates = rows.map(row => {
+        const slots = row.slots.map(s => reset.slots.has(s) ? -1 : s)
+        const fields = unpackCounters(row.counters).map((stats, i) => ({ stats: slots[i] < 0 ? [] : stats }))
+        return { key: Buffer.from(row.handKey).toString('hex'), slots, bytes: Buffer.from(packCounters(fields)).toString('hex') }
+      })
+      await tx.$executeRaw`
+        UPDATE "Observation" o SET slots = r.slots, counters = decode(r.bytes, 'hex')
+        FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS r(key text, slots integer[], bytes text)
+        WHERE o."userId" = ${userId} AND o."handKey" = decode(r.key, 'hex')`
+      if (rows.length < PAGE_HANDS) break
+    }
+  }
+  // Project only the fields needed for matching. Updates preserve cards,
+  // personal results, flags, favorites and the rest of the saved replay.
+  type Replay = Parameters<typeof hiddenSeats>[0]
+  let cursor = ''
+  while (true) {
+    const rows: { id: string; replay: Replay }[] = await tx.$queryRaw`
+      SELECT id, jsonb_build_object('refs', replay->'refs', 'hiddenOpponents', replay->'hiddenOpponents',
+        'setup', jsonb_build_object('seats', replay#>'{setup,seats}')) AS replay
+      FROM "Search" WHERE "userId" = ${userId} AND "isReplay" AND id > ${cursor}
+        AND (${reset.all} OR replay->'refs' ?| ${Array.from(reset.refs)}::text[])
+      ORDER BY id LIMIT ${PAGE_HANDS}`
+    const updates = rows.flatMap(({ id, replay }) => {
+      const change = hiddenSeats(replay, reset)
+      return change ? [{ id, ...change }] : []
+    })
+    if (updates.length) await tx.$executeRaw`
+      UPDATE "Search" h SET replay = jsonb_set(CASE WHEN jsonb_typeof(h.replay#>'{stats,opp}') = 'object'
+        THEN jsonb_set(h.replay, '{stats,opp}', CASE WHEN ${reset.all} THEN '{}'::jsonb
+          ELSE (h.replay#>'{stats,opp}') - r.labels END)
+        ELSE h.replay END, '{hiddenOpponents}', r.hidden)
+      FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS r(id text, hidden jsonb, labels text[])
+      WHERE h."userId" = ${userId} AND h.id = r.id`
+    if (rows.length < PAGE_HANDS) break
+    cursor = rows[rows.length - 1].id
+  }
 }
 
 export function recordHands(userId: string, hands: ObservationInput[]) {
@@ -125,11 +178,17 @@ export function recordHands(userId: string, hands: ObservationInput[]) {
     }
     const { count: added } = await tx.observation.createMany({ data, skipDuplicates: true })
     if (added < hands.length) {
-      const dated = hands.filter(h => h.playedAt).map(({ handKey, playedAt }) => ({ handKey, playedAt }))
-      if (dated.length) await tx.$executeRaw`
-        UPDATE "Observation" o SET "playedAt" = h."playedAt"
-        FROM jsonb_to_recordset(${JSON.stringify(dated)}::jsonb) AS h("handKey" text, "playedAt" timestamp)
-        WHERE o."userId" = ${userId} AND o."playedAt" IS NULL AND o."handKey" = decode(h."handKey", 'hex')`
+      const links = hands.map(({ handKey, playedAt, sessionId }) => ({ handKey, playedAt, sessionId }))
+      await tx.$executeRaw`
+        WITH links AS (
+          SELECT decode("handKey", 'hex') AS key, min("playedAt") AS played, array_agg(DISTINCT "sessionId") AS sessions
+          FROM jsonb_to_recordset(${JSON.stringify(links)}::jsonb) AS h("handKey" text, "playedAt" timestamp, "sessionId" text)
+          GROUP BY "handKey"
+        )
+        UPDATE "Observation" o SET "playedAt" = coalesce(o."playedAt", h.played),
+          memberships = ARRAY(SELECT DISTINCT s FROM unnest(o.memberships || h.sessions) s WHERE s <> o."sessionId" ORDER BY s)
+        FROM links h WHERE o."userId" = ${userId} AND o."handKey" = h.key
+        AND ((o."playedAt" IS NULL AND h.played IS NOT NULL) OR NOT (h.sessions <@ array_append(o.memberships, o."sessionId")))`
     }
     return { added, duplicates: hands.length - added }
   })
@@ -140,7 +199,7 @@ export async function readObservations(userId: string, pro: boolean, cursor: str
     prisma.playerDirectory.findUnique({ where: { userId }, select: { profiles: true } }),
     prisma.observation.findMany({
       where: {
-        userId, ...(sessionId && { sessionId }),
+        userId, ...(sessionId && { OR: [{ sessionId }, { memberships: { has: sessionId } }] }),
         ...(cursor && { handKey: { gt: Buffer.from(cursor, 'hex') } }),
       },
       select: { handKey: true, sessionId: true, playedAt: true, format: true, unit: true, slots: true, counters: true },
@@ -154,8 +213,8 @@ export async function readObservations(userId: string, pro: boolean, cursor: str
   const hands = rows.slice(0, PAGE_HANDS).map(({ handKey, slots: indices, counters, ...rest }) => {
     const stats = unpackCounters(counters)
     const seats = indices.map((slot, i) => {
-      const { ref, allowed } = slots.get(slot)!
-      return { ref, stats: allowed ? stats[i] : [] }
+      const player = slots.get(slot)
+      return { ref: player?.ref ?? null, stats: player?.allowed ? stats[i] : [] }
     })
     return { ...rest, handKey: Buffer.from(handKey).toString('hex'), seats }
   })

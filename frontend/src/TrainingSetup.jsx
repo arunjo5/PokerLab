@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, ChartNoAxesColumn, Club, Crosshair, Diamond, Grid3X3,
   Layers, LockKeyhole, Percent, Play, SlidersHorizontal, Spade } from 'lucide-react';
 import { ReplayEngine } from './replayerEngine.js';
-import { loadOpponentReads } from './opponentReads.js';
+import { loadOpponentReads, selectedRead, tableLabel } from './opponentReads.js';
 import { sessionName } from './sessionStats.js';
 import { reviewPlayers, sessionHands, sessionIndex } from './reviewSession.js';
 import { screenRows } from './sessionScreen.js';
@@ -29,6 +29,7 @@ function Observed({ account, select }) {
   const [list, setList] = useState(null);
   const [error, setError] = useState('');
   const [index, setIndex] = useState('');
+  const [size, setSize] = useState('');
   useEffect(() => {
     let active = true;
     loadOpponentReads(account).then(items => {
@@ -39,12 +40,22 @@ function Observed({ account, select }) {
   if (error) return <p className="tr-error">{error}</p>;
   if (!list) return <p role="status">Reading saved river actions…</p>;
   if (!list.length) return <p>No opponent has 20 recorded river opportunities yet. Pick another profile or save more hands.</p>;
-  const player = list[index];
+  const player = selectedRead(list[index], size);
+  const tables = Object.entries(list[index]?.tables || {});
+  const enough = player && player.betOpp + player.faced >= 20;
   return <>
     <Select title="Saved opponent" value={index} options={[['', 'Choose a player'],
       ...list.map((p, i) => [i, p.name + ' · ' + countLabel(p.hands)])]}
-      change={i => { setIndex(i); select(list[i]); }}/>
-    {player && <p>Based on {player.betOpp} chances to bet and {player.faced} bets faced. Each rate blends in 20 baseline observations to temper small samples.</p>}
+      change={i => { setIndex(i); setSize(''); select(list[i]); }}/>
+    {tables.length > 1 && <Select title="Starting table size" value={size}
+      options={[['','All table sizes'], ...tables.map(([n,t]) => [n, tableLabel(n) + ' · ' + countLabel(t.hands)])]}
+      change={n => {
+        setSize(n);
+        const sample = selectedRead(list[index], n);
+        select(sample.betOpp + sample.faced >= 20 ? sample : null);
+      }}/>}
+    {player && (enough ? <p>Based on {player.betOpp} chances to bet and {player.faced} bets faced. Each rate blends in 20 baseline observations to temper small samples.</p> :
+      <p role="status">Only {player.betOpp + player.faced} of 20 required river opportunities at this table size. Try another sample.</p>)}
   </>;
 }
 
@@ -211,7 +222,7 @@ export function PersonalSetup({ source, temporary, pro, start, busy, onImport, n
       setFailed('');
       try {
         if (!session) {
-          const data = await sessionIndex(signal);
+          const data = (await sessionIndex(signal)).filter(s => s.replays !== 0 && s.complete !== false);
           if (signal.aborted) return;
           setSessions(data);
           if (data.length) choose(data[0].id);
@@ -222,10 +233,11 @@ export function PersonalSetup({ source, temporary, pro, start, busy, onImport, n
         const data = session === 'current' ? temporary?.scan : await sessionHands(session, signal);
         if (!data) { choose(''); return; }
         if (signal.aborted) return;
-        const roster = reviewPlayers(data.rows);
+        const rows = data.rows.filter(row => row.replay);
+        const roster = reviewPlayers(rows);
         setChoices(roster.choices);
         if (!roster.hero && !player) return;
-        const report = data.report || await screenRows(data.rows, player || null, { signal });
+        const report = data.report || await screenRows(rows, player || null, { signal });
         if (!signal.aborted) setSelection({ ranked: report.ranked, limited: data.previewLimit != null });
       } catch (e) { if (!signal.aborted) setFailed(e.message); }
       finally { if (!signal.aborted) setLoading(false); }

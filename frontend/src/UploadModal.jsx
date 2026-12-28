@@ -1,8 +1,10 @@
 import { PlayerMatch } from './PlayerMatch.jsx';
-import { assignments, groupPlayers, identifyPlayers, markHands, OBSERVE, prepareDirectory } from './playerDirectory.js';
+import { assignments, groupPlayers, identifyPlayers, markHands, privateKey, OBSERVE, prepareDirectory } from './playerDirectory.js';
 import { handDate, timestamp } from './historyDates.js';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { CardChip } from './Cards.jsx';
+import { Eye } from 'lucide-react';
+import { PickerDialog } from './Pickers.jsx';
+import { HandPreview, PreviewCards } from './HandPreview.jsx';
 import { isHoldemDeal, parsePokerNowLog } from './pokernowImport.js';
 import { parsePokerNowCsv, isPokerNowCsv } from './pokernowCsv.js';
 import { parseHandHistory, isHandHistoryText } from './handHistory.js';
@@ -213,8 +215,25 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
       const heroLabel = isAll ? 'All players' : players.find(p => p.id === id)?.name;
       if (scan.table?.length) await markHands(scan.table, account, signal);
       if (signal.aborted) return;
+      // Screening copies rows before the table receives its private keys.
+      // Give the report, replay and observation the same durable identity.
+      if (account && scan.report?.hands.length) {
+        const source = new Map(scan.rows.map(row => [row.id, row]));
+        for (const hand of scan.report.hands) {
+          const row = source.get(hand.id);
+          if (!row.handId || row.handId.length > 100) {
+            const { setup, actions, board, playedAt } = row.replay;
+            row.handId = 'hand:' + await privateKey(account, 'deal', row.handId || [
+              parsed.gameId, row.number, playedAt, setup.bb, setup.seats.map(s => s.stack), actions, board,
+            ]);
+          }
+          hand.handId = row.handId;
+        }
+        scan.gameKey = 's' + await privateKey(account, 'session', parsed.gameId || scan.report.hands[0].handId);
+        signal.throwIfAborted();
+      }
       const people = identifyPlayers(members, selected, observe || isAll);
-      onScreen({ ...scan, fileName, isAll, heroLabel, people,
+      onScreen({ ...scan, gameId: parsed.gameId, fileName, isAll, heroLabel, people,
         sameHand: directory?.sameHand, profiles: directory?.profiles, ...(summary && { ledger: summary }) });
     } catch (err) {
       if (signal.aborted) return;
@@ -390,20 +409,27 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
   );
 }
 
-function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags }) {
+function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags, choosing = false, initialSelection = [] }) {
   const { heroLabel, skipped, isAll, rows } = scan;
   const hands = useMemo(() => rows.filter(h => !stored?.has(h.id)), [rows, stored]);
-  const [selected, setSelected] = useState([]);
+  const [selected, setSelected] = useState(() => {
+    const available = new Map(hands.map(h => [h.id, h]));
+    return initialSelection.map(h => available.get(h.id)).filter(Boolean);
+  });
+  const [preview, setPreview] = useState(null);
   const [entryError, setEntryError] = useState(null);
   const [inputValue, setInputValue] = useState('');
   const [page, setPage] = useState(0);
   const numInputRef = useRef(null);
   const scroll = useRef(null);
-  const minNum = hands.reduce((n, h) => Math.min(n, h.number), Infinity);
-  const maxNum = hands.reduce((n, h) => Math.max(n, h.number), -Infinity);
+  const [minNum, maxNum] = useMemo(() => [
+    hands.reduce((n, h) => Math.min(n, h.number), Infinity),
+    hands.reduce((n, h) => Math.max(n, h.number), -Infinity),
+  ], [hands]);
   const atCap = selected.length >= maxHands;
-  const picked = new Set(selected);
-  const marked = hands.filter(h => Object.values(flags?.get(h.id) || {}).some(Boolean));
+  const picked = useMemo(() => new Set(selected), [selected]);
+  const marked = useMemo(() => flags?.size
+    ? hands.filter(h => Object.values(flags.get(h.id) || {}).some(Boolean)) : [], [hands, flags]);
 
   // Select actual rows, so repeated hand numbers remain independently selectable.
   // Bound ranges by the file contents, even for a very large pasted upper bound.
@@ -483,11 +509,11 @@ function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags }) 
 
   return (
     <div className="picker-overlay" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="share-modal upload-modal save-hands" role="dialog" aria-label="Save hands" aria-modal="true">
+      <PickerDialog className="share-modal upload-modal save-hands" onClose={onClose} label={choosing ? 'Choose replays' : 'Save hands'}>
         <div className="share-head">
           <div>
-            <div className="auth-title">Save to library</div>
-            <div className="auth-sub">Room for {maxHands.toLocaleString()} more {maxHands === 1 ? 'hand' : 'hands'}. Existing hands won’t be replaced.</div>
+            <div className="auth-title">{choosing ? 'Choose replays' : 'Save to library'}</div>
+            <div className="auth-sub">Room for {maxHands.toLocaleString()} more {maxHands === 1 ? 'hand' : 'hands'}. {choosing ? 'Your stats include the full session.' : 'Existing hands won’t be replaced.'}</div>
           </div>
           <button className="modal-x" onClick={onClose} aria-label="Close">×</button>
         </div>
@@ -498,13 +524,13 @@ function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags }) 
                 <path d="M20 6L9 17l-5-5" />
               </svg>
             </span>
-            <span><b>{heroLabel}</b> · {hands.length} hand{hands.length === 1 ? '' : 's'}</span>
+            <span><b>{heroLabel}</b> · {hands.length.toLocaleString('en-US')} hand{hands.length === 1 ? '' : 's'}</span>
             {hands.length > 0 && <span className="range">#{minNum}–#{maxNum}</span>}
           </div>
 
           <div className="upload-label">
-            <span>Hands to save</span>
-            <span className={'count' + (atCap ? ' at-cap' : '')}>{selected.length} / {maxHands}</span>
+            <span>{choosing ? 'Replays to add' : 'Hands to save'}</span>
+            <span className={'count' + (atCap ? ' at-cap' : '')}>{selected.length.toLocaleString('en-US')} / {maxHands.toLocaleString('en-US')}</span>
           </div>
 
           <div className={'upload-entry' + (atCap ? ' is-full' : '')} onClick={() => numInputRef.current?.focus()}>
@@ -520,7 +546,7 @@ function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags }) 
               type="text"
               aria-label="Hand numbers or ranges"
               value={inputValue}
-              disabled={atCap}
+              disabled={atCap || !hands.length}
               placeholder={
                 selected.length === 0
                   ? 'Type a hand number or range, e.g. 12, 40-60'
@@ -528,7 +554,9 @@ function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags }) 
               }
               onChange={(e) => setInputValue(e.target.value.replace(/[^0-9,\- ]/g, ''))}
               onKeyDown={onInputKeyDown}
-              onBlur={() => inputValue.trim() && processInput(inputValue)}
+              onBlur={event => {
+                if (inputValue.trim() && !event.relatedTarget?.closest?.('.upload-preview-trigger')) processInput(inputValue);
+              }}
             />
           </div>
 
@@ -552,20 +580,22 @@ function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags }) 
                 <span className="upload-skipped">{skipped} hand{skipped === 1 ? '' : 's'} couldn’t be read</span>
               )}
               {marked.length > 0 && <button className="reset-link" onClick={() => selectMany(marked)}>Select flagged</button>}
-              <button className="reset-link" onClick={() => selectMany(hands)}>
-                {hands.length > maxHands ? 'Select latest ' + maxHands : 'Select all'}
+              <button className="reset-link" disabled={!hands.length || !maxHands} onClick={() => selectMany(hands)}>
+                {maxHands && hands.length > maxHands ? 'Select latest ' + maxHands.toLocaleString('en-US') : 'Select all'}
               </button>
               {selected.length > 0 && <button className="reset-link" onClick={clearSelected}>Clear</button>}
             </span>
           </div>
           <div className="upload-hands">
             <div className="upload-hands-scroll" ref={scroll}>
-              {hands.slice(page * PAGE, (page + 1) * PAGE).map((h) => (
+              {!hands.length && <div className="drawer-empty" role="status">All these hands are already in your library.</div>}
+              {hands.slice(page * PAGE, (page + 1) * PAGE).map((h, index) => (
                 <HandRow
                   key={h.id}
                   hand={h}
                   selected={picked.has(h)}
                   disabled={atCap && !picked.has(h)}
+                  onPreview={() => setPreview(page * PAGE + index)}
                   onToggle={() => toggleHand(h)}
                 />
               ))}
@@ -583,13 +613,15 @@ function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags }) 
           <div className="upload-foot-actions">
             <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
             <button className="btn btn-primary" disabled={!selected.length || selected.length > maxHands} onClick={() => onConfirm(selected)}>
-              {selected.length
+              {choosing ? `Add ${selected.length} replay${selected.length === 1 ? '' : 's'}` : selected.length
                 ? `Save ${selected.length} hand${selected.length === 1 ? '' : 's'}`
                 : 'Save hands'}
             </button>
           </div>
         </div>
-      </div>
+      </PickerDialog>
+      {preview !== null && hands[preview] && <HandPreview hands={hands} index={preview} setIndex={setPreview} selected={picked.has(hands[preview])}
+        atCap={atCap} onToggle={toggleHand} onClose={() => setPreview(null)}/>}
     </div>
   );
 }
@@ -639,35 +671,49 @@ function PlayerRow({ player, isYou, onPick, duplicate }) {
   );
 }
 
-function HandRow({ hand, selected, disabled, onToggle }) {
+function HandRow({ hand, selected, disabled, onToggle, onPreview }) {
   const { summary } = hand;
   const players = summary.players || [];
   const shown = players.slice(0, 3).join(', ');
   const extra = players.length > 3 ? ` +${players.length - 3}` : '';
   return (
-    <button
-      className={'upload-hand-row' + (selected ? ' selected' : '')}
-      aria-pressed={selected}
-      onClick={onToggle}
-      style={disabled ? { opacity: 0.45 } : null}
-    >
-      <span className="upload-hand-num">#{hand.number}</span>
-      <span className="upload-hand-meta">
-        <span className="upload-hand-players">
-          <span className="stakes">{summary.stakes}</span> · {players.length} players · {shown}{extra}
+    <div className="upload-hand-wrap">
+      <button
+        className={'upload-hand-row' + (selected ? ' selected' : '')}
+        aria-pressed={selected}
+        aria-disabled={disabled}
+        onClick={onToggle}
+        style={disabled ? { opacity: 0.45 } : null}
+      >
+        <span className="upload-hand-num">#{hand.number}</span>
+        <span className="upload-hand-meta">
+          <span className="upload-hand-players">
+            <span className="stakes">{summary.stakes}</span> · {players.length} players · {shown}{extra}
+          </span>
+          <span className="upload-hand-board">
+            {!!summary.heroCards?.length && <span className="upload-hand-hero">
+              You <PreviewCards label="Your hand" cards={summary.heroCards}/>
+            </span>}
+            {summary.board?.length
+              ? <PreviewCards label="Board" cards={summary.board}/>
+              : <span className="preflop">Pre-flop</span>}
+          </span>
         </span>
-        <span className="upload-hand-board">
-          {summary.board && summary.board.length
-            ? summary.board.map((c, i) => <CardChip key={i} card={c} />)
-            : <span className="preflop">Pre-flop</span>}
+        <span className="upload-hand-check">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M20 6L9 17l-5-5" />
+          </svg>
         </span>
-      </span>
-      <span className="upload-hand-check">
-        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M20 6L9 17l-5-5" />
-        </svg>
-      </span>
-    </button>
+      </button>
+      <button type="button" className="upload-preview-trigger" aria-label={`Preview hand #${hand.number}`} aria-haspopup="dialog"
+        title="Preview hand" onPointerDown={event => event.preventDefault()}
+        onClick={event => {
+          event.currentTarget.focus({ preventScroll: true });
+          onPreview();
+        }}>
+        <Eye size={17} strokeWidth={1.7}/>
+      </button>
+    </div>
   );
 }
 

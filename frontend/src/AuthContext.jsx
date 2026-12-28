@@ -7,7 +7,7 @@ const AuthContext = createContext(null);
 // mirrors PLAN_LIMITS on the backend until /api/billing/status answers
 export const DEFAULT_LIMITS = {
   free: { saveCap: 500, shareLinks: 0, ranges: 10, solves: 10 },
-  pro: { saveCap: 5000, shareLinks: 500, ranges: 200, solves: 200 },
+  pro: { saveCap: 10000, shareLinks: 500, ranges: 200, solves: 200 },
 };
 // production assumes billing is on so the Pro button paints before the status call returns;
 // the response still hides it if stripe isn't configured

@@ -37,7 +37,7 @@ const rows = () => arg().data as Record<string, unknown>[]
 const err = async (res: Response) => (await res.json()).error
 
 const FREE = { plan: 'free', saveCap: 25, interval: null, expiresAt: null, hasCustomer: false }
-const PRO = { plan: 'pro', saveCap: 5000, interval: 'year', expiresAt: null, hasCustomer: true }
+const PRO = { plan: 'pro', saveCap: 10000, interval: 'year', expiresAt: null, hasCustomer: true }
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -81,14 +81,14 @@ describe('saving selected hands without pruning', () => {
 
   it('uses the authenticated plan and accepts 100 new hands on Pro', async () => {
     mock(getPlan).mockResolvedValue(PRO)
-    mock(prisma.search.count).mockResolvedValue(4900)
+    mock(prisma.search.count).mockResolvedValue(9900)
     const response = await save(batch(100))
     expect(response.status).toBe(200)
     expect(getPlan).toHaveBeenCalledWith('user1')
     expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' })
     const result = await response.json()
     expect(result).toMatchObject({
-      saved: 100, duplicates: 0, dropped: 0, limit: { plan: 'pro', cap: 5000, used: 5000, atCap: true },
+      saved: 100, duplicates: 0, dropped: 0, limit: { plan: 'pro', cap: 10000, used: 10000, atCap: true },
     })
     expect(result.stored).toHaveLength(100)
     expect(result.stored[99]).toEqual({ handId: 'hand99', id: 'new99', duplicate: false })
@@ -119,7 +119,7 @@ describe('saving selected hands without pruning', () => {
   })
 
   it.each([
-    [FREE, 24, 'history_full'], [PRO, 4999, 'history_full'], [{ ...FREE, hasCustomer: true }, 1200, 'over_cap'],
+    [FREE, 24, 'history_full'], [PRO, 9999, 'history_full'], [{ ...FREE, hasCustomer: true }, 1200, 'over_cap'],
   ] as const)('rejects the whole batch when it cannot fit (%o, used %i)', async (plan, used, code) => {
     mock(getPlan).mockResolvedValue(plan)
     mock(prisma.search.count).mockResolvedValue(used)
@@ -508,8 +508,8 @@ describe('import response', () => {
     mock(prisma.search.count).mockResolvedValueOnce(120)
     const body = await (await post([item()])).json()
     expect(getPlan).toHaveBeenCalledWith('user1')
-    expect(mock(prisma.search.findMany).mock.calls[0][0].skip).toBe(5000)
-    expect(body.limit).toEqual({ plan: 'pro', cap: 5000, used: 120, atCap: false })
+    expect(mock(prisma.search.findMany).mock.calls[0][0].skip).toBe(10000)
+    expect(body.limit).toEqual({ plan: 'pro', cap: 10000, used: 120, atCap: false })
   })
 
   it('flags atCap once the count reaches the cap', async () => {
