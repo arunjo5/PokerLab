@@ -20,12 +20,12 @@ function MoreWithPro({ onUpgrade, children }) {
 
 function Examples({ items, onOpenHand }) {
   return <div className="ci-examples">
-    {items.map(item => <button key={item.id} onClick={() => onOpenHand(item.id, item.frame ?? 0)}>
+    {items.map(item => <button key={item.id} disabled={item.archived} onClick={() => onOpenHand(item.id, item.frame ?? 0)}>
       <span>
         <strong>{item.label}</strong>
         <small>{[item.pos, item.key, item.action || bb(item.netBb)].filter(Boolean).join(' · ')}</small>
       </span>
-      <ChevronRight size={15} aria-hidden="true"/>
+      {item.archived ? <small>Replay not saved</small> : <ChevronRight size={15} aria-hidden="true"/>}
     </button>)}
   </div>;
 }

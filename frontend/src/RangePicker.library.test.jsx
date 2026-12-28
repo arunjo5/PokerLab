@@ -130,7 +130,8 @@ describe('My ranges dropdown', () => {
   it('the delete button removes the row and DELETEs the id', async () => {
     renderPicker({ routes: { '/api/ranges': (u, o) => (o.method === 'DELETE' ? ok({}) : ok({ ranges: SAVED })) } });
     await openMenu();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete BTN open' })); });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete BTN open' }));
+    await act(async () => { fireEvent.click(screen.getByText('Delete range')); });
     expect(callsTo('/api/ranges/r1', 'DELETE')).toHaveLength(1);
     expect(rows()).toHaveLength(1);
     expect(rows()[0].querySelector('.myrange-name').textContent).toBe('BB defend');

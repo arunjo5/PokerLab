@@ -31,7 +31,7 @@ const PRO = {
   plan: 'pro',
   interval: 'year',
   expiresAt: '2027-01-15T12:00:00.000Z',
-  saveCap: 5000,
+  saveCap: 10000,
   hasCustomer: true,
 }
 

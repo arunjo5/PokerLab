@@ -1,6 +1,7 @@
 // every imported hand for the stats page and the solver's opponent profiles.
 // rows the server sends with a replay still need analysing (missing or older
 // stats); the result is written back. cached per signed-in user.
+import { mergeHistory, reportHistory } from './sessionArchive.js';
 import { useSyncExternalStore } from 'react';
 import { apiCall, jsonBody } from './api.js';
 import { analyzeHand, inferHeroName, heroSeatByName } from './sessionStats.js';
@@ -31,12 +32,13 @@ export function cachedStatsHands(key) {
 
 export async function loadStatsHands(key, onProgress = () => {}) {
   const revision = cache.revision;
-  const items = [];
+  let items = [], history = false;
   let cursor = null;
   do {
-    const res = await apiCall(`/api/stats/hands?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+    const res = await apiCall(`/api/stats/hands?limit=${history ? 500 : 100}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { retryLimit: 2 });
     if (revision !== cache.revision) return [];
     if (!res.ok) throw Object.assign(new Error(res.error || 'Could not load hands'), { code: res.code });
+    history ||= !!res.sessionHistory;
     for (const h of res.hands || []) items.push(h);
     cursor = res.nextCursor || null;
     onProgress(`Loading hands… ${items.length.toLocaleString('en-US')}`);
@@ -58,6 +60,7 @@ export async function loadStatsHands(key, onProgress = () => {}) {
       await apiCall('/api/stats/backfill', { method: 'POST', ...jsonBody({ items: computed.slice(i, i + 100) }) });
     }
   }
+  if (history) items = mergeHistory(items, await reportHistory());
   if (revision === cache.revision) { cache.key = key; cache.items = items; }
   return items;
 }

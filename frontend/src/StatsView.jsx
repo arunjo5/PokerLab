@@ -12,6 +12,7 @@ import './statsHistory.css';
 
 const plural = (n, one, many) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 function money(n, unit) {
+  if (n == null) return '—';
   const cents = unit !== 'chips';
   const v = cents ? n / 100 : n;
   const abs = Math.abs(v);
@@ -198,6 +199,7 @@ function ResultsHistory({ source, filtered, filters, sessionFilter, unit, total 
   const selected = useMemo(() => filtered.filter(row => playedTime(row)), [filtered]);
   const series = useMemo(() => cumulativeNet(selected, unit), [selected, unit]);
   const days = useMemo(() => [...new Set(series.map(p => p.playedAt.slice(0, 10)))], [series]);
+  const incomplete = selected.some(row => row.stats?.unsettled && resultUnits([row])[0] === unit);
   const missing = total - series.length;
   return <section className="st-card wide">
     <div className="st-card-title">Cumulative net result
@@ -208,7 +210,7 @@ function ResultsHistory({ source, filtered, filters, sessionFilter, unit, total 
         </button>
       </span>}
     </div>
-    {!!missing && <div className="st-note">{plural(missing, 'undated hand counts', 'undated hands count')} toward totals. Charts and comparisons use dated hands only.</div>}
+    {incomplete ? <div className="st-note">Some payouts are unknown. The chart includes settled hands only.</div> : !!missing && <div className="st-note">{plural(missing, 'undated hand counts', 'undated hands count')} toward totals. Charts and comparisons use dated hands only.</div>}
     <NetChart points={series} unit={unit}/>
     {compare && !!days.length && <Periods {...{ source, filters, sessionFilter, unit, selected, days }}/>}
   </section>;
@@ -220,10 +222,10 @@ function HandList({ hands, unit, empty, onOpenHand }) {
     <ul className="st-list">
       {hands.map(h => (
         <li key={h.id}>
-          <button className="st-hand" onClick={() => onOpenHand(h.id)} title="Open in the replayer">
+          <button className="st-hand" disabled={h.archived} onClick={() => onOpenHand(h.id)} title={h.archived ? "Replay not saved" : "Open in the replayer"}>
             <span className="st-hand-main">
               <span className="st-hand-name">{handLabel(h.name)}</span>
-              <span className="st-hand-ctx">{[h.pos, h.playedAt ? fmtDate(h.playedAt) : 'Date unknown'].filter(Boolean).join(' · ')}</span>
+              <span className="st-hand-ctx">{[h.pos, h.archived && 'Replay not saved', h.playedAt ? fmtDate(h.playedAt) : 'Date unknown'].filter(Boolean).join(' · ')}</span>
             </span>
             <span className={'st-hand-net ' + tone(h.net)}>{money(h.net, unit)}</span>
           </button>
@@ -330,7 +332,7 @@ function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userM
                 onChange={setSessionFilter}
                 options={[
                   { value: 'all', label: 'All sessions', count: plural(all.hands, 'hand', 'hands') },
-                  ...all.sessions.map(sx => ({ value: sx.key, label: sessionName({ label: sx.label, at: sx.at }), count: plural(sx.hands, 'hand', 'hands') })),
+                  ...all.sessions.map(sx => ({ value: sx.key, label: sessionName(sx), count: plural(sx.hands, 'hand', 'hands') })),
                 ]}
               />}
               <button className="btn btn-ghost" onClick={load} disabled={!!progress}>{progress ? 'Refreshing…' : 'Refresh'}</button>
@@ -356,7 +358,7 @@ function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userM
                 <Tile label="VPIP" value={fmtPct(summary.vpip)} explain={EXPLAIN.vpip}/>
                 <Tile label="PFR" value={fmtPct(summary.pfr)} sub="Preflop raise" explain={EXPLAIN.vpip}/>
                 <Tile label="3-bet" value={summary.counts.tbOpp ? fmtPct(summary.threeBet) : '—'} explain={EXPLAIN.threeBet}/>
-              </div> : <p>Save hands from a session to see your playing stats.</p>}
+              </div> : <p>Save a session to see your playing stats.</p>}
             <div className="stats-empty-sub">Pro adds position breakdowns, session comparisons and results over time.</div>
             {onReview && <button className="btn btn-primary" onClick={() => onReview(null)}>Review up to 5 hands per session for free</button>}
             <button className="btn" onClick={onUpgrade}>See Pro</button>
@@ -372,7 +374,7 @@ function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userM
         ) : all.hands === 0 ? (
           <div className="stats-empty">
             <div className="stats-empty-title">No imported hands yet</div>
-            <div className="stats-empty-sub">Import a PokerNow, PokerStars or GGPoker history. Only hands you played count toward your stats.</div>
+            <div className="stats-empty-sub">Import a hand history and choose Save session. All playable hands for your seat count, even if you keep no replays.</div>
             {onImport && <button className="btn btn-primary" onClick={onImport}>Import hand history</button>}
           </div>
         ) : (
@@ -425,7 +427,7 @@ function StatsContent({ header, onExit, onNavigate, onReview, themeToggle, userM
                       return (
                         <tr key={sx.key}>
                           <td className="st-session">
-                            <span className="st-session-label" title={sx.label}>{sessionName({ label: sx.label, at: sx.at })}</span>
+                            <span className="st-session-label" title={sx.label}>{sessionName(sx)}</span>
                             {(named || !sx.at) && <span className="st-date">{sx.at ? fmtDate(sx.at) : 'Date unknown'}</span>}
                           </td>
                           <td>{sx.hands}</td>

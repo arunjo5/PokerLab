@@ -6,7 +6,7 @@ import { filterHistory } from './HistoryFilters.jsx';
 import { Dropdown } from './Dropdown.jsx';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, ChevronDown } from 'lucide-react';
-import { SessionLedger } from './LedgerPanel.jsx';
+import { LedgerTotals, SessionLedger } from './LedgerPanel.jsx';
 import { SessionGrade } from './SessionGrade.jsx';
 import { OpponentProfiles } from './OpponentProfiles.jsx';
 import { aggregate, sessionKey, sessionName } from './sessionStats.js';
@@ -54,7 +54,7 @@ function Comparison({ account, session, stats, unit, filters }) {
   if (prior === false) return <p role="alert">Couldn’t read saved sessions. <button className="link-btn" onClick={() => retry(n => n + 1)}>Retry</button></p>;
   if (!prior) return <p role="status">Reading earlier sessions…</p>;
   const other = prior.find(s => s.key === selected) || prior[0];
-  if (!other) return <p>No earlier saved session in these units. Save hands from other sessions to compare them here.</p>;
+  if (!other) return <p>No earlier saved session in these units. Save other sessions to compare them here.</p>;
   return <div className="sr-compare">
     <Dropdown aria-label="Compare against" value={other.key} onChange={e => select(e.target.value)}>
       {prior.map(s => <option key={s.key} value={s.key}>{sessionName(s)} · {nice(s.hands)} hands</option>)}
@@ -69,7 +69,7 @@ function Comparison({ account, session, stats, unit, filters }) {
             (key === 'af' || key === 'bb100' ? '' : ' pts')}</td></tr>;
       })}</tbody>
     </table>
-    <p>Earlier sessions include saved hands only. Undated hands are excluded.</p>
+    <p>Older imports may include only saved replays. Undated hands are excluded.</p>
   </div>;
 }
 
@@ -78,7 +78,7 @@ function Rates({ stats, unit, account, session, temporary, pro, filters }) {
   return <section className="st-card sr-rates">
     <h2>Playing stats</h2>
     <p>{temporary ? 'Based on all playable hands for your seat in this file, including unsaved hands.' :
-      'Based on the hands saved for this session.'} {stats.hands < 200 && 'Small samples can move these rates considerably.'}</p>
+      'Based on all recorded hands for this session.'} {stats.hands < 200 && 'Small samples can move these rates considerably.'}</p>
     <dl>{(pro ? metrics : metrics.slice(0,3)).map(([key, label, detail]) =>
       <div key={key}><dt>{label}</dt><dd>{show(key, stats[key])}</dd><small>{detail(stats)}</small></div>)}</dl>
     {pro && <details onToggle={e => setCompare(e.currentTarget.open)}>
@@ -98,7 +98,8 @@ function Findings({ findings, unit, onTarget, open }) {
       </div>
       <p>{format && formatLabel(format) + ' · '}{event}. {guide}</p>
       <div className="sr-line">
-        <button className="link-btn" onClick={() => open(hands[0].id, hands[0].frame)}>{hands[0].label} · Review decision</button>
+        {hands.filter(h => !h.archived).slice(0, 1).map(h =>
+          <button key={h.id} className="link-btn" onClick={() => open(h.id, h.frame)}>{h.label} · Review decision</button>)}
         {onTarget && <button className="link-btn" onClick={() => onTarget({ id, title, mode, config, hits, sample, unit })}>
           Practice this spot <ArrowRight size={14}/></button>}
       </div>
@@ -106,7 +107,7 @@ function Findings({ findings, unit, onTarget, open }) {
   </section>;
 }
 
-function Analysis({ hands, session, account, unit, handNet, temporary, onDecision, onSolver, onTarget, pro, filters, onReplay }) {
+function Analysis({ analytics, hands, session, account, unit, handNet, temporary, onDecision, onSolver, onTarget, pro, filters, onReplay }) {
   const [opponents, setOpponents] = useState(false);
   const people = usePlayers(account, pro, opponents && !temporary, null, session.id);
   const archive = useMemo(() => filterHistory(people.archive?.filter(h => (h.unit || '$') === unit), filters),
@@ -114,7 +115,10 @@ function Analysis({ hands, session, account, unit, handNet, temporary, onDecisio
   const rows = useMemo(() => hands.map(({ id, label, hero, replay }) => ({
     id, name: label, replay: { ...replay, hero, session },
   })), [hands, session]);
-  const { result, error } = useAnalysis(rows, pro, true);
+  const { result, error } = useAnalysis(analytics || rows, pro, true);
+  const measurements = temporary?.measurements;
+  const grades = useMemo(() => analytics || (measurements &&
+    hands.map(h => ({ ...h, ...measurements.get(h.handId) }))), [analytics, hands, measurements]);
   const table = useMemo(() => {
     const all = temporary?.scan.table;
     return all?.length ? filterHistory(all.filter(r => unitFor(r.replay) === unit), filters) : rows;
@@ -129,7 +133,7 @@ function Analysis({ hands, session, account, unit, handNet, temporary, onDecisio
   }
   const stats = result?.stats;
   return <>
-    <SessionGrade pro={pro} hands={hands} onDecision={onDecision}/>
+    <SessionGrade pro={pro} analytics={grades} hands={hands} onDecision={onDecision}/>
     {error ? <p role="alert">{error}</p> : !stats ? <p className="rv-note" role="status">Calculating playing stats…</p> :
       <Rates {...{ unit, account, session, temporary, pro, filters }} stats={handNet == null ? { ...stats, bb100: null, wsd: null } : stats}/>}
     {result && <Findings {...{ unit, onTarget, open }} findings={result.findings}/>}
@@ -148,9 +152,13 @@ export default function SessionReport(props) {
   const { session, temporary, pro, unit, handNet, navigate } = props;
   const ledger = temporary?.scan.ledger;
   return <div className="sr-report">
-    {(!temporary || ledger) && <SessionLedger ledger={ledger} sessionId={session.id} pro={pro}
+    {temporary?.persist && ledger ? <section className="st-card lp-panel">
+      <LedgerTotals ledger={ledger} handNet={handNet} handUnit={unit}/>
+      {temporary.receipt?.ledger ? <button className="link-btn" onClick={() => navigate('bankroll')}>View bankroll</button> :
+        <p>Save this session to include the ledger in your bankroll.</p>}
+    </section> : (!temporary || ledger) && <SessionLedger ledger={ledger} sessionId={session.id} pro={pro}
       handNet={handNet} handUnit={unit} navigate={navigate}/>}
-    <Analysis {...props}/>
+    <Analysis {...props} session={temporary?.receipt?.session || session}/>
     {!pro &&
       <section className="st-card sr-focus">
         <h2>Study the whole session with Pro</h2>

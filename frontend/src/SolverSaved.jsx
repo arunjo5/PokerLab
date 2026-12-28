@@ -1,11 +1,26 @@
+import { ConfirmDialog } from './ConfirmDialog.jsx';
 import React, { useState } from 'react';
 import { PlayingCard } from './Cards.jsx';
 
 // saved spots under the setup screen; clicking one reloads it and re-solves
 export function SavedSolvesPanel({ lib, onLoad }) {
+  const [pending, setPending] = useState(null);
   const [busyId, setBusyId] = useState(null);
   return (
     <div className="sv-saved">
+      {pending && <ConfirmDialog title="Delete saved solve?" action="Delete solve" onCancel={() => setPending(null)}
+        onConfirm={async () => {
+          setBusyId(pending.id);
+          try {
+            const result = await lib.deleteSolve(pending.id);
+            if (result?.ok !== false) setPending(null);
+            return result;
+          } finally {
+            setBusyId(null);
+          }
+        }}>
+        “{pending.name}” will be permanently removed from your saved solves.
+      </ConfirmDialog>}
       <div className="sv-section-label">
         Saved solves <span className="sv-field-hint">{lib.solves.length} of {lib.limits ? lib.limits.solves : '—'}</span>
       </div>
@@ -33,7 +48,7 @@ export function SavedSolvesPanel({ lib, onLoad }) {
                 aria-label={`Delete ${s.name}`}
                 title="Delete"
                 disabled={busyId === s.id}
-                onClick={async () => { setBusyId(s.id); await lib.deleteSolve(s.id); setBusyId(null); }}
+                onClick={() => setPending(s)}
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
                   <path d="M4 7h16" /><path d="M9 7V4h6v3" /><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12" />

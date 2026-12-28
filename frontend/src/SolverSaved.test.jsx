@@ -114,7 +114,8 @@ describe('SavedSolvesPanel rows', () => {
 
   it('the delete button is labelled per row and deletes by id', async () => {
     const { lib, onLoad } = renderPanel({ solves: [savedSolve(), savedSolve({ id: 's2', name: 'Turn probe' })] });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete Turn probe' })); });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Turn probe' }));
+    await act(async () => { fireEvent.click(screen.getByText('Delete solve')); });
     expect(lib.deleteSolve).toHaveBeenCalledWith('s2');
     expect(onLoad).not.toHaveBeenCalled();
   });
@@ -123,6 +124,7 @@ describe('SavedSolvesPanel rows', () => {
     const d = deferred();
     renderPanel({ solves: [savedSolve(), savedSolve({ id: 's2', name: 'Turn probe' })], deleteSolve: d.fn });
     fireEvent.click(screen.getByRole('button', { name: 'Delete River jam' }));
+    fireEvent.click(screen.getByText('Delete solve'));
     expect(screen.getByRole('button', { name: 'Delete River jam' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Delete Turn probe' })).toBeEnabled();
     await d.resolve({ ok: true });

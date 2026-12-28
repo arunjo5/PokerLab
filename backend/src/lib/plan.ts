@@ -6,7 +6,7 @@ export type PlanLimits = { saveCap: number; shareLinks: number; ranges: number; 
 
 export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
   free: { saveCap: 500, shareLinks: 0, ranges: 10, solves: 10 },
-  pro: { saveCap: 5000, shareLinks: 500, ranges: 200, solves: 200 },
+  pro: { saveCap: 10000, shareLinks: 500, ranges: 200, solves: 200 },
 }
 
 // a missed renewal webhook shouldn't drop a paying user mid-cycle

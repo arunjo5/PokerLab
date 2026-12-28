@@ -57,6 +57,8 @@ model User {
   playerDirectory  PlayerDirectory?
   observations     Observation[]
   trainingMonths   TrainingMonth[]
+  importSessions   ImportSession[]
+  sessionUploads   SessionUploadPart[]
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 }
@@ -129,13 +131,13 @@ model TrainingSession {
 }
 
 // A deterministic generator reference, or a link to a saved hand. Deleting
-// the hand also removes its practice items. Never duplicate replay data here.
+// the replay leaves the review history but makes the spot unavailable.
 model TrainingMistake {
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   key       String
   searchId  String?
-  search    Search?  @relation(fields: [searchId], references: [id], onDelete: Cascade)
+  search    Search?  @relation(fields: [searchId], references: [id], onDelete: SetNull)
   item      Json
   dueAt     DateTime
   updatedAt DateTime @default(now())
@@ -197,6 +199,7 @@ model Observation {
   userId    String
   handKey   Bytes
   sessionId String
+  memberships String[] @default([])
   playedAt  DateTime?
   format    String
   unit      String?
@@ -222,4 +225,54 @@ model TrainingMonth {
   user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@id([userId, month, mode])
+}
+
+// Independent of Search (the bounded library of playable replays).
+// Only complete uploads are visible here.
+model ImportSession {
+  userId     String
+  id         String
+  label      String
+  playedAt   DateTime?
+  importedAt DateTime
+  expected   Int
+  complete   Boolean
+  upload     DateTime
+  received   Int
+  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  hands      SessionHand[]
+
+  @@id([userId, id])
+}
+
+// Versioned, packed per-hand measurements. No replay, names of opponents,
+// cards or action history are required to display a saved report.
+model SessionHand {
+  userId    String
+  handId    String
+  sessionId String
+  playedAt  DateTime?
+  data      Bytes
+  session   ImportSession @relation(fields: [userId, sessionId], references: [userId, id], onDelete: Cascade)
+
+  @@id([userId, handId])
+  @@index([userId, sessionId, handId])
+}
+
+// Compressed measurement batches remain private until their entire log
+// can be published. A successful final request retains only a retry receipt.
+model SessionUploadPart {
+  userId      String
+  uploadId    String
+  offset      Int
+  count       Int
+  signature   String
+  digest      String
+  payload     Bytes?
+  publishedId String?
+  expiresAt   DateTime
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, uploadId, offset])
+  @@index([expiresAt])
 }

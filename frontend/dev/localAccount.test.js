@@ -5,6 +5,10 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { aggregate, aggregateOpponents } from '../src/sessionStats.js';
 import { defaults, finishPayload } from '../src/training.js';
+import { screenSession } from '../src/reviewSession.js';
+import { buildReportItems } from '../src/reportData.js';
+import { observationFor, opponentProfiles } from '../src/opponentProfiles.js';
+import { exampleReplay } from '../src/playgroundExample.js';
 import { localAccount } from './localAccount.js';
 
 const host = '127.0.0.1:5174';
@@ -68,19 +72,19 @@ describe('saving selected hands to Local Pro', () => {
   });
 
   it('rejects an oversized selection atomically and keeps every existing hand when two saves race', async () => {
-    const hands = Array.from({ length: 4999 }, (_, i) => ({ id: 'id' + i, handId: 'saved' + i }));
+    const hands = Array.from({ length: 9999 }, (_, i) => ({ id: 'id' + i, handId: 'saved' + i }));
     writeFileSync(file, JSON.stringify({ hands }));
     api = localAccount(file);
     const rejected = await save([hand('one'), hand('two')]);
     expect(rejected.status).toBe(409);
     expect(rejected.data).toMatchObject({
-      code: 'history_full', limit: { plan: 'pro', cap: 5000, used: 4999, atCap: false },
+      code: 'history_full', limit: { plan: 'pro', cap: 10000, used: 9999, atCap: false },
     });
     const results = await Promise.all([save([hand('one')]), save([hand('two')])]);
     expect(results.map(r => r.status).sort()).toEqual([200, 409]);
     const duplicate = await save([hand('saved0')]);
     expect(duplicate.data).toMatchObject({
-      stored: [{ handId: 'saved0', id: 'id0', duplicate: true }], limit: { used: 5000, atCap: true },
+      stored: [{ handId: 'saved0', id: 'id0', duplicate: true }], limit: { used: 10000, atCap: true },
     });
     expect(JSON.parse(readFileSync(file, 'utf8')).hands.slice(1)).toEqual(hands);
   });
@@ -132,7 +136,7 @@ describe('Local Pro training', () => {
     });
   });
 
-  it('rejects missing personal references and removes linked mistakes when the replay is deleted', async () => {
+  it('rejects missing personal references and preserves archived mistakes when the replay is deleted', async () => {
     const run = { ...start, mode: 'personal' };
     const [hand] = (await request('/stats/review')).data.hands;
     await post(run);
@@ -142,7 +146,7 @@ describe('Local Pro training', () => {
     expect((await post(completion(run, ref))).status).toBe(200);
     expect((await read()).bank[0].ref).toEqual(ref);
     await request('/searches/' + hand.id, 'DELETE');
-    expect((await read()).bank).toEqual([]);
+    expect((await read()).bank).toMatchObject([{ ref, archived: true }]);
     expect((await read()).history).toHaveLength(1);
   });
 
@@ -167,7 +171,7 @@ describe('private development account', () => {
   it('uses real replay, stats, opponent and saved solve data', async () => {
     expect((await request('/auth/session')).data.user.isFixture).toBe(true);
     const plan = (await request('/billing/status')).data;
-    expect(plan).toMatchObject({ plan: 'pro', hasCustomer: false, saveCap: 5000 });
+    expect(plan).toMatchObject({ plan: 'pro', hasCustomer: false, saveCap: 10000 });
     const page = (await request('/stats/hands')).data;
     expect(page.nextCursor).toBeTruthy();
     const rest = (await request('/stats/hands?cursor=' + page.nextCursor)).data;
@@ -421,6 +425,36 @@ describe('Local Pro player directory', () => {
     expect(exported.replay.observationKey).toBeUndefined();
   });
 
+  it('preserves replays and own results across individual and bulk opponent resets', async () => {
+    writeFileSync(file, JSON.stringify({ hands:[] }));
+    api = localAccount(file);
+    const refs = ['a','b','c'].map(c => c.repeat(64));
+    const players = refs.map((ref,i) => ({ ref, aliases:['P' + i],isSelf:i === 0 }));
+    const edit = body => request('/players','POST',body);
+    const { profiles } = (await edit({op:'identify',players})).data;
+    const setup = { seats:players.map(p => ({ name:p.aliases[0] })) };
+    const replay = { setup, refs, actions:[], hero:0, stats:{ net:15,opp:{ P1:[1], P2:[1] } } };
+    const { search } = (await request('/searches','POST',{isReplay:true,replay})).data;
+    const saved = async () => (await request('/searches/' + search.id)).data.search.replay;
+    const hand = { handKey:'d'.repeat(64), sessionId:'s1', playedAt:null, format:'short-handed',
+      seats:refs.map(ref => ({ ref,stats:[1,2] })) };
+    const save = h => request('/observations','POST',{hands:[h]});
+    await save(hand);
+    await save({...hand,sessionId:'s2'});
+    expect((await request('/observations?sessionId=s2')).data.hands).toEqual([hand]);
+    const profileId = profiles[1].id;
+    expect((await edit({op:'resetStats',profileId})).data.profiles).toEqual(profiles);
+    expect((await request('/observations')).data.hands[0].seats).toEqual([hand.seats[0],{ref:null,stats:[]},hand.seats[2]]);
+    expect(await saved()).toMatchObject({ hiddenOpponents:[1],stats:{net:15,opp:{P2:[1]}} });
+    expect((await edit({op:'deleteOpponent',profileId})).data.profiles).toEqual([profiles[0],profiles[2]]);
+    expect((await edit({op:'resetAll'})).status).toBe(400);
+    expect((await edit({op:'resetAll',confirmation:'RESET'})).data.profiles).toEqual([profiles[0]]);
+    api = localAccount(file);
+    expect((await request('/observations')).data.hands).toEqual([]);
+    expect((await saved()).stats).toEqual({net:15,opp:{}});
+    expect((await request('/billing/status')).data.saved).toBe(1);
+  });
+
   it('reconciles overlapping table observations without creating personal history', async () => {
     const refs = ['a', 'b'].map(ch => ch.repeat(64));
     const players = refs.map((ref, i) => ({ ref, aliases: ['P' + i] }));
@@ -433,6 +467,127 @@ describe('Local Pro player directory', () => {
     const playedAt = '2024-02-20T15:05:00.000Z';
     expect((await save({ ...hand, playedAt })).data.duplicates).toBe(1);
     expect((await request('/observations?sessionId=s1')).data.hands).toEqual([{ ...hand, playedAt }]);
+    const id = 'table-' + hand.handKey;
+    for (let i = 0; i < 2; i++) expect((await save({...hand,sessionId:id})).data.duplicates).toBe(1);
+    const index = async () => (await request('/sessions?list=1')).data.sessions.filter(s => s.id === id);
+    expect(await index()).toEqual([expect.objectContaining({hands:0,observations:1})]);
+    expect((await request('/sessions','POST',{op:'delete',id,confirm:'DELETE'})).status).toBe(200);
+    expect(await index()).toEqual([]);
+    expect((await request('/observations?sessionId=s1')).data.hands).toEqual([{ ...hand, playedAt }]);
     expect((await request('/billing/status')).data.saved).toBe(used);
+  });
+});
+
+describe('Local Pro saved reports', () => {
+  const edit = body => request('/sessions', 'POST', body);
+  const index = async () => (await request('/sessions?list=1')).data.sessions;
+  const review = async () => (await request('/stats/review?session=session-0')).data.hands;
+  const makeBatch = async () => {
+    const rows = await review();
+    const items = buildReportItems(screenSession(rows).hands, null, false);
+    expect(items.length).toBeGreaterThan(2);
+    const session = { ...rows[0].replay.session, importedAt: new Date().toISOString() };
+    return { op: 'save', session, items, expected: items.length, offset: 0, final: true };
+  };
+
+  it('saves real screening and grading inputs independently of replays and reloads after archiving', async () => {
+    const batch = await makeBatch();
+    const { id } = batch.session;
+    expect((await edit({ op: 'archive', id })).status).toBe(409);
+    expect(await edit(batch)).toMatchObject({ status: 200, data: { complete: true, hands: batch.expected } });
+    expect((await edit({ op: 'rename', id, label: 'Long Friday' })).status).toBe(200);
+    expect((await edit(batch)).data.label).toBe('Long Friday');
+    const old = (await review()).find(r => !r.favorite);
+    expect((await edit({ op: 'archive', id, keepFavorites: true })).status).toBe(200);
+    expect((await review()).every(h => h.favorite)).toBe(true);
+    expect((await request('/stats/review?session=' + id + '&cursor=' + old.id)).status).toBe(409);
+    expect((await edit({ op: 'archive', id, keepFavorites: false })).status).toBe(200);
+    api = localAccount(file);
+    expect(await review()).toHaveLength(0);
+    expect((await index()).find(r => r.id === id)).toMatchObject({ hands: batch.expected, replays: 0, label: 'Long Friday' });
+    const data = (await request('/sessions?session=' + id)).data.items;
+    expect(data).toHaveLength(batch.expected);
+    expect(data.every(i => !i.replayId)).toBe(true);
+    expect((await request('/export?reports=1')).data.items).toEqual(data);
+    expect((await edit({ op: 'delete', id })).status).toBe(400);
+    expect((await edit({ op: 'delete', id, confirm: 'DELETE' })).status).toBe(200);
+    expect((await index()).some(r => r.id === id)).toBe(false);
+  });
+
+  it.each(['resetStats','deleteOpponent'])('archiving preserves saved observations and respects %s after partial sync', async op => {
+    const refs = ['a','b','c','d'].map(ch => ch.repeat(64));
+    const players = refs.map((ref,i) => ({ref,aliases:['P'+i],isSelf:i===1}));
+    const date = '2025-10-01T12:00:00.000Z', id = 'session-0';
+    const hands = [0,2,3].map(i => {
+      const replay = structuredClone(exampleReplay);
+      replay.setup.seats[0].name = 'P'+i;
+      replay.setup.seats[1].name = 'P1';
+      replay.session = {id,label:'Friday',playedAt:date};
+      replay.refs = [refs[i],refs[1]];
+      replay.observationKey = String(i).repeat(64);
+      return {id:'r'+i,handId:'hand-'+i,name:'Hand #'+i,createdAt:date,playedAt:date,isReplay:true,replay};
+    });
+    writeFileSync(file,JSON.stringify({hands}));
+    api = localAccount(file);
+    const before = await request('/players','POST',{op:'identify',players});
+    const batch = await makeBatch();
+    expect((await edit(batch)).status).toBe(200);
+    const saved = hands.slice(0,2).map(row => observationFor(row,id));
+    expect((await request('/observations','POST',{hands:saved})).data.added).toBe(2);
+    const { profiles } = (await request('/players','POST',{op,profileId:before.data.profiles[2].id})).data;
+    const names = async () => opponentProfiles(await review(),{
+      directory:profiles,archive:(await request('/observations')).data.hands,
+    }).map(p => p.name);
+    expect(await names()).toEqual(['P0','P3']);
+    expect((await edit({op:'archive',id,keepFavorites:false})).status).toBe(200);
+    api = localAccount(file);
+    expect(await names()).toEqual(['P0']);
+    expect(await index()).toMatchObject([{ hands:3,observations:2,replays:0 }]);
+  });
+
+  it('keeps the current report intact until all batches succeed and cancels stale uploads on delete', async () => {
+    const batch = await makeBatch();
+    expect((await edit(batch)).status).toBe(200);
+    const [one] = batch.items;
+    const baseline = (await request('/sessions')).data;
+    const attempt = { ...batch, expected: 2, uploadId: 'extend' };
+    const first = { ...attempt, final: false, items: [{ ...one, handId: 'extra' }] };
+    expect((await edit(first)).data.complete).toBe(false);
+    expect((await request('/sessions')).data).toEqual(baseline);
+    api = localAccount(file);
+    const final = { ...attempt, offset: 1, items: [one] };
+    const wrong = { ...one, stats: { ...one.stats, hero: one.stats.hero ? 0 : 1 } };
+    expect((await edit({ ...final, items: [wrong] })).status).toBe(409);
+    expect((await request('/sessions')).data).toEqual(baseline);
+    const separate = { ...batch, items: [{ ...one, handId: 'separate' }], expected: 1 };
+    expect((await edit(separate)).data.hands).toBe(batch.expected + 1);
+    expect((await request('/sessions')).data.items.some(h => h.handId === 'extra')).toBe(false);
+    const result = await edit(final);
+    expect(result.data).toMatchObject({ complete: true, hands: batch.expected + 2 });
+    expect((await edit(final)).data).toEqual(result.data);
+    const again = { ...first, uploadId: 'again' };
+    await edit(again);
+    await edit({ op: 'delete', id: batch.session.id, confirm: 'DELETE' });
+    expect((await edit({ ...final, uploadId: again.uploadId })).status).toBe(409);
+    expect((await request('/sessions')).data.items).toHaveLength(0);
+  });
+
+  it('resumes incomplete reports without duplicating results and rejects alternate seats', async () => {
+    const batch = await makeBatch();
+    const [one, ...rest] = batch.items;
+    batch.uploadId = 'multi';
+    const initial = { ...batch, items: [one], final: false };
+    expect((await edit(initial)).data).toMatchObject({ complete: false, hands: 1 });
+    expect((await edit(initial)).data).toMatchObject({ complete: false, hands: 1 });
+    api = localAccount(file);
+    expect((await request('/sessions')).data.items).toHaveLength(0);
+    expect((await index()).find(s => s.id === batch.session.id).legacy).toBe(true);
+    expect((await edit({ ...batch, offset: 2, items: rest.slice(1) })).status).toBe(409);
+    expect((await edit({ ...batch, offset: 1, items: rest })).data).toMatchObject({ complete: true, hands: batch.expected });
+    expect((await edit({ ...batch, uploadId: undefined, expected: 1, items: [{ ...one, stats: { ...one.stats, hero: one.stats.hero ? 0 : 1 } }] })).status).toBe(409);
+    expect((await edit({ op: 'check', handIds: [one.handId, 'not-saved'] })).data).toEqual({
+      existing: [one.handId], stored: [{ handId: one.handId, id: expect.any(String) }],
+    });
+    expect((await request('/sessions')).data.items).toHaveLength(batch.expected);
   });
 });

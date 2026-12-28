@@ -344,6 +344,7 @@ describe('Hand history Links tab', () => {
     await openDrawer();
     fireEvent.click(await screen.findByText('Links'));
     fireEvent.click(within(rowFor('Turn probe')).getByLabelText('Delete link'));
+    fireEvent.click(screen.getByText('Delete link'));
     expect(screen.queryByText('Turn probe')).toBeNull();
     await waitFor(() => expect(callsTo(`/api/share/${CODE}`, 'DELETE')).toHaveLength(1));
     expect(listCalls()).toHaveLength(1); // no rollback refetch
@@ -356,6 +357,7 @@ describe('Hand history Links tab', () => {
     await openDrawer();
     fireEvent.click(await screen.findByText('Links'));
     fireEvent.click(within(rowFor('Turn probe')).getByLabelText('Delete link'));
+    fireEvent.click(screen.getByText('Delete link'));
     expect(screen.queryByText('Turn probe')).toBeNull(); // optimistic
     expect(await screen.findByText('Could not delete')).toBeInTheDocument();
     expect(await screen.findByText('Turn probe')).toBeInTheDocument(); // restored by the refetch
@@ -369,6 +371,7 @@ describe('Hand history Links tab', () => {
     await openDrawer();
     fireEvent.click(await screen.findByText('Links'));
     fireEvent.click(within(rowFor('Turn probe')).getByLabelText('Delete link'));
+    fireEvent.click(screen.getByText('Delete link'));
     expect(screen.queryByText('Turn probe')).toBeNull();
     expect(screen.queryByText('Links')).toBeNull();
     expect(screen.getByRole('dialog', { name: 'Hand history' })).toBeInTheDocument();

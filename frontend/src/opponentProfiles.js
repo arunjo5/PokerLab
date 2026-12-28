@@ -1,5 +1,5 @@
 import { playedTime } from './historyDates.js';
-import { handFormat } from './handFormat.js';
+import { dealtCount, handFormat } from './handFormat.js';
 import { unitFor } from './reviewSession.js';
 import { byReference } from './playerDirectory.js';
 import { screenHand } from './handReview.js';
@@ -23,7 +23,7 @@ function sizeBucket(fraction) {
 function newProfile(name) {
   return {
     name, ...positionStats(), positions: new Map(), streets: [null, streetStats(), streetStats(), streetStats()],
-    sizes: sizeLabels.map(() => 0), sessions: new Set(), history: [], river: null,
+    sizes: sizeLabels.map(() => 0), sessions: new Set(), history: [], tables: new Map(), river: null,
   };
 }
 
@@ -55,13 +55,14 @@ function observations(replay) {
   const seats = setup.seats.map(() => ({
     vpip: false, pfr: false, chances: false, threeBet: false, preflop: 'No preflop action', streets: [null, {}, {}, {}],
   }));
-  let opens = 0, river = null, bettor = null;
+  let opens = 0, river = null, bettor = null, potPlayers = 0;
   for (const action of actions) {
     const { seat, street = 0, type } = action;
     const hand = seats[seat];
     if (state.street !== street) {
       bettor = null;
       while (state.street < street) E.advanceStreet(state);
+      potPlayers = E.activeCount(state);
       if (street === 3 && Number.isInteger(hero) && !state.folded[hero] && E.activeCount(state) === 2 && E.liveActorCount(state) === 2) {
         const other = state.folded.findIndex((out, i) => !out && i !== hero);
         const pot = state.pot / setup.bb;
@@ -84,6 +85,7 @@ function observations(replay) {
       hand.preflop = hand.pfr ? 'Raised' : hand.vpip ? 'Called' : type === 'check' ? 'Checked' : 'Folded';
     } else {
       const obs = hand.streets[street];
+      obs.players = potPlayers;
       if (state.toCall === 0 && (type === 'check' || type === 'bet')) {
         obs.open = type;
         if (type === 'bet' && state.pot > 0) obs.fraction = action.amount / state.pot;
@@ -101,27 +103,31 @@ function observations(replay) {
   return { seats, river };
 }
 
-function addHand(profile, row, hand, position, session) {
+function addHand(profile, hand) {
+  const { position, players, sessionId, river } = hand;
   if (!profile.positions.has(position)) profile.positions.set(position, positionStats());
-  for (const totals of [profile, profile.positions.get(position)]) {
+  if (!profile.tables.has(players)) profile.tables.set(players, positionStats());
+  for (const totals of [profile, profile.positions.get(position), profile.tables.get(players)]) {
     totals.hands++;
     for (const key of ['vpip', 'pfr', 'chances', 'threeBet']) if (hand[key]) totals[key]++;
   }
-  profile.sessions.add(session);
+  profile.sessions.add(sessionId);
+  if (river && (!profile.river || river.playedAt > profile.river.playedAt)) profile.river = river;
   for (let i = 1; i <= 3; i++) {
     const obs = hand.streets[i], counts = profile.streets[i];
-    if (obs.open) counts.betOpp++;
-    if (obs.open === 'bet') counts.bet++;
-    if (obs.response) {
-      counts.faced++;
-      counts[obs.response]++;
-    }
+    addDecision(counts, obs.open, obs.response);
     if (obs.fraction != null) profile.sizes[sizeBucket(obs.fraction)]++;
   }
-  profile.history.push({
-    id: row.id, name: handLabel(row.name), createdAt: row.createdAt, playedAt: playedTime(row),
-    session: row.replay?.session, position, ...hand,
-  });
+  profile.history.push(hand);
+}
+
+function addDecision(counts, open, response) {
+  if (open) counts.betOpp++;
+  if (open === 'bet') counts.bet++;
+  if (response) {
+    counts.faced++;
+    counts[response]++;
+  }
 }
 
 // Stable numeric encoding for the server. No hole cards, outcomes, action
@@ -132,7 +138,7 @@ const pre = ['No preflop action','Folded','Checked','Called','Raised'];
 export function observationFor(row, sessionId) {
   const { replay } = row;
   const format = handFormat(replay);
-  if (!format || !replay.refs || !replay.observationKey) return null;
+  if (!format || !replay.refs || !replay.observationKey || replay.hiddenOpponents?.length) return null;
   const indices = replay.setup.seats.flatMap((s,i) => playing(s) ? [i] : []);
   if (indices.some(i => !replay.refs[i]) || new Set(indices.map(i => replay.refs[i])).size !== indices.length) return null;
   const { seats } = observations(replay);
@@ -140,22 +146,50 @@ export function observationFor(row, sessionId) {
     handKey: replay.observationKey, sessionId, playedAt: playedTime(row), format, unit: unitFor(replay),
     seats: indices.map(i => {
       const h = seats[i];
-      const stats = [1, positions.indexOf(E.posLabel(replay.setup, i)) + 1, pre.indexOf(h.preflop),
+      const stats = [2, positions.indexOf(E.posLabel(replay.setup, i)) + 1, pre.indexOf(h.preflop),
         +h.vpip, +h.pfr, +h.chances, +h.threeBet];
       for (const street of h.streets.slice(1)) stats.push(
         actions.indexOf(street.open || ''), actions.indexOf(street.response || ''),
         Math.min(100000, Math.round((street.fraction || 0) * 10000)), indices.indexOf(street.bettor) + 1);
+      // Version 2 records how many players still contested the pot when
+      // each street started. This can differ from the starting table size.
+      for (const street of h.streets.slice(1)) stats.push(street.players || 0);
       return { ref: replay.refs[i], stats };
     }),
   };
 }
 
-function unpack(stats, self) {
-  if (stats.length !== 19 || stats[0] !== 1) return null;
+const encoded = stats => (stats.length === 19 && stats[0] === 1) || (stats.length === 22 && stats[0] === 2);
+
+// The solver and trainer need only river totals. Avoid materializing every
+// player's full street and hand histories for each table-size breakdown.
+export function archivedRivers(directory, archive) {
+  const profiles = new Map(), linked = byReference(directory), used = new Set();
+  for (const hand of archive) {
+    if (used.has(hand.handKey)) continue;
+    used.add(hand.handKey);
+    for (const { ref, stats } of hand.seats) {
+      const person = linked.get(ref);
+      if (!person || person.isSelf || !encoded(stats)) continue;
+      if (!profiles.has(person.id)) profiles.set(person.id, { name:person.name, key:person.id, hands:0, ...streetStats() });
+      const totals = profiles.get(person.id);
+      totals.hands++;
+      // Two pre-river streets follow the seven preflop fields.
+      addDecision(totals, actions[stats[15]], actions[stats[16]]);
+    }
+  }
+  return [...profiles.values()];
+}
+
+function unpack(stats, self, players) {
+  if (!encoded(stats)) return null;
   const streets = [null];
   for (let i = 7; i < 19; i += 4) {
     const response = actions[stats[i+1]] || undefined;
+    // Old multi-player observations do not establish a pot's size.
+    const remaining = stats[18 + streets.length];
     streets.push({ open: actions[stats[i]] || undefined, response,
+      players: remaining >= 2 && remaining <= players ? remaining : players === 2 && (stats[i] || response) ? 2 : null,
       fraction: stats[i+2] ? stats[i+2] / 10000 : undefined,
       against: response && stats[i+3] ? self.has(stats[i+3]-1) ? 'you' : 'others' : null });
   }
@@ -165,7 +199,7 @@ function unpack(stats, self) {
 
 export function opponentProfiles(rows, { directory = [], archive = [], wholeTable = false, free = false } = {}) {
   const profiles = new Map();
-  const origin = new Map(archive.map(row => [row.handKey, row.sessionId]));
+  const origin = new Map(archive.map(row => [row.handKey, row]));
   const ambiguous = ambiguousNames(rows);
   const linked = byReference(directory);
   const used = new Set();
@@ -188,11 +222,18 @@ export function opponentProfiles(rows, { directory = [], archive = [], wholeTabl
       if (used.has(replay.observationKey)) continue;
       used.add(replay.observationKey);
     }
-    const session = origin.get(replay.observationKey) || sessionKey({ session: replay.session, createdAt });
+    const archived = origin.get(replay.observationKey);
+    const session = archived?.sessionId || sessionKey({ session: replay.session, createdAt });
     const { seats, river } = observations(replay);
+    const players = dealtCount(replay);
     replay.setup.seats.forEach((seat, i) => {
       if ((mine && i === replay.hero) || !playing(seat)) return;
       const name = label(seat), ref = replay.refs?.[i];
+      // An explicit new import after Reset all may have recorded the same
+      // deal again. Only fresh archive counters can re-enable a hidden seat.
+      if (Array.isArray(replay.hiddenOpponents) && replay.hiddenOpponents.includes(i) &&
+          !archived?.seats.some(s => ref && s.ref === ref && encoded(s.stats))) return;
+      if (ref && archived?.seats.some(s => !s.ref) && !archived.seats.some(s => s.ref === ref)) return;
       if (!ref && (!name || /^(?:unknown|anonymous)$/i.test(name) || ambiguous.get(session)?.has(name))) return;
       const profile = get(ref, name);
       if (!profile) return;
@@ -202,12 +243,11 @@ export function opponentProfiles(rows, { directory = [], archive = [], wholeTabl
         if (s.response && s.bettor != null) s.against = (mine && replay.hero === s.bettor) ||
           linked.get(replay.refs?.[s.bettor])?.isSelf ? 'you' : 'others';
       }
-      addHand(profile, row, h, E.posLabel(replay.setup, i), session);
-      if (river?.other === i && (!profile.river || playedTime(row) > profile.river.playedAt)) {
-        profile.river = {
-          ...river, board: replay.board, chipsPerBb: replay.setup.bb, createdAt, playedAt: playedTime(row), name: handLabel(row.name),
-        };
-      }
+      const playedAt = playedTime(row) || archived?.playedAt, title = handLabel(row.name);
+      addHand(profile, { ...h, id: row.id, name: title, createdAt, playedAt, players, session: replay.session,
+        position: E.posLabel(replay.setup, i), sessionId: session, river: river?.other === i ? {
+          ...river, board: replay.board, chipsPerBb: replay.setup.bb, createdAt, playedAt, name: title,
+        } : null });
     });
   }
   for (const row of archive) {
@@ -215,18 +255,48 @@ export function opponentProfiles(rows, { directory = [], archive = [], wholeTabl
     used.add(row.handKey);
     const self = new Set(row.seats.flatMap(({ ref }, i) => linked.get(ref)?.isSelf ? [i] : []));
     for (const { ref, stats } of row.seats) {
-      const hand = unpack(stats, self);
+      const hand = unpack(stats, self, row.seats.length);
       if (!hand || !linked.has(ref)) continue;
       const profile = get(ref);
       if (!profile) continue;
       hand.archived = true;
       hand.shared = self.size > 0;
-      addHand(profile, { id: row.handKey, name: 'Table observation', playedAt: row.playedAt }, hand, hand.position, row.sessionId);
+      addHand(profile, { ...hand, id: row.handKey, name: 'Table observation', playedAt: row.playedAt,
+        players: row.seats.length, sessionId: row.sessionId });
     }
   }
   const result = [...profiles.values()].sort((a,b) => b.hands - a.hands || a.name.localeCompare(b.name));
   return free ? result.sort((a,b) => Number(b.tracked) - Number(a.tracked)).slice(0,3) : result;
 }
+
+// Rebuild every denominator from the selected hands. In particular, a
+// filtered model must never inherit the board of a different river spot.
+export function scopeProfile(profile, { position, players, recent, pot } = {}) {
+  if (!position && !players && !recent && !pot) return profile;
+  const scoped = { ...newProfile(profile.name), key: profile.key };
+  let sample = profile.history;
+  if (players) sample = sample.filter(h => h.players === Number(players));
+  if (position) sample = sample.filter(h => h.position === position);
+  if (recent) sample = sample.filter(h => h.playedAt).sort((a,b) => b.playedAt.localeCompare(a.playedAt)).slice(0,Number(recent));
+  if (pot) sample = sample.filter(h => {
+    const river = h.streets[3];
+    return (river.open || river.response) && (pot === 'heads-up' ? river.players === 2 : river.players > 2);
+  });
+  for (const hand of sample) addHand(scoped, hand);
+  scoped.scope = { ...profile.scope, ...(position && { position }), ...(recent && { recent }), ...(pot && { pot }) };
+  return scoped;
+}
+
+export function readContext(profile, direct = false) {
+  const { position, recent, pot } = profile.scope || {};
+  const tables = [...profile.tables.keys()].sort((a,b) => a-b);
+  const format = tables.length === 1 ? (tables[0] === 2 ? 'Heads-up game' : tables[0] + '-handed')
+    : tables.length > 1 ? 'Mixed table sizes' : '';
+  return [format, position, recent && 'Last ' + recent + ' dated hands',
+    pot && (pot === 'heads-up' ? 'Heads-up rivers' : 'Multiway rivers'), direct && 'Against your bets'].filter(Boolean).join(' · ');
+}
+
+export const readConfidence = n => n < 12 ? 'Low' : n < 50 ? 'Moderate' : 'Higher';
 
 export function profileTrends(profile) {
   const sample = profile.history.filter(h => h.playedAt).sort((a,b) => a.playedAt.localeCompare(b.playedAt));
@@ -244,17 +314,20 @@ export function profileTrends(profile) {
 }
 
 export function profileDraft(profile, againstYou = false) {
-  const { river, name, hands, streets } = profile;
+  const { name, hands, streets } = profile;
+  let river = profile.river;
   let counts = streets[3];
   if (againstYou) {
     // Only observed responses to our own opening bets are attributable.
     // Leave the opening-bet model at equilibrium for this narrower sample.
     counts = streetStats();
+    river = null;
     for (const hand of profile.history) {
       const s = hand.streets[3];
       if (s.against !== 'you' || !s.response) continue;
       counts.faced++;
       counts[s.response]++;
+      if (hand.river && (!river || hand.playedAt > river.playedAt)) river = hand.river;
     }
   }
   if (!counts.betOpp && !counts.faced) return null;
@@ -270,7 +343,8 @@ export function profileDraft(profile, againstYou = false) {
     oopSide: { kind: 'range', keys: oopKeys }, ipSide: { kind: 'range', keys: ipKeys },
     exploit: {
       mode: 'exploit', villain: river?.villain ?? 'IP',
-      source: { kind: 'opponent', profile: true, name, obs: { name, hands, ...counts } },
+      source: { kind: 'opponent', profile: true, name, context: readContext(profile, againstYou),
+        example: river?.name, obs: { name, hands, ...counts } },
       custom: { bet: 50, fold: 50, raise: 8 },
     },
   };
@@ -278,8 +352,8 @@ export function profileDraft(profile, againstYou = false) {
 
 // Study prompts use opportunity counts rather than total hands. These cutoffs
 // only choose examples to investigate, never a baseline for optimal play.
-export function studyIdea(profile) {
-  const { faced, fold, call, bet, betOpp } = profile.streets[3];
+export function studyIdea(profile, direct = null) {
+  const { faced, fold, call, bet, betOpp } = direct || profile.streets[3];
   if (faced >= 12 && fold / faced >= .6) {
     return { filter: 'response', text: `Folded to ${fold} of ${faced} river bets. Compare small and large bluffs against this fold rate in the solver.` };
   }
@@ -292,7 +366,7 @@ export function studyIdea(profile) {
   if (betOpp >= 12 && bet / betOpp <= .3) {
     return { filter: 'open', text: `Checked ${betOpp - bet} of ${betOpp} unopened rivers. Compare leading for value with checking to induce a bet.` };
   }
-  if (profile.hands >= 30 && profile.vpip - profile.pfr >= .2 * profile.hands) {
+  if (!direct && !profile.scope?.pot && profile.hands >= 30 && profile.vpip - profile.pfr >= .2 * profile.hands) {
     return { filter: 'passive', text: `Called without raising preflop in ${profile.vpip - profile.pfr} of ${profile.hands} hands. Review opportunities to isolate in position.` };
   }
   return {

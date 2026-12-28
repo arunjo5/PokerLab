@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { ConfirmDialog } from './ConfirmDialog.jsx';
+import { useMemo, useState } from 'react';
 import { RefreshCw, Upload } from 'lucide-react';
 import { AnalyticsNav } from './Site.jsx';
 import { Bankroll } from './Bankroll.jsx';
@@ -7,34 +8,14 @@ import { ledgerWrite, useLedgers } from './ledgerData.js';
 import './ledgerPanel.css';
 
 function RemoveEntry({ record, close, removed }) {
-  const dialog = useRef(null);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    const el = dialog.current;
-    el.showModal?.();
-    return () => el.close?.();
-  }, []);
   async function remove() {
-    if (busy) return;
-    setBusy(true);
     const result = await ledgerWrite('DELETE', { key: record.key, version: record.updatedAt });
-    if (result.ok && result.deleted) removed();
-    else {
-      setError(result.error || 'Couldn’t confirm removal.');
-      setBusy(false);
-    }
+    if (!result.ok || !result.deleted) throw new Error(result.error || 'Couldn’t confirm removal.');
+    removed();
   }
-  return <dialog className="lp-dialog" ref={dialog} aria-labelledby="lp-remove-title"
-    onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
-    <h2 id="lp-remove-title">Remove {record.label}?</h2>
-    <p>This removes the ledger and its results from your bankroll. Your saved hands stay in the library.</p>
-    {error && <p role="alert">{error}</p>}
-    <div className="lp-actions">
-      <button className="btn" onClick={close} disabled={busy}>Cancel</button>
-      <button className="btn lp-remove" onClick={remove} disabled={busy}>{busy ? 'Removing…' : 'Remove ledger'}</button>
-    </div>
-  </dialog>;
+  return <ConfirmDialog title={`Remove ${record.label}?`} action="Remove ledger" onCancel={close} onConfirm={remove}>
+    This removes the ledger and its results from your bankroll. Your saved hands stay in the library.
+  </ConfirmDialog>;
 }
 
 export default function BankrollView({ header, pro, draft, clearDraft, navigate, onImport, onReview, temporary }) {

@@ -179,8 +179,8 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
     const result = await post({ op: 'remove', key: item.key }, signal);
     if (signal.aborted) return;
     end(signal);
-    if (result.ok) load();
-    else setError({ message: result.error, retry: () => remove(item) });
+    if (!result.ok) throw new Error(result.error || 'Could not remove this spot.');
+    load();
   }
 
   const busy = !!activity || loading;
@@ -230,7 +230,7 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
         {['history', 'bank'].includes(page) && pro && data.nextCursor &&
           <button className="btn tr-load" disabled={busy} onClick={() => load(data.nextCursor)}>Load more</button>}
         {page === 'report' && report && <Report {...report} pro={pro} home={back} mistakes={() => go('bank')}
-          due={bank.some(item => item.due <= new Date().toISOString())}
+          due={bank.some(item => !item.archived && item.due <= new Date().toISOString())}
           next={() => report.summary.mode === 'personal' ? personal() : go('practice', ['daily', 'mistakes'].includes(report.summary.mode) ? mode : report.summary.mode)}/>}
       </>}
       {play && data && !finishing && <Play run={run} pro={pro} onSolver={onSolver} changeRun={changeRun}

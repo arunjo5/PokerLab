@@ -31,7 +31,7 @@ export const newestPlayed = [
 // matching keys. Public archives should not link pseudonyms across tables.
 export function publicHand<T extends { replay?: unknown; handId?: unknown }>(row: T) {
   if (!row.replay || typeof row.replay !== 'object' || Array.isArray(row.replay)) return row
-  const { refs: _refs, observationKey: _key, ...replay } = row.replay as Record<string, unknown>
+  const { refs: _refs, observationKey: _key, hiddenOpponents: _hidden, ...replay } = row.replay as Record<string, unknown>
   const synthetic = typeof _key === 'string' && row.handId === 'pn:' + _key
   return { ...row, ...(synthetic && { handId: null }), replay }
 }
@@ -86,18 +86,22 @@ export function profileNames(profiles: Directory) {
 type NamedReplay = {
   setup?: { seats?: { name?: string }[] }
   refs?: (string | null)[]
+  hiddenOpponents?: number[]
   stats?: { opp?: Record<string, number[]> }
 }
 export function namedHand<T extends { replay?: unknown; playerNames?: unknown }>(row: T, names: Map<string, string>): T {
   const replay = row.replay as NamedReplay | null
   const seats = replay?.setup?.seats
   const refs = replay?.refs
-  if (!replay || !names.size || !Array.isArray(seats) || !Array.isArray(refs) || seats.length !== refs.length) return row
+  const hidden = new Set(Array.isArray(replay?.hiddenOpponents) ? replay.hiddenOpponents : [])
+  const mappedRefs = names.size && Array.isArray(refs) && seats?.length === refs.length ? refs : []
+  if (!replay || !Array.isArray(seats) || (!mappedRefs.length && !hidden.size)) return row
   const labels = new Map<string, string | null>()
   const mapped = seats.map((seat, i) => {
-    const name = names.get(refs[i] ?? '')
+    const name = names.get(mappedRefs[i] ?? '')
     const key = typeof seat?.name === 'string' ? seat.name.trim().slice(0, 40) : ''
-    if (key) labels.set(key, labels.has(key) ? null : name?.slice(0, 40) ?? key)
+    if (key) labels.set(key, labels.has(key) || hidden.has(i) ? null : name?.slice(0, 40) ?? key)
+    if (name && hidden.has(i)) labels.set(name.slice(0, 40), null)
     return name && seat ? { ...seat, name } : seat
   })
   const data = { ...replay, setup: { ...replay.setup, seats: mapped } }
@@ -105,10 +109,12 @@ export function namedHand<T extends { replay?: unknown; playerNames?: unknown }>
   if (rates && typeof rates === 'object' && !Array.isArray(rates)) {
     // An old per-name aggregate cannot be reliably attributed if two seats
     // shared a single name. Omit that bucket rather than guessing.
-    const opp = Object.fromEntries(Object.entries(rates).flatMap(([key, values]) =>
+    // A backfill computed before a reset could arrive after it. Never
+    // expose a hidden seat's rates even if those counters were stale.
+    const opp = hidden.size === seats.length ? {} : Object.fromEntries(Object.entries(rates).flatMap(([key, values]) =>
       labels.get(key) === null ? [] : [[labels.get(key) ?? key, values]]))
     data.stats = { ...replay?.stats, opp }
   }
-  const playerNames = Array.isArray(row.playerNames) ? row.playerNames.map((v, i) => names.get(refs[i] ?? '') ?? v) : row.playerNames
+  const playerNames = Array.isArray(row.playerNames) ? row.playerNames.map((v, i) => names.get(mappedRefs[i] ?? '') ?? v) : row.playerNames
   return { ...row, replay: data, playerNames }
 }

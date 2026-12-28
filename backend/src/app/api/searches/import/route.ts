@@ -1,3 +1,5 @@
+import { linkReplays } from '@/lib/sessionStore'
+import { SessionError } from '@/lib/sessionData'
 import { NextRequest, NextResponse } from 'next/server'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
@@ -121,7 +123,7 @@ async function saveSessionRows(userId: string, rows: Prisma.SearchCreateManyInpu
         }
         if (existing.length) await restoreMetadata(tx, userId, rows.filter(r => ids.has(r.handId ?? null)))
         const inserted = pending.length
-          ? await tx.search.createManyAndReturn({ data: pending, select })
+          ? await tx.search.createManyAndReturn({ data: await linkReplays(tx, userId, pending), select })
           : []
         const added = new Map(inserted.map(row => [row.handId, row.id]))
         const stored = Array.from(handIds, handId => ({
@@ -132,6 +134,7 @@ async function saveSessionRows(userId: string, rows: Prisma.SearchCreateManyInpu
         })
       }, { isolationLevel: 'Serializable' })
     } catch (error) {
+      if (error instanceof SessionError) return NextResponse.json({ error: error.message, code: 'session_conflict' }, { status: error.status })
       // A competing insert can surface as a serialization or unique-key conflict.
       const code = (error as { code?: string })?.code
       if (code !== 'P2034' && code !== 'P2002') throw error

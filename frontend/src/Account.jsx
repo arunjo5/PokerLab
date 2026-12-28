@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { Download, KeyRound, Settings, ChevronDown } from 'lucide-react';
+import { fetchBatch } from './api.js';
 import { RouteLink } from './Site.jsx';
 
 export async function recoveryRequest(fields) {
@@ -58,20 +59,43 @@ function RecoveryKey() {
 export function ExportHands() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const active = useRef();
+  React.useEffect(() => () => active.current?.abort(), []);
   async function download() {
+    active.current = new AbortController();
+    const { signal } = active.current;
+    const options = { credentials: 'include', cache: 'no-store', retryLimit: 2, signal };
     setBusy(true);
     setError(false);
     try {
-      const exportRows = [];
+      const exportRows = [], reports = [], seen = new Set();
+      let history = false;
       let cursor = null;
       do {
-        const res = await fetch('/api/export' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), { credentials: 'include', cache: 'no-store' });
+        const params = [history && 'limit=500', cursor && 'cursor=' + encodeURIComponent(cursor)].filter(Boolean).join('&');
+        const res = await fetchBatch('/api/export' + (params ? '?' + params : ''), options);
         if (!res.ok) throw new Error();
         const data = await res.json();
+        history ||= !!data.sessionHistory;
         exportRows.push(...data.hands);
         cursor = data.nextCursor;
+        if (cursor && seen.has(cursor)) throw new Error();
+        seen.add(cursor);
       } while (cursor);
-      const url = URL.createObjectURL(new Blob([JSON.stringify({ hands: exportRows })], { type: 'application/json' }));
+      if (history) {
+        seen.clear();
+        do {
+          const res = await fetchBatch('/api/export?reports=1' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), options);
+          if (!res.ok) throw new Error();
+          const page = await res.json();
+          reports.push(...page.items);
+          cursor = page.nextCursor;
+          if (cursor && seen.has(cursor)) throw new Error();
+          seen.add(cursor);
+        } while (cursor);
+      }
+      signal.throwIfAborted();
+      const url = URL.createObjectURL(new Blob([JSON.stringify({ hands: exportRows, ...(history && { reports }) })], { type: 'application/json' }));
       const link = document.createElement('a');
       link.href = url;
       link.download = 'pokerlab-hands.json';
@@ -95,7 +119,7 @@ export function Account({ user, plan, navigate, manage, signOut, toggle, theme }
     </div>
     {!user.isFixture && (pro && plan.hasCustomer ? <button className="btn" onClick={manage}><Settings size={16}/>Manage subscription</button> :
       <RouteLink className="btn" to="plans" navigate={navigate}>Compare plans</RouteLink>)}</div>
-    <div className="account-row"><div><h2>Hand history</h2><p>{plan.saved?.toLocaleString()} of {plan.saveCap?.toLocaleString()} hands saved. Download a JSON copy including names and known cards.</p></div><ExportHands/></div>
+    <div className="account-row"><div><h2>Hand history</h2><p>{plan.saved?.toLocaleString()} of {plan.saveCap?.toLocaleString()} hands saved. Download a JSON copy including session statistics, names and known cards.</p></div><ExportHands/></div>
     <div className="account-row"><div><h2>Appearance</h2><p>Using the {theme} theme on this device.</p></div><button className="btn" onClick={toggle}>Use {theme === 'dark' ? 'light' : 'dark'} theme</button></div>
     {!user.isFixture && user.email && !user.email.includes('@') && <RecoveryKey/>}
     <button className="btn btn-danger" onClick={signOut}>Sign out</button>

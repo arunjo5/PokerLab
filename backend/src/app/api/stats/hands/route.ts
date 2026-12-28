@@ -1,3 +1,4 @@
+import { staleReview } from '@/lib/sessionData'
 import { canonicalRows } from '@/lib/playerStore'
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
@@ -8,7 +9,7 @@ import { validRef } from '@/lib/players'
 import { getPlan } from '@/lib/plan'
 import { STATS_VERSION } from '@/lib/stats'
 
-const PAGE = 100
+export const dynamic = 'force-dynamic'
 
 // imported hands for the stats page: stored stats when current, plus the full replay
 // when a row still needs analysing (missing or older stats; the client backfills)
@@ -25,21 +26,28 @@ export async function GET(request: NextRequest) {
     }
     const { plan } = await getPlan(userId)
 
-    const cursor = request?.url ? new URL(request.url).searchParams.get('cursor') : null
+    const params = request?.url ? new URL(request.url).searchParams : null
+    const cursor = params?.get('cursor')
+    const pageSize = params?.get('limit') === '500' ? 500 : 100
     const rows = await prisma.search.findMany({
       where: { userId, isReplay: true },
       orderBy: newestPlayed,
-      take: PAGE + 1,
+      take: pageSize + 1,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      select: { id: true, name: true, createdAt: true, playedAt: true, replay: true },
+      select: { id: true, handId: true, name: true, createdAt: true, playedAt: true, replay: true },
     })
-    const page = await canonicalRows(rows.slice(0, PAGE), userId)
-    const hands = page.map((r) => {
+    if (cursor && !rows.length && !await prisma.search.findFirst({ where: { userId, id: cursor, isReplay: true }, select: { id: true } })) {
+      return NextResponse.json({ error: staleReview }, { status: 409 })
+    }
+    const page = await canonicalRows(rows.slice(0, pageSize), userId)
+    const hands = []
+    let bytes = 0
+    for (const r of page) {
       const rep = r.replay && typeof r.replay === 'object' && !Array.isArray(r.replay) ? (r.replay as Record<string, unknown>) : null
       const stats = rep && rep.stats && typeof rep.stats === 'object' ? (rep.stats as Record<string, unknown>) : null
       const current = !!stats && typeof stats.v === 'number' && stats.v >= STATS_VERSION
-      return {
-        id: r.id,
+      const hand = {
+        id: r.id, handId: r.handId,
         name: r.name,
         ...(plan === 'pro' && validRef(rep?.observationKey) && { observationKey: rep.observationKey }),
         createdAt: r.createdAt, importedAt: r.createdAt, playedAt: r.playedAt ?? null,
@@ -50,8 +58,11 @@ export async function GET(request: NextRequest) {
         replay: current ? undefined : plan === 'pro' || !rep ? rep :
           Object.fromEntries(Object.entries(rep).filter(([k]) => !['stats', 'opp'].includes(k))),
       }
-    })
-    return NextResponse.json({ hands, nextCursor: rows.length > PAGE ? page[page.length - 1].id : null })
+      bytes += Buffer.byteLength(JSON.stringify(hand))
+      if (bytes > 3_500_000 && hands.length) break
+      hands.push(hand)
+    }
+    return NextResponse.json({ sessionHistory: true, hands, nextCursor: rows.length > hands.length ? hands[hands.length - 1].id : null })
   } catch (error) {
     console.error('Error listing stats hands:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

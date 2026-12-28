@@ -17,8 +17,37 @@ export function byReference(profiles) {
   return new Map(profiles.flatMap(p => p.refs.map(r => [r.ref, p])));
 }
 
+// Review may still hold the same table in memory when a player is reset
+// from Analytics. Keep its decisions and unsaved hands, but prevent that
+// view (including a retry or later replay save) from rebuilding old reads.
+export function resetImportedOpponents(current, affected, directory) {
+  const { scan } = current;
+  const masked = new Map();
+  function hide(row) {
+    if (!row.replay) return row;
+    const replay = row.replay;
+    if (!masked.has(replay)) {
+      const hidden = new Set(replay.hiddenOpponents || []);
+      replay.setup.seats.forEach((_,i) => {
+        if (!affected || affected.has(replay.refs?.[i])) hidden.add(i);
+      });
+      masked.set(replay, hidden.size ? { ...replay, hiddenOpponents:[...hidden] } : replay);
+    }
+    return { ...row, replay:masked.get(replay) };
+  }
+  const report = scan.report && { ...scan.report, hands:scan.report.hands.map(hide), ranked:scan.report.ranked.map(hide) };
+  const people = scan.people?.filter(p => p.isSelf || (affected && !affected.has(p.ref)));
+  const kept = new Set(people?.map(p => p.ref));
+  const sameHand = scan.sameHand?.map(hand => hand.filter(ref => kept.has(ref)));
+  const saveIssue = current.saveIssue && { ...current.saveIssue,
+    options:{ ...current.saveIssue.options, selection:current.saveIssue.options.selection.map(hide) } };
+  const failure = current.failure && { ...current.failure, failed:current.failure.failed.map(hide) };
+  return { directory, saveIssue, failure, scan:{ ...scan, people, sameHand, report,
+    rows:scan.rows.map(hide), table:scan.table?.map(hide) } };
+}
+
 export async function directoryRequest(body, signal) {
-  const response = await apiCall('/api/players', { signal, ...(body && { method: 'POST', ...jsonBody(body) }) });
+  const response = await apiCall('/api/players', { signal, retryLimit: signal ? 2 : 0, ...(body && { method: 'POST', ...jsonBody(body) }) });
   if (!response.ok || !Array.isArray(response.profiles)) throw new Error(response.error || 'Could not load player profiles.');
   return response;
 }
@@ -133,7 +162,9 @@ export async function loadObservations(signal, session) {
     if (cursor) params.set('cursor', cursor);
     const r = await apiCall('/api/observations' + (params.size ? '?' + params : ''), { signal });
     if (!r.ok || !Array.isArray(r.hands)) throw new Error(r.error || 'Could not read table observations.');
-    hands.push(...r.hands);
+    // Overlapping imports share one physical row. In a session view every
+    // returned hand belongs to this session, even when another saw it first.
+    hands.push(...(session ? r.hands.map(row => ({ ...row, sessionId:session })) : r.hands));
     cursor = r.nextCursor;
     if (cursor && seen.has(cursor)) throw new Error('Could not finish loading table observations.');
     seen.add(cursor);

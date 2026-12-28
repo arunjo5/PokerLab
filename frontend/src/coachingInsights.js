@@ -75,6 +75,7 @@ function bucket() {
 }
 
 function record(group, hit, hand, frame, action, practiceOnly) {
+  if (group.capture) return group.capture(hit, frame, action);
   group.sample++;
   if (hand.day) {
     const day = group.byDay.get(hand.day) || { sample: 0, hits: 0 };
@@ -87,7 +88,7 @@ function record(group, hit, hand, frame, action, practiceOnly) {
   if (hand.pos === 'SB') group.sb++;
   if (!practiceOnly && group.examples.length < maxExamples) {
     const { id, label, pos, key } = hand;
-    group.examples.push({ id, label, pos, key, frame, action });
+    group.examples.push({ id, label, pos, key, frame, action, ...(hand.archived && { archived: true }) });
   }
 }
 
@@ -261,17 +262,24 @@ function add(t, hand, flop, sd, paid) {
 
 function collect(performance, row, hand, pro) {
   const { replay, createdAt } = row;
-  const { hero, won, actions, session, board = [] } = replay;
-  const folded = hand.decisions.find(d => d.type === 'fold');
-  const flop = board.length >= 3 && folded?.street !== 0;
-  const sd = board.length === 5 && !folded && hand.seats - actions.filter(a => a.type === 'fold').length >= 2;
-  const paid = won?.[hero] > 0;
+  const { hero, won, actions, board = [] } = replay || {};
+  const session = row.session || replay?.session;
+  const folded = hand.decisions?.find(d => d.type === 'fold');
+  const flop = hand.counts ? hand.flop : board.length >= 3 && folded?.street !== 0;
+  const sd = hand.counts ? hand.sd : board.length === 5 && !folded && hand.seats - actions.filter(a => a.type === 'fold').length >= 2;
+  const paid = hand.counts ? hand.wsd : won?.[hero] > 0;
   add(performance.total, hand, flop, sd, paid);
   if (hand.day) {
     if (!performance.days.has(hand.day)) performance.days.set(hand.day, totals());
     add(performance.days.get(hand.day), hand, flop, sd, paid);
   }
-  for (const d of hand.decisions) {
+  if (hand.counts) {
+    performance.aggression.forEach((street, i) => {
+      street.decisions += hand.counts[i];
+      street.aggressive += hand.aggressive[i];
+    });
+  }
+  for (const d of hand.decisions || []) {
     const street = performance.aggression[d.street];
     street.decisions++;
     if (d.type === 'raise' || d.type === 'bet') street.aggressive++;
@@ -295,7 +303,7 @@ function collect(performance, row, hand, pro) {
   add(performance.positions.get(hand.pos), hand, flop, sd, paid);
   if (hand.key) {
     performance.holdings.push({
-      key: hand.key, id: hand.id, label: hand.label, pos: hand.pos, netBb: hand.netBb,
+      ...(hand.archived && { archived: true }), key: hand.key, id: hand.id, label: hand.label, pos: hand.pos, netBb: hand.netBb,
     });
   }
 }
@@ -340,6 +348,36 @@ function preflopRates(hand, replay) {
   }
 }
 
+// Each rule needs one opportunity and its outcome. Save only those facts,
+// positional totals and the holding class, without a board or an action log.
+export function coachingFacts(hand, stats) {
+  const { samples, sizing } = newSample(stats.format);
+  const facts = [], counts = [0, 0, 0, 0], aggressive = [0, 0, 0, 0];
+  function capture(group, id) {
+    group.capture = (hit, frame, action) => facts.push([id, +hit, frame, hit ? action : null]);
+  }
+  for (const [id, group] of Object.entries(samples)) capture(group, id);
+  sizing.forEach(({ small, large }, i) => {
+    capture(small, i * 2);
+    capture(large, i * 2 + 1);
+  });
+  for (const d of hand.decisions) {
+    counts[d.street]++;
+    if (d.type === 'raise' || d.type === 'bet') aggressive[d.street]++;
+  }
+  const key = hand.seat.cards?.length === 2 ? cardsToKey(...hand.seat.cards) : null;
+  observe(samples, sizing, { ...hand, seats: stats.players, pos: stats.pos, key }, hand.replay);
+  return [1, key, +(hand.net == null), counts, aggressive, facts];
+}
+
+function fromHistory(row) {
+  const [, key, unknown, counts, aggressive, facts] = row.insight;
+  const { stats } = row;
+  return { ...stats, pos: stats.pos || 'Unknown', id: row.id, label: handLabel(row.name),
+    key, counts, aggressive, facts, archived: row.archived, seats: stats.players,
+    netBb: unknown || !stats.bb ? null : stats.net / stats.bb };
+}
+
 export function analyzeCoaching(rows, { pro = false, practiceOnly = false, sessionReport = false } = {}) {
   const formats = new Map();
   const performance = {
@@ -349,18 +387,24 @@ export function analyzeCoaching(rows, { pro = false, practiceOnly = false, sessi
   let hands = 0;
   const items = [];
   for (const row of rows) {
-    const hand = row && readHand(row);
+    const hand = row?.insight?.[0] === 1 ? fromHistory(row) : row && readHand(row);
     if (!hand) continue;
     hands++;
     if (!formats.has(hand.format)) formats.set(hand.format, newSample(hand.format));
     const { samples, sizing } = formats.get(hand.format);
     if (pro && !sessionReport) hand.day = playedTime(row)?.slice(0, 10);
-    observe(samples, sizing, hand, row.replay, practiceOnly);
+    if (hand.facts) {
+      for (const [id, hit, frame, action] of hand.facts) {
+        const group = typeof id === 'number' ? sizing[id >> 1]?.[id % 2 ? 'large' : 'small'] :
+          Object.hasOwn(samples, id) && samples[id];
+        if (group) record(group, hit, hand, frame, action, practiceOnly);
+      }
+    } else observe(samples, sizing, hand, row.replay, practiceOnly);
     if (sessionReport) {
-      const stats = analyzeHand(row.replay);
+      const stats = row.insight ? row.stats : analyzeHand(row.replay);
       if (stats) items.push({ stats });
     } else if (!practiceOnly) {
-      preflopRates(hand, row.replay);
+      if (!hand.facts) preflopRates(hand, row.replay);
       collect(performance, row, hand, pro);
     } else if (hand.day) {
       if (!performance.days.has(hand.day)) performance.days.set(hand.day, totals());

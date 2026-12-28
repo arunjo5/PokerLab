@@ -12,6 +12,8 @@ import { sampleHand } from './sampleHand.js';
 import { useAuth } from './AuthContext.jsx';
 import { useFlash } from './hooks.js';
 import { historyHero } from './handFormat.js';
+import { ConfirmDialog } from './ConfirmDialog.jsx';
+import { SessionsLibrary } from './SessionsLibrary.jsx';
 import { HistoryDrawer } from './HistoryDrawer.jsx';
 import { ShareModal } from './ShareModal.jsx';
 import { UploadModal } from './UploadModal.jsx';
@@ -160,7 +162,10 @@ export default function App() {
   const playerCache = useRef(null);
   const practiceImport = useRef(false);
   const [reviewOrigin, setReviewOrigin] = useState(null);
-  const [reviewSelection, setReviewSelection] = useState({});
+  const [reviewSelection, setReviewSelection] = useState(() => {
+    const session = window.history.state?.reportId;
+    return session && view === 'review' ? { session, saved: true, section: 'report' } : {};
+  });
   const [replayHand, setReplayHand] = useState(null);
   function loadReplay(hand) {
     setReviewOrigin(null);
@@ -171,6 +176,7 @@ export default function App() {
   const [showShare, setShowShare] = useState(false);
   const [shareUrl, setShareUrl] = useState('');
   const [sharedToast, flashShared] = useFlash(3600, false);
+  const [replaceReview, setReplaceReview] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [importToast, flashImport, setImportToast] = useFlash(3200);
 
@@ -190,6 +196,16 @@ export default function App() {
   const overCap = user && plan.saved > plan.saveCap;
   const previousOwner = useRef(null);
   const { start: startReview, close: closeReview, temporary } = useSessionImport(plan, onSaved);
+  // Keep only a saved report reference in this tab's history entry. Never
+  // write a temporary log, the player's name or the ledger into the URL.
+  useEffect(() => {
+    if (view !== 'review') return;
+    const reportId = reviewSelection.saved ? reviewSelection.session :
+      reviewSelection.session === temporary?.session.id ? temporary?.receipt?.session?.id : null;
+    if ((window.history.state?.reportId || null) !== (reportId || null)) {
+      window.history.replaceState({ ...window.history.state, reportId: reportId || null }, '');
+    }
+  }, [view, reviewSelection, temporary?.receipt?.session?.id, temporary?.session.id]);
   // Discard reads from an older session or a superseded history refresh.
   const historyVersion = useRef(0);
   const resumed = useRef(false);
@@ -246,7 +262,7 @@ export default function App() {
       savedImports.current = playerCache.current = null;
       invalidateStatsHands();
       setReplayHand(null); setHistory([]); setHistoryCursor(null); setLinks(null);
-      setShowHistory(false); setUploadOpen(false); setShowShare(false);
+      setShowHistory(false); setReplaceReview(false); setUploadOpen(false); setShowShare(false);
       historyLoadedRef.current = limitShownRef.current = false;
       historyInflightRef.current = currentSnapshotRef.current = lastSavedScenarioRef.current = null;
       setPlayers(Array(9).fill(null)); setBoard([]); setPlayerNames(Array(9).fill(null));
@@ -707,11 +723,13 @@ export default function App() {
 
   function openUpload() {
     if (!user) { setImportAfterLogin(true); signIn(); return; }
-    if (temporary?.progress) {
+    if (temporary?.progress || temporary?.sync?.done != null) {
       openReview(temporary.session.id);
       return;
     }
-    setUploadOpen(true);
+    if (temporary && !temporary.receipt?.complete && temporary.stored.size < temporary.scan.rows.length &&
+        !(temporary.scan.observe && temporary.directory)) setReplaceReview(true);
+    else setUploadOpen(true);
   }
 
   function startPractice(source) {
@@ -757,6 +775,12 @@ export default function App() {
     invalidateStatsHands();
     refreshHistory();
     refreshPlan();
+    if (result.report) {
+      playerCache.current = null;
+      savedImports.current = null;
+      if (result.limit) noteLimit(result);
+      return;
+    }
     if (result.error) return;
     const duplicates = [...result.stored.values()].filter(row => row.duplicate).length;
     const saved = result.stored.size - duplicates;
@@ -1130,6 +1154,23 @@ export default function App() {
     <HistoryDrawer
       open={inline || showHistory}
       inline={inline}
+      sessions={inline && <SessionsLibrary key={accountId} onImport={openUpload} onReview={session => {
+        setReviewSelection({ session, saved: true, section: 'report' });
+        setView('review');
+      }} onChange={change => {
+        if (previousOwner.current !== accountId) return;
+        if (temporary?.receipt?.session?.id === change.id || temporary?.session.id === change.id) {
+          if (change.op === 'rename') temporary.rename(change.label);
+          else {
+            discardTemporaryPractice();
+            closeReview();
+          }
+        }
+        playerCache.current = savedImports.current = null;
+        invalidateStatsHands();
+        refreshHistory();
+        refreshPlan();
+      }}/>}
       onImport={openUpload}
       onClose={() => setShowHistory(false)}
       history={history}
@@ -1161,6 +1202,11 @@ export default function App() {
       {showHistory && view !== 'library' && historyPanel()}
       {overCap && view !== 'account' && <div className="cap-alert">Saving paused. Your history exceeds this plan’s limit. <button className="link-btn" onClick={() => setView('account')}>View storage</button></div>}
       <ShareModal open={showShare} onClose={() => setShowShare(false)} url={shareUrl} short={shareShort} />
+      {replaceReview && <ConfirmDialog title="Start a new import?" action="Continue to import"
+        onCancel={() => { practiceImport.current = false; setReplaceReview(false); }}
+        onConfirm={() => { setReplaceReview(false); setUploadOpen(true); }}>
+        Opening another hand history will replace this review. Unsaved hands and flags will be lost.
+      </ConfirmDialog>}
       {uploadOpen && <UploadModal open account={accountId} onClose={() => { practiceImport.current = false; setUploadOpen(false); }} onScreen={onScreen}
         replacing={temporary && temporary.stored.size < temporary.scan.rows.length} />}
       <UpgradePrompt
@@ -1211,7 +1257,7 @@ export default function App() {
   </>;
   if (coachingViews.includes(view) && user) return <>
     <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading analytics…</div></>}>
-      <CoachingView playerCache={playerCache} key={accountId} header={header} view={view} account={accountId} pro={isPro}
+      <CoachingView playerCache={playerCache} key={accountId} header={header} view={view} account={accountId} pro={isPro} temporary={temporary}
         selection={coaching} update={setCoaching} navigate={navigate} onImport={openUpload} savedImports={savedImports}
         onReplay={(row, frame) => reviewInTool('replayer', {
           hand: { ...row.replay, savedId: row.id, favorited: !!row.favorite }, idx: frame, savedId: row.id, favorited: !!row.favorite,

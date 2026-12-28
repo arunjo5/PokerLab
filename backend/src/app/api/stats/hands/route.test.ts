@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
-vi.mock('@/lib/prisma', () => ({ prisma: { search: { findMany: vi.fn() } } }))
+vi.mock('@/lib/prisma', () => ({ prisma: { search: { findMany: vi.fn(), findFirst: vi.fn() } } }))
 vi.mock('@/lib/rateLimit', () => ({ limit: vi.fn(async () => ({ ok: true, retryAfter: 0 })) }))
 vi.mock('@/lib/plan', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/plan')>()),
@@ -18,9 +18,9 @@ const asMock = (f: unknown) => f as ReturnType<typeof vi.fn>
 const findMany = asMock(prisma.search.findMany)
 
 const FREE = { plan: 'free', interval: null, expiresAt: null, saveCap: 500, limits: PLAN_LIMITS.free, hasCustomer: false }
-const PRO = { plan: 'pro', interval: 'year', expiresAt: null, saveCap: 5000, limits: PLAN_LIMITS.pro, hasCustomer: true }
+const PRO = { plan: 'pro', interval: 'year', expiresAt: null, saveCap: 10000, limits: PLAN_LIMITS.pro, hasCustomer: true }
 
-const SELECT = { id: true, name: true, createdAt: true, playedAt: true, replay: true }
+const SELECT = { id: true, handId: true, name: true, createdAt: true, playedAt: true, replay: true }
 const AT = new Date('2026-01-15T12:00:00.000Z')
 
 const SESSION = { site: 'PokerNow', started: '2026-01-15', hands: 42 }
@@ -158,9 +158,23 @@ describe('stats hands query', () => {
 })
 
 describe('stats hands paging', () => {
+  it('rejects a deleted cursor instead of publishing incomplete stats', async () => {
+    const res = await GET(req('?cursor=missing'))
+    expect(res.status).toBe(409)
+    expect(prisma.search.findFirst).toHaveBeenCalledWith({ where: { userId: 'user1', id: 'missing', isReplay: true }, select: { id: true } })
+  })
+
+  it('limits stale backfills by response size, resuming at the last included hand', async () => {
+    findMany.mockResolvedValue(page(500).map(r => row(r.id, { note: '♠'.repeat(15000) })))
+    const body = await (await GET(req('?limit=500'))).json()
+    expect(body.hands.length).toBeLessThan(100)
+    expect(body.hands.length).toBeGreaterThan(0)
+    expect(body.nextCursor).toBe(body.hands.at(-1).id)
+  })
+
   it('returns nothing and no cursor for an empty library', async () => {
     const body = await (await GET(req())).json()
-    expect(body).toEqual({ hands: [], nextCursor: null })
+    expect(body).toEqual({ sessionHistory: true, hands: [], nextCursor: null })
   })
 
   it('returns everything and no cursor below a full page', async () => {

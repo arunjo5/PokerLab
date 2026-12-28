@@ -1,3 +1,5 @@
+import { imported, sessionKey } from '@/lib/sessionSql'
+import { staleReview } from '@/lib/sessionData'
 import { canonicalRows } from '@/lib/playerStore'
 import { Prisma } from '@prisma/client'
 import { NextRequest, NextResponse } from 'next/server'
@@ -8,21 +10,13 @@ import { dated } from '@/lib/handStorage'
 import { getPlan } from '@/lib/plan'
 import { prisma } from '@/lib/prisma'
 
-const PAGE = 100
 const MAX_BYTES = 3_500_000
 const headers = { 'Cache-Control': 'private, no-store' }
 const identifier = /^[a-zA-Z0-9_-]{1,100}$/
 const legacySession = /^day:\d{4}-\d\d-\d\d$/
 
-// Share the same import boundary and fallback key between the session index
-// and individual pages. Old uploads have a hand ID but no session metadata.
-const imported = Prisma.sql`"isReplay" = true AND jsonb_typeof(replay) = 'object'
-  AND ("handId" IS NOT NULL OR jsonb_typeof(replay->'session') = 'object')`
-const sessionKey = Prisma.sql`CASE WHEN replay #>> '{session,id}' ~ '^[a-zA-Z0-9_-]{1,100}$'
-  THEN replay #>> '{session,id}' ELSE 'day:' || to_char("createdAt", 'YYYY-MM-DD') END`
-
 type Session = { id: string; label: string | null; playedAt: Date | null; latest: Date; hands: number }
-type Hand = { id: string; name: string | null; createdAt: Date; playedAt: Date | null; favorite: boolean; replay: Prisma.JsonObject }
+type Hand = { id: string; handId: string | null; name: string | null; createdAt: Date; playedAt: Date | null; favorite: boolean; replay: Prisma.JsonObject }
 
 // Review returns the original imports without derived statistics.
 export async function GET(request: NextRequest) {
@@ -30,6 +24,7 @@ export async function GET(request: NextRequest) {
     const who = await userGate(request, 'read')
     if (who.error) return who.error
     const params = request.nextUrl.searchParams
+    const pageSize = params.get('limit') === '500' ? 500 : 100
     const cursor = params.get('cursor')
     const session = params.get('session')
     if ((cursor && !identifier.test(cursor)) || (session && !identifier.test(session) && !legacySession.test(session))) {
@@ -46,28 +41,36 @@ export async function GET(request: NextRequest) {
       const sessions = rows.map(({ id, label, playedAt, latest, hands }) => ({
         id, label, at: playedAt, playedAt, importedAt: latest, hands,
       }))
-      return NextResponse.json({ sessions, previewLimit }, { headers })
+      return NextResponse.json({ sessions, previewLimit, sessionHistory: true }, { headers })
     }
 
     const rows = await prisma.$queryRaw<Hand[]>`
-      SELECT id, name, "createdAt", "playedAt", favorite, replay - 'stats' - 'opp' AS replay
+      SELECT id, "handId", name, "createdAt", "playedAt", favorite, replay - 'stats' - 'opp' AS replay
       FROM "Search" WHERE "userId" = ${who.userId} AND ${imported}
         ${session ? Prisma.sql`AND ${sessionKey} = ${session}` : Prisma.empty}
         ${cursor ? Prisma.sql`AND (coalesce("playedAt", '-infinity'::timestamp), "createdAt", id) < (
           SELECT coalesce("playedAt", '-infinity'::timestamp), "createdAt", id FROM "Search" WHERE id = ${cursor} AND "userId" = ${who.userId}
+            AND ${imported} ${session ? Prisma.sql`AND ${sessionKey} = ${session}` : Prisma.empty}
         )` : Prisma.empty}
-      ORDER BY "playedAt" DESC NULLS LAST, "createdAt" DESC, id DESC LIMIT ${PAGE + 1}`
+      ORDER BY "playedAt" DESC NULLS LAST, "createdAt" DESC, id DESC LIMIT ${pageSize + 1}`
 
+    // A concurrent archive/deletion must not look like a complete review.
+    if (cursor && !rows.length) {
+      const boundary = await prisma.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "Search" WHERE id = ${cursor} AND "userId" = ${who.userId}
+          AND ${imported} ${session ? Prisma.sql`AND ${sessionKey} = ${session}` : Prisma.empty}`
+      if (!boundary.length) return NextResponse.json({ error: staleReview }, { status: 409, headers })
+    }
     const hands = []
     let bytes = 0
-    for (const record of await canonicalRows(rows.slice(0, PAGE), who.userId)) {
+    for (const record of await canonicalRows(rows.slice(0, pageSize), who.userId)) {
       const row = dated(record)
       bytes += Buffer.byteLength(JSON.stringify(row))
       if (bytes > MAX_BYTES && hands.length) break
       hands.push(row)
     }
     const nextCursor = hands.length < rows.length ? hands[hands.length - 1].id : null
-    return NextResponse.json({ hands, nextCursor, previewLimit }, { headers })
+    return NextResponse.json({ hands, nextCursor, previewLimit, sessionHistory: true }, { headers })
   } catch {
     return NextResponse.json({ error: 'Could not load session review' }, { status: 500, headers })
   }

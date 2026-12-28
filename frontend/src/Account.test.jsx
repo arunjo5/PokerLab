@@ -121,6 +121,32 @@ describe('Hand history export', () => {
     expect(JSON.parse(json)).toEqual({ hands: [one, two] });
   });
 
+  it('includes every statistics page even with no saved replays', async () => {
+    const reports = [{ name: 'First' }, { name: 'Second' }];
+    fetch.mockResolvedValueOnce(response({ hands: [], sessionHistory: true }))
+      .mockResolvedValueOnce(response({ items: reports.slice(0, 1), nextCursor: 'site:1' }))
+      .mockResolvedValueOnce(response({ items: reports.slice(1) }));
+    render(<ExportHands />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Export hands' })); });
+    expect(fetch.mock.lastCall[0]).toBe('/api/export?reports=1&cursor=site%3A1');
+    const reader = new FileReader();
+    const json = await new Promise((resolve, reject) => {
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(URL.createObjectURL.mock.calls[0][0]);
+    });
+    expect(JSON.parse(json)).toEqual({ hands: [], reports });
+  });
+
+  it('prevents a stalled export from downloading a partial history', async () => {
+    fetch.mockResolvedValue(response({ hands: [{ id: 'a' }], nextCursor: 'a' }));
+    render(<ExportHands />);
+    fireEvent.click(screen.getByRole('button', { name: 'Export hands' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Export failed');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
   it('never downloads a partial export and restarts from page one on retry', async () => {
     fetch.mockResolvedValueOnce(response({ hands: [{ id: 'a' }], nextCursor: 'a' }))
       .mockResolvedValueOnce(response({}, false))

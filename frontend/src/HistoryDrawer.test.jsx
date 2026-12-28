@@ -43,14 +43,41 @@ describe('HistoryDrawer', () => {
     expect(screen.queryByText('three')).toBeNull();
   });
 
-  it('clear-all requires the inline confirm before calling onClear', () => {
+  it('clear-all requires the exact confirmation phrase before calling onClear', () => {
     const { props } = renderDrawer({ history: [item()] });
     fireEvent.click(screen.getByText('Clear all'));
     expect(screen.getByText('Clear all unfavorited hands?')).toBeInTheDocument();
     expect(props.onClear).not.toHaveBeenCalled();
+    const input = screen.getByRole('textbox', { name: /Type CLEAR/ });
+    fireEvent.change(input, { target: { value: 'clear' } });
+    expect(screen.getByText('Clear')).toBeDisabled();
+    fireEvent.change(input, { target: { value: 'CLEAR' } });
     fireEvent.click(screen.getByText('Clear'));
     expect(props.onClear).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Clear all unfavorited hands?')).toBeNull();
+  });
+
+  it('shows session reports independent of saved replays and returns to the library', () => {
+    renderDrawer({ inline: true, sessions: <div>Friday night</div> });
+    fireEvent.click(tabFor('Sessions'));
+    expect(screen.getByText('Friday night')).toBeVisible();
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    expect(screen.queryByText('No saved hands yet')).toBeNull();
+    fireEvent.click(tabFor('All'));
+    expect(screen.getByText('No saved hands yet')).toBeVisible();
+    expect(screen.queryByText('Friday night')).toBeNull();
+  });
+
+  it('shows storage warnings at 80% and 95% of the full paged library', () => {
+    const { props, rerender } = renderDrawer({ inline: true, cap: 10000, saved: 7999, hasMore: true, history: [item()] });
+    expect(screen.queryByRole('status')).toBeNull();
+    rerender(<HistoryDrawer {...props} saved={8000}/>);
+    expect(screen.getByRole('status')).toHaveTextContent('2,000 spaces left.');
+    expect(screen.getByRole('status')).not.toHaveClass('near-full');
+    rerender(<HistoryDrawer {...props} saved={9500}/>);
+    expect(screen.getByRole('status')).toHaveClass('near-full');
+    rerender(<HistoryDrawer {...props} saved={10000}/>);
+    expect(screen.getByRole('status')).toHaveTextContent('Library full.');
   });
 
   it('cancel dismisses the confirm without clearing', () => {
@@ -140,6 +167,8 @@ describe('HistoryDrawer', () => {
     fireEvent.click(within(rowB).getByLabelText('Unfavorite'));
     expect(props.onToggleFavorite).toHaveBeenCalledWith('b', false);
     fireEvent.click(within(rowA).getByLabelText('Delete'));
+    expect(props.onDelete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Delete hand'));
     expect(props.onDelete).toHaveBeenCalledWith('a');
     fireEvent.click(within(rowA).getByText('one'));
     expect(props.onLoad).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }));

@@ -168,8 +168,14 @@ test('guest IDs and whole-table stats survive linking, renaming, unlinking and o
   await pick('Profile for Rejoin', /Same as Alex/);
   await button(/Alex.*2 hands/).click();
   await expect(page.getByText(/0 of 2 hands in library/)).toBeVisible();
-  await button('Save player stats').click();
-  await expect(page.getByText('4 added · 0 already tracked')).toBeVisible();
+  await button('Save session').click();
+  const modal = page.getByRole('dialog', { name: 'Save session' });
+  await modal.getByLabel('Statistics only').check();
+  await modal.getByRole('button', { name: 'Save session' }).click();
+  await expect(page.getByText(/4 added · 0 already tracked/)).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('0 of 2 hands available to replay')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Session score' })).toBeVisible();
 
   await manage(/^Ray ·/);
   await pick('Merge with', /Raymond/);

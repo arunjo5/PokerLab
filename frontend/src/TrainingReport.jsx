@@ -1,3 +1,4 @@
+import { ConfirmDialog } from './ConfirmDialog.jsx';
 import { Dropdown } from './Dropdown.jsx';
 import { useState } from 'react';
 import { ArrowRight, Check, ChevronRight, Clock3, Play, Trash2 } from 'lucide-react';
@@ -136,9 +137,9 @@ function Empty({ action, onClick, children }) {
 
 export function Bank({ bank, pro, remaining, busy, start, remove, upgrade, home }) {
   const [filter, setFilter] = useState('all');
-  const [confirm, setConfirm] = useState('');
+  const [confirm, setConfirm] = useState(null);
   const today = new Date().toISOString();
-  const due = bank.filter(item => item.due <= today);
+  const due = bank.filter(item => !item.archived && item.due <= today);
   const list = filter === 'due' ? due : filter === 'all' ? bank : bank.filter(item => item.reason === filter);
   const eligible = list.filter(item => allowed(item, pro));
   const limit = pro ? 100 : remaining;
@@ -163,18 +164,17 @@ export function Bank({ bank, pro, remaining, busy, start, remove, upgrade, home 
     </Empty> :
       <ul className="tr-bank">{list.map(item => <li key={item.key}>
         <div><strong>{item.title}</strong><small>{reasonLabels[item.reason]}{item.local && ' · This tab only'}</small></div>
-        <span>{item.due <= today ? 'Due now' : date(item.due)}</span>
-        {confirm === item.key ?
-          <div className="tr-row">
-            <button className="tr-text" onClick={() => setConfirm('')}>Cancel</button>
-            <button className="tr-text" disabled={busy} onClick={() => remove(item)}>Remove</button>
-          </div> :
-          <div className="tr-row">
-            {allowed(item, pro) ? <button className="tr-text" disabled={busy || !limit} onClick={() => launch([item])}>Practice</button>
-              : <button className="tr-text" onClick={upgrade}>See Pro</button>}
-            <button className="tr-icon" aria-label={'Remove ' + item.title} onClick={() => setConfirm(item.key)}><Trash2 size={14}/></button>
-          </div>}
+        <span>{item.archived ? 'Replay archived' : item.due <= today ? 'Due now' : date(item.due)}</span>
+        <div className="tr-row">
+          {!item.archived && (allowed(item, pro) ? <button className="tr-text" disabled={busy || !limit} onClick={() => launch([item])}>Practice</button>
+            : <button className="tr-text" onClick={upgrade}>See Pro</button>)}
+          <button className="tr-icon" aria-label={'Remove ' + item.title} disabled={busy} onClick={() => setConfirm(item)}><Trash2 size={14}/></button>
+        </div>
       </li>)}</ul>}
+    {confirm && <ConfirmDialog title="Remove this spot?" action="Remove" onCancel={() => setConfirm(null)}
+      onConfirm={async () => { await remove(confirm); setConfirm(null); }}>
+      “{confirm.title}” will be removed from your mistake bank. Past training results will stay in your history.
+    </ConfirmDialog>}
     {!!due.length && <small className="tr-fine"><Check size={13}/> Due spots are served first.</small>}
   </>;
 }

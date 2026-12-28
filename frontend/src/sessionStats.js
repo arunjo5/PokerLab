@@ -51,7 +51,8 @@ export function riverActions(replay, hero) {
   const names = seats.map(s => dealtIn(s) && typeof s.name === 'string' ? s.name.trim().slice(0, 40) : '');
   const rec = (i) => {
     const name = names[i];
-    if (i === hero || !name || names.indexOf(name) !== names.lastIndexOf(name)) return null;
+    if (i === hero || !name || names.indexOf(name) !== names.lastIndexOf(name) ||
+      (Array.isArray(replay.hiddenOpponents) && replay.hiddenOpponents.includes(i))) return null;
     return out[name] || (out[name] = [1, 0, 0, 0, 0, 0, 0]);
   };
   seats.forEach((_, i) => rec(i));
@@ -182,8 +183,9 @@ function bucket() {
 }
 function add(b, s) {
   b.hands++;
+  if (s.unsettled) b.unsettled = true;
   b.net += s.net;
-  if (s.bb > 0) { b.netBb += s.net / s.bb; b.bbHands++; }
+  if (!s.unsettled && s.bb > 0) { b.netBb += s.net / s.bb; b.bbHands++; }
   if (s.vpip) b.vpip++;
   if (s.pfr) b.pfr++;
   if (s.tbOpp) b.tbOpp++;
@@ -197,13 +199,13 @@ function add(b, s) {
 function finish(b) {
   return {
     hands: b.hands,
-    net: b.net,
-    bb100: bb100(b.netBb, b.bbHands),
+    net: b.unsettled ? null : b.net,
+    bb100: b.unsettled ? null : bb100(b.netBb, b.bbHands),
     vpip: pct(b.vpip, b.hands),
     pfr: pct(b.pfr, b.hands),
     threeBet: pct(b.tb, b.tbOpp),
     wtsd: pct(b.sd, b.flop),
-    wsd: pct(b.wsd, b.sd),
+    wsd: b.unsettled ? null : pct(b.wsd, b.sd),
     af: b.calls > 0 ? b.agg / b.calls : (b.agg > 0 ? Infinity : null),
     // raw counts so the page can say "3 of 12 opportunities"
     counts: { vpip: b.vpip, pfr: b.pfr, tb: b.tb, tbOpp: b.tbOpp, flop: b.flop, sd: b.sd, wsd: b.wsd, agg: b.agg, calls: b.calls, bbHands: b.bbHands },
@@ -223,12 +225,13 @@ export function cleanSessionLabel(label) {
     .replace(/^poker[_ -]?now[_ -]?(log|hand[_ -]?history)?[_ -]*/i, '')
     .replace(/[_-]+/g, ' ')
     .trim();
-  if (!s || /^pgl/i.test(s) || /^[A-Za-z0-9]{12,}$/.test(s)) return null;
+  if (!s || /^(?:hands game )?pgl/i.test(s) || /^[A-Za-z0-9]{12,}$/.test(s)) return null;
   return s;
 }
 
 const DATE_TIME = { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' };
 export function sessionName(session, fallbackAt) {
+  if (session?.complete != null && !session.legacy && session.label) return session.label;
   const label = cleanSessionLabel(session && session.label);
   if (label) return label;
   const d = new Date((session && session.at) || fallbackAt || NaN);
@@ -257,7 +260,7 @@ export function resultUnits(items) {
 // running total in hand order, for the chart
 export function cumulativeNet(items, unit = resultUnits(items)[0]) {
   const rows = items
-    .filter(it => it.stats && unitOf(it.stats) === unit)
+    .filter(it => it.stats && !it.stats.unsettled && unitOf(it.stats) === unit)
     .map(it => ({ ...it, playedAt: playedTime(it) }))
     .sort((a, b) => Number(!a.playedAt) - Number(!b.playedAt) ||
       String(a.playedAt || '').localeCompare(String(b.playedAt || '')) ||
@@ -287,12 +290,12 @@ export function aggregate(items, unit = resultUnits(items)[0]) {
     const key = sessionKey(it);
     const playedAt = playedTime(it);
     if (!bySession.has(key)) {
-      bySession.set(key, { key, label: it.session?.label || null, at: playedAt, added: it.createdAt, b: bucket() });
+      bySession.set(key, { key, label: it.session?.label || null, ...(it.insight && { complete: true }), at: playedAt, added: it.createdAt, b: bucket() });
     }
     const group = bySession.get(key);
     if (playedAt && (!group.at || playedAt < group.at)) group.at = playedAt;
     add(group.b, s);
-    scored.push({ id: it.id, name: it.name || null, net: s.net, pot: s.pot, pos, bb: s.bb, playedAt, createdAt: it.createdAt || null, session: it.session || null });
+    scored.push({ ...(it.archived && { archived: true }), id: it.id, name: it.name || null, net: s.net, pot: s.pot, pos, bb: s.bb, playedAt, createdAt: it.createdAt || null, session: it.session || null });
   }
   const won = scored.filter(h => h.net > 0).sort((a, b) => b.net - a.net).slice(0, 5);
   const lost = scored.filter(h => h.net < 0).sort((a, b) => a.net - b.net).slice(0, 5);
@@ -302,7 +305,7 @@ export function aggregate(items, unit = resultUnits(items)[0]) {
   const sessions = [...bySession.values()]
     .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')) ||
       String(b.added || '').localeCompare(String(a.added || '')))
-    .map(sx => ({ key: sx.key, label: sx.label, at: sx.at, ...finish(sx.b) }));
+    .map(sx => ({ key: sx.key, label: sx.label, ...(sx.complete && { complete: true }), at: sx.at, ...finish(sx.b) }));
   return { unit, cents: !!unit && unit !== 'chips', ...finish(all), positions, sessions, biggest: { won, lost } };
 }
 

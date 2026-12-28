@@ -249,7 +249,7 @@ describe('searches GET', () => {
 
 describe('searches POST plan-aware cap', () => {
   const mock = (f: unknown) => f as ReturnType<typeof vi.fn>
-  const PRO = { plan: 'pro', saveCap: 5000, interval: 'year', expiresAt: null, hasCustomer: true }
+  const PRO = { plan: 'pro', saveCap: 10000, interval: 'year', expiresAt: null, hasCustomer: true }
   const DOWNGRADED = { plan: 'free', saveCap: 25, interval: null, expiresAt: null, hasCustomer: true }
 
   beforeEach(() => {
@@ -300,8 +300,8 @@ describe('searches POST plan-aware cap', () => {
     mock(prisma.search.count).mockResolvedValue(120)
     const res = await POST(req(valid) as never)
     expect(getPlan).toHaveBeenCalledWith('user1')
-    expect(mock(prisma.search.findMany).mock.calls[0][0].skip).toBe(5000)
-    expect((await res.json()).limit).toEqual({ plan: 'pro', cap: 5000, used: 120, atCap: false })
+    expect(mock(prisma.search.findMany).mock.calls[0][0].skip).toBe(10000)
+    expect((await res.json()).limit).toEqual({ plan: 'pro', cap: 10000, used: 120, atCap: false })
   })
 
   it('flags atCap once the count reaches the cap', async () => {

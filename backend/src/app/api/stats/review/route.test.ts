@@ -85,7 +85,7 @@ describe('review data', () => {
     const res = await get('?sessions=1&userId=other')
     expect(res.headers.get('cache-control')).toBe('private, no-store')
     expect(await res.json()).toEqual({
-      previewLimit: null, sessions: [
+      sessionHistory: true, previewLimit: null, sessions: [
         { ...session, playedAt: session.at, importedAt: latest.toISOString() },
         { ...old, playedAt: null, importedAt: latest.toISOString() },
       ],
@@ -105,7 +105,7 @@ describe('review data', () => {
     const res = await get('?session=cash&userId=other')
     expect(res.headers.get('cache-control')).toBe('private, no-store')
     expect(await res.json()).toEqual({
-      hands: [{ ...row, createdAt: latest.toISOString(), importedAt: latest.toISOString(), playedAt: null }], nextCursor: null, previewLimit: 5,
+      hands: [{ ...row, createdAt: latest.toISOString(), importedAt: latest.toISOString(), playedAt: null }], nextCursor: null, previewLimit: 5, sessionHistory: true,
     })
     expect(getPlan).toHaveBeenCalledWith('owner')
     const { sql, values } = statement(read)
@@ -115,15 +115,16 @@ describe('review data', () => {
     expect(sql).toContain('ORDER BY "playedAt" DESC NULLS LAST, "createdAt" DESC, id DESC LIMIT ?')
     expect(values).toEqual(['owner', 'cash', 101])
     read.mockResolvedValue([])
-    expect(await (await get('?sessions=1')).json()).toEqual({ sessions: [], previewLimit: 5 })
+    expect(await (await get('?sessions=1')).json()).toEqual({ sessions: [], previewLimit: 5, sessionHistory: true })
   })
 
   it('scopes both the cursor lookup and page to the same owner for legacy sessions', async () => {
     const res = await get('?cursor=foreign&session=day%3A2026-01-12')
-    expect(await res.json()).toEqual({ hands: [], nextCursor: null, previewLimit: null })
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('Refresh')
     const { sql, values } = statement(read)
     expect(sql).toContain(`(coalesce("playedAt", '-infinity'::timestamp), "createdAt", id) < ( SELECT coalesce("playedAt", '-infinity'::timestamp), "createdAt", id FROM "Search" WHERE id = ? AND "userId" = ?`)
-    expect(values).toEqual(['owner', 'day:2026-01-12', 'foreign', 'owner', 101])
+    expect(values).toEqual(['owner', 'day:2026-01-12', 'foreign', 'owner', 'day:2026-01-12', 101])
   })
 
   it('stops after 100 hands or the byte limit and returns the last included ID', async () => {

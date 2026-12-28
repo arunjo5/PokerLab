@@ -214,12 +214,14 @@ details[open] summary svg:last-child { transform:rotate(180deg); }
 .history-library .drawer-sub { font-size:14px; margin-top:10px; white-space:normal; }
 .history-library .drawer-tabs { padding:8px 0 15px; background:none; }
 .history-library .drawer-tab { font-size:14px; min-height:40px; }
-.history-library :is(.drawer-tab-clear,.drawer-clear-yes,.drawer-clear-no) { font-size:13px; min-height:40px; }
-.history-library .drawer-clear-confirm { flex-wrap:wrap; justify-content:flex-end; white-space:normal; }
-.history-library .drawer-clear-q { font-size:13px; }
+.history-library .drawer-tab-clear { font-size:13px; min-height:40px; }
+.library-cap { margin:14px 0 8px; color:var(--text-dim); font-size:14px; line-height:1.5; }
+.library-cap strong { color:var(--gold); }
+.library-cap.near-full { background:var(--gold-soft); border:1px solid var(--gold-dim); border-radius:10px; padding:12px 16px; }
 .history-library :is(.drawer-head .btn,.drawer-more) { min-height:42px; font-size:14px; }
 .history-library .drawer-empty-sub { font-size:14px; max-width:36ch; }
 .history-library .drawer-body { padding:0; overflow:visible; gap:0; }
+.history-library .drawer-tabs + .drawer-body { padding-top:18px; }
 .history-library .hist-row { border:0; border-bottom:1px solid var(--border); border-radius:0; background:transparent; margin:0; padding:7px 0; }
 .history-library .hist-row:hover { background:var(--bg-elev); }
 .history-library .hist-row-stage { font-size:15px; letter-spacing:-.015em; font-weight:600; text-transform:none; white-space:normal; flex-wrap:wrap; flex-shrink:1; color:var(--text); overflow-wrap:anywhere; }

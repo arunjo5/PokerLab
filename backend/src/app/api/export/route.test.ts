@@ -55,14 +55,14 @@ describe('export archive', () => {
       orderBy: { id: 'asc' },
       take: 101,
     })
-    expect(await response.json()).toEqual({ hands: sample, nextCursor: null })
+    expect(await response.json()).toEqual({ sessionHistory: true, hands: sample, nextCursor: null })
   })
 
   it('uses the last exported row as cursor and never skips or repeats the probe row', async () => {
     const all = rows(101)
     mock(prisma.search.findMany).mockResolvedValueOnce(all).mockResolvedValueOnce(all.slice(100))
     const first = await (await get()).json()
-    expect(first).toEqual({ hands: all.slice(0, 100), nextCursor: 'row-100' })
+    expect(first).toEqual({ sessionHistory: true, hands: all.slice(0, 100), nextCursor: 'row-100' })
     expect(prisma.search.findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ where: { userId: 'owner' } }))
     const second = await (await get('?cursor=' + first.nextCursor)).json()
     expect(prisma.search.findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
@@ -73,10 +73,10 @@ describe('export archive', () => {
   })
 
   it('closes empty and exactly full final pages without extra requests', async () => {
-    expect(await (await get()).json()).toEqual({ hands: [], nextCursor: null })
+    expect(await (await get()).json()).toEqual({ sessionHistory: true, hands: [], nextCursor: null })
     const full = rows(100)
     mock(prisma.search.findMany).mockResolvedValue(full)
-    expect(await (await get()).json()).toEqual({ hands: full, nextCursor: null })
+    expect(await (await get()).json()).toEqual({ sessionHistory: true, hands: full, nextCursor: null })
   })
 
   it('paginates by UTF-8 bytes when the hand payload limit is reached first', async () => {

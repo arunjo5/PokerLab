@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { directoryRequest, loadObservations } from './playerDirectory.js';
 import { Dropdown } from './Dropdown.jsx';
-import { invalidateStatsHands } from './statsHands.js';
+import { ConfirmDialog } from './ConfirmDialog.jsx';
+import { invalidateStatsHands, useStatsRevision } from './statsHands.js';
 
 export function usePlayers(account, pro, enabled, cache, session) {
   const [state, setState] = useState(null);
   const [attempt, refresh] = useState(0);
+  const revision = useStatsRevision();
   const key = JSON.stringify([account, pro, session]);
   const retry = () => { if (cache) cache.current = null; refresh(n => n + 1); };
   useEffect(() => {
@@ -14,18 +16,18 @@ export function usePlayers(account, pro, enabled, cache, session) {
     const controller = new AbortController();
     const { signal } = controller;
     const saved = cache?.current;
-    if (saved?.key === key && saved.until > Date.now()) {
+    if (saved?.key === key && saved.revision === revision && saved.until > Date.now()) {
       setState(saved);
       return;
     }
     Promise.all([directoryRequest(null, signal), loadObservations(signal, session)]).then(([directory, archive]) => {
       if (signal.aborted) return;
-      const value = { key, directory, archive, until: Date.now() + 120000 };
+      const value = { key, revision, directory, archive, until: Date.now() + 120000 };
       if (cache) cache.current = value;
       setState(value);
     }).catch(e => { if (!signal.aborted) setState({ key, error: e.message }); });
     return () => controller.abort();
-  }, [enabled, key, account, cache, attempt, session]);
+  }, [enabled, key, revision, account, cache, attempt, session]);
   return { ...(state?.key === key ? state : {}), retry };
 }
 
@@ -67,36 +69,65 @@ function ManagePerson({ person, profiles, edit, busy, pro }) {
   </>;
 }
 
-export function PlayerManager({ directory, refresh, pro }) {
+export function PlayerManager({ directory, refresh, pro, hasHistory, onReset, saving }) {
   const [selected, choose] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [prompt, ask] = useState(null);
   const controller = useRef(null);
   useEffect(() => () => controller.current?.abort(), []);
-  if (!directory?.profiles.length) return null;
+  if (!directory || (!directory.profiles.length && !hasHistory)) return null;
   const { profiles } = directory;
   const person = profiles.find(p => p.id === selected) || profiles[0];
-  async function edit(body) {
+  async function edit(body, fromDialog = false) {
     setBusy(true);
     setError('');
     controller.current = new AbortController();
     try {
-      await directoryRequest(body, controller.current.signal);
+      const next = await directoryRequest(body, controller.current.signal);
+      if (fromDialog) onReset?.(body.op === 'resetAll' ? null : new Set(person.refs.map(r => r.ref)), next);
       invalidateStatsHands();
-      choose(person.id);
+      choose(person?.id || '');
+      ask(null);
       refresh();
     } catch (e) {
-      setError(e.message);
+      if (!fromDialog) setError(e.message);
+      return { ok:false, error:e.message };
     } finally { setBusy(false); }
   }
   return <details className="pl-people">
     <summary>Manage players <span>{profiles.length} profiles</span><ChevronDown size={16}/></summary>
     <p>Display names are private to your account. Merges update past observations. Hands without a player ID stay separate.</p>
     {!pro && <p>Tracking {profiles.filter(p => p.tracked).length} of 3 opponents on Free.</p>}
-    <Dropdown aria-label="Manage player" value={person.id} onChange={e => { setError(''); choose(e.target.value); }}>
+    {person && <Dropdown aria-label="Manage player" value={person.id} onChange={e => { setError(''); choose(e.target.value); }}>
       {profiles.map(p => <option key={p.id} value={p.id}>{p.name} · {p.isSelf ? 'You' : '…' + p.refs[0].ref.slice(-6)}</option>)}
-    </Dropdown>
-    <ManagePerson key={person.id + person.name} {...{ person, profiles, edit, busy, pro }}/>
+    </Dropdown>}
+    {person && <ManagePerson key={person.id + person.name} {...{ person, profiles, edit, busy, pro }}/>}
+    {(profiles.some(p => !p.isSelf) || hasHistory) && <div className="pl-inline pl-reset">
+      {person && !person.isSelf && <>
+        <button className="btn" disabled={busy || saving} onClick={() => ask({
+          title:'Reset statistics for ' + person.name + '?', action:'Reset statistics',
+          body:{ op:'resetStats', profileId:person.id },
+          detail:'Clear observations from every linked ID. Their name, aliases and linked IDs will stay together for future hands.',
+        })}>Reset statistics</button>
+        <button className="btn" disabled={busy || saving} onClick={() => ask({
+          title:'Delete ' + person.name + '?', action:'Delete opponent',
+          body:{ op:'deleteOpponent', profileId:person.id },
+          detail:'Remove this profile, its aliases, linked IDs and all its observations.',
+        })}>Delete opponent</button>
+      </>}
+      <button className="btn btn-ghost" disabled={busy || saving} onClick={() => ask({
+        title:'Reset all opponents?', action:'Reset all opponents',
+        body:{ op:'resetAll', confirmation:'RESET' },
+        detail:'Remove every opponent profile, alias and observation across all sessions, including untracked opponents. Your own linked IDs stay in place.',
+      })}>Reset all opponents</button>
+      {saving && <small>Opponent resets are available after the current save finishes.</small>}
+    </div>}
+    {prompt && <ConfirmDialog title={prompt.title} action={prompt.action} phrase={prompt.body.confirmation}
+      onCancel={() => ask(null)} onConfirm={() => edit(prompt.body, true)}>
+      <p>{prompt.detail}</p>
+      <p>Your personal stats, bankroll and saved replays will stay intact. This can’t be undone.</p>
+    </ConfirmDialog>}
     {error && <p role="alert">{error}</p>}
   </details>;
 }

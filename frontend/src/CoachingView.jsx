@@ -1,4 +1,5 @@
 import { HistoryFilters, filterHistory } from './HistoryFilters.jsx';
+import { ModalDialog } from './ConfirmDialog.jsx';
 import { PlayerManager, usePlayers } from './PlayerManager.jsx';
 import { Dropdown } from './Dropdown.jsx';
 import { useEffect, useMemo, useState } from 'react';
@@ -56,7 +57,7 @@ function Message({ title, children, action, onClick }) {
   </section>;
 }
 
-export default function CoachingView({ header, view, account, pro, selection, update, navigate, onImport, savedImports, playerCache,
+export default function CoachingView({ header, view, account, pro, selection, update, navigate, onImport, savedImports, playerCache, temporary,
   onPractice, trainingActive, onReplay, onSolver }) {
   const profiles = view === 'opponents';
   const { groups, paid, count, error, reload } = useSavedImports(account, pro, true, savedImports);
@@ -64,6 +65,8 @@ export default function CoachingView({ header, view, account, pro, selection, up
   const units = [...new Set([...(groups?.keys() || []), ...(profiles && people.archive || []).map(h => h.unit || '$')])];
   const unit = units.includes(selection.unit) ? selection.unit : units[0];
   const rows = useMemo(() => groups && filterHistory(groups.get(unit) || [], selection.filters), [groups, unit, selection.filters]);
+  const replays = useMemo(() => rows?.filter(row => row.replay), [rows]);
+  const [unavailable, showUnavailable] = useState(false);
   const archive = useMemo(() => filterHistory(people.archive?.filter(h => (h.unit || '$') === unit), selection.filters),
     [people.archive, unit, selection.filters]);
   const { result, error: analysisError } = useAnalysis(profiles ? null : rows, paid);
@@ -73,7 +76,8 @@ export default function CoachingView({ header, view, account, pro, selection, up
   const upgrade = () => navigate('plans');
   const openHand = (id, frame = 0) => {
     const row = rows.find(item => item.id === id);
-    if (row) onReplay(row, frame);
+    if (row?.replay) onReplay(row, frame);
+    else showUnavailable(true);
   };
   const practice = ({ id, title, mode, config, hits, sample }) =>
     onPractice({ id, title, mode, config, hits, sample, unit });
@@ -104,7 +108,8 @@ export default function CoachingView({ header, view, account, pro, selection, up
         </div>}
       </div>
       {groups && <HistoryFilters value={selection.filters} change={filters => update({ ...selection, filters })}/>}
-      {profiles && <PlayerManager directory={people.directory} refresh={people.retry} pro={paid}/>}
+      {profiles && <PlayerManager directory={people.directory} refresh={people.retry} pro={paid} hasHistory={!!replays?.length}
+        onReset={temporary?.resetOpponents} saving={!!temporary?.progress || temporary?.sync?.done != null}/>}
       {profiles && people.error && <p className="rv-note">Table observations unavailable. <button className="link-btn" onClick={people.retry}>Retry</button></p>}
       {profiles && !paid && groups && <p className="rv-note">Free includes three opponent profiles. <button className="link-btn" onClick={upgrade}>Compare tendencies with Pro</button></p>}
       {error || analysisError ? <Message title={error || analysisError} action="Retry" onClick={reload}>
@@ -114,9 +119,9 @@ export default function CoachingView({ header, view, account, pro, selection, up
         empty && filtering ? <Message title="No hands match these filters">Try another date range or table size.</Message> :
         empty ? <Message title={groups.size ? 'No hands to analyze for this player' : 'Start with a saved session'}
           action="Import hands" onClick={onImport}>
-          Import a hand history, select your player and save the hands you want to study. Hands where you sat out or can’t be identified are excluded.
+          Import a hand history, select your player and choose Save session. Hands where you sat out or can’t be identified are excluded.
         </Message> :
-        profiles ? <OpponentProfiles rows={rows} archive={archive} directory={people.directory?.profiles} pro={paid} onOpenHand={openHand} onSolver={onSolver}
+        profiles ? <OpponentProfiles rows={replays} archive={archive} directory={people.directory?.profiles} pro={paid} onOpenHand={openHand} onSolver={onSolver}
           selected={selection.player || ''} onSelect={player => update({ ...selection, unit, player })}/> :
         result && <>
           {trainingActive && view === 'leaks' && <div className="coach-resume">
@@ -124,10 +129,18 @@ export default function CoachingView({ header, view, account, pro, selection, up
           </div>}
           <CoachingInsights key={unit} section={view} analysis={result} pro={paid}
             onPractice={trainingActive ? undefined : practice} onOpenHand={openHand} onUpgrade={upgrade}/>
-          {view === 'performance' && paid && <SavedRiverEV key={'ev-' + unit} rows={rows}
+          {view === 'performance' && paid && <SavedRiverEV key={'ev-' + unit} rows={replays}
             onOpenHand={openHand} onSolver={onSolver}/>}
         </>}
       {view === 'performance' && paid && <PracticeEV onProgress={progress} active={trainingActive}/>}
+      {unavailable && <ModalDialog title="Replay unavailable" className="pl-confirm" onCancel={() => showUnavailable(false)}>
+        <h2>Replay unavailable</h2>
+        <p>This hand counts toward your stats. Reimport the original hand history and save the replay to see the action.</p>
+        <div className="pl-confirm-actions">
+          <button className="btn btn-ghost" data-initial-focus onClick={() => showUnavailable(false)}>Close</button>
+          <button className="btn btn-primary" onClick={() => { showUnavailable(false); onImport(); }}>Import hands</button>
+        </div>
+      </ModalDialog>}
     </main>
   </div>;
 }

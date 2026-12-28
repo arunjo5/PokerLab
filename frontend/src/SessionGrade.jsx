@@ -1,3 +1,4 @@
+import { storedGrades } from './reportData.js';
 import { Dropdown } from './Dropdown.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Play } from 'lucide-react';
@@ -86,9 +87,10 @@ function useReport(hands) {
 }
 
 function Method({ hands }) {
-  const formats = useMemo(() => [...new Set(hands.map(h => handFormat(h.replay)).filter(Boolean))], [hands]);
+  const formats = useMemo(() => [...new Set(hands.map(h => h.stats?.format || handFormat(h.replay)).filter(Boolean))], [hands]);
   return <details className="sg-method">
     <summary>Scoring method <ChevronDown size={16}/></summary>
+    {hands[0]?.insight && <p>Saved score · Method v{hands[0].insight[0]}. Reimport the log to run the latest checks.</p>}
     <p>Each graded decision counts equally toward the average. Winnings, opponents’ hole cards and later actions
       have no effect. A session needs {MIN_SCORE} graded decisions and each street needs {MIN_STREET} for its own score.</p>
     <p><b>Preflop.</b> A nine-band study guide compares your action with a baseline for position, price and effective stack.
@@ -118,7 +120,7 @@ function Method({ hands }) {
       </div>;
     })}
     <p><b>Confidence.</b> Based on sample size and coverage. Moderate starts at 20 graded decisions and 25%
-      coverage, higher at 50 and 50%. Selectively saving hands can skew results.</p>
+      coverage, higher at 50 and 50%. All playable hands count in a saved session, even when you keep only some replays.</p>
   </details>;
 }
 
@@ -146,11 +148,11 @@ function Evidence({ entries, hands, onDecision }) {
     {!filtered.length && <p>No checks for this selection.</p>}
     {filtered.slice(index * pageSize, (index + 1) * pageSize).map(item => {
       const row = hands[item.index];
-      const d = row.decisions.find(d => d.frame === item.frame);
-      const played = item.played || item.values?.find(a => a.played)?.label || d.type[0].toUpperCase() + d.type.slice(1);
+      const d = row.decisions?.find(d => d.frame === item.frame) || { frame: item.frame };
+      const played = item.played || item.values?.find(a => a.played)?.label || (d.type ? d.type[0].toUpperCase() + d.type.slice(1) : '—');
       return <article key={item.index + '-' + item.frame}>
         <div className="sg-row">
-          <b>{row.label} · {formatLabel(item.format)} · {cardsToKey(...row.seat.cards)} · {streetNames[item.street]}</b>
+          <b>{row.label} · {formatLabel(item.format)} · {row.insight?.[1] || (row.seat?.cards?.length === 2 ? cardsToKey(...row.seat.cards) : 'Unknown')} · {streetNames[item.street]}</b>
           <span>{item.points == null ? 'Ungraded' : item.points + ' / 100'}</span>
         </div>
         <p>Played <span>{played}</span>{item.target && <> · Benchmark <span>{item.target}</span></>}</p>
@@ -159,7 +161,8 @@ function Evidence({ entries, hands, onDecision }) {
         {item.values && <dl className="sg-values">
           {item.values.map(a => <div key={a.label}><dt>{a.label}{a.played && ' · You'}</dt><dd>{bb(a.ev)}</dd></div>)}
         </dl>}
-        <button className="link-btn" onClick={() => onDecision(row, d)}><Play size={13}/>Review decision</button>
+        {row.archived ? <small>Reimport the log to replay this hand.</small> :
+          <button className="link-btn" onClick={() => onDecision(row, d)}><Play size={13}/>Review decision</button>}
       </article>;
     })}
     {pages > 1 && <div className="sg-row sg-pages">
@@ -170,8 +173,17 @@ function Evidence({ entries, hands, onDecision }) {
   </details>;
 }
 
-export function SessionGrade({ hands, onDecision, pro = true }) {
-  const { report, pause, analyze } = useReport(hands);
+export function SessionGrade({ analytics, ...props }) {
+  const report = useMemo(() => analytics && storedGrades(analytics), [analytics]);
+  return report ? <Grade {...props} hands={analytics} report={report}/> : <LiveGrade {...props}/>;
+}
+
+function LiveGrade(props) {
+  const checks = useReport(props.hands);
+  return <Grade {...props} {...checks}/>;
+}
+
+function Grade({ hands, onDecision, pro = true, report, pause, analyze }) {
   if (!report?.totals) return <p role="status" className="rv-note">Checking your decisions…</p>;
   const { score, graded, total, streets, formats, confidence, solved, loss, coverage, complete } = gradeSummary(report);
   const { queued, checked, unknown, failed, error, busy, entries } = report;
