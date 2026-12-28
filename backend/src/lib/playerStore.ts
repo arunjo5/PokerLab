@@ -4,7 +4,7 @@ import { prisma } from './prisma'
 import { namedHand, profileNames } from './handStorage'
 import {
   checkSeats, collision, directoryResponse, editDirectory, observationBudget, observationFull, PAGE_HANDS, PlayerError, seatAssignments,
-  hiddenSeats, resetPlan, type ObservationInput, type Profile, type ResetPlan,
+  forgetReplayIdentity, hiddenSeats, identityPlan, resetPlan, type ObservationInput, type Profile, type ResetPlan,
 } from './players'
 
 type Tx = Prisma.TransactionClient
@@ -99,9 +99,11 @@ export function unpackCounters(data: Uint8Array) {
   return counters
 }
 
-// Keep the original seat order even after a player is removed. Encoded
-// bettor indexes and the exact starting table size depend on those slots.
-async function clearOpponentHistory(tx: Tx, userId: string, reset: ResetPlan) {
+// Preserve only the historical role for an unlinked personal seat. The
+// bettor index still determines whether another player faced the user.
+const FORGOTTEN_SELF = -2
+const FORGOTTEN_OPPONENT = -1
+async function clearSeatCounters(tx: Tx, userId: string, reset: ResetPlan, emptySlot: -1 | -2) {
   if (reset.all) {
     await tx.observation.deleteMany({ where: { userId } })
   } else {
@@ -112,7 +114,7 @@ async function clearOpponentHistory(tx: Tx, userId: string, reset: ResetPlan) {
       })
       if (!rows.length) break
       const updates = rows.map(row => {
-        const slots = row.slots.map(s => reset.slots.has(s) ? -1 : s)
+        const slots = row.slots.map(s => reset.slots.has(s) ? emptySlot : s)
         const fields = unpackCounters(row.counters).map((stats, i) => ({ stats: slots[i] < 0 ? [] : stats }))
         return { key: Buffer.from(row.handKey).toString('hex'), slots, bytes: Buffer.from(packCounters(fields)).toString('hex') }
       })
@@ -123,6 +125,41 @@ async function clearOpponentHistory(tx: Tx, userId: string, reset: ResetPlan) {
       if (rows.length < PAGE_HANDS) break
     }
   }
+}
+
+export function resetIdentity(userId: string, command: unknown) {
+  return prisma.$transaction(async tx => {
+    const plan = identityPlan(await lockedDirectory(tx, userId), command)
+    // A future import can reuse a deleted directory slot. Detach the old
+    // observation first so its counters can never be credited to a new ID.
+    await clearSeatCounters(tx, userId, plan, FORGOTTEN_SELF)
+    let cursor = ''
+    while (true) {
+      // Lock matching hands while editing their seat metadata. Leave the
+      // action history, flags, favorites and other unrelated fields in place.
+      const rows: { id: string; replay: unknown; playerNames: unknown }[] = await tx.$queryRaw`
+        SELECT id, "playerNames", (
+          SELECT jsonb_object_agg(key, value) FROM jsonb_each(replay)
+          WHERE key IN ('refs', 'hiddenOpponents', 'setup', 'stats', 'hero')
+        ) AS replay
+        FROM "Search" WHERE "userId" = ${userId} AND "isReplay" AND id > ${cursor}
+          AND jsonb_typeof(replay->'refs') = 'array' AND replay->'refs' ?| ${Array.from(plan.refs)}::text[]
+        ORDER BY id LIMIT ${PAGE_HANDS} FOR UPDATE`
+      if (!rows.length) break
+      const updates = rows.map(row => forgetReplayIdentity(row, plan))
+      await tx.$executeRaw`
+        UPDATE "Search" h SET replay = h.replay || r.replay, "playerNames" = coalesce(r."playerNames", h."playerNames")
+        FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS r(id text, replay jsonb, "playerNames" jsonb)
+        WHERE h."userId" = ${userId} AND h.id = r.id`
+      if (rows.length < PAGE_HANDS) break
+      cursor = rows[rows.length - 1].id
+    }
+    await tx.playerDirectory.update({ where: { userId }, data: { profiles: plan.kept } })
+  }, { timeout: 30000 })
+}
+
+async function clearOpponentHistory(tx: Tx, userId: string, reset: ResetPlan) {
+  await clearSeatCounters(tx, userId, reset, FORGOTTEN_OPPONENT)
   // Project only the fields needed for matching. Updates preserve cards,
   // personal results, flags, favorites and the rest of the saved replay.
   type Replay = Parameters<typeof hiddenSeats>[0]
@@ -213,6 +250,7 @@ export async function readObservations(userId: string, pro: boolean, cursor: str
   const hands = rows.slice(0, PAGE_HANDS).map(({ handKey, slots: indices, counters, ...rest }) => {
     const stats = unpackCounters(counters)
     const seats = indices.map((slot, i) => {
+      if (slot === FORGOTTEN_SELF) return { ref: null, stats: [], self: true }
       const player = slots.get(slot)
       return { ref: player?.ref ?? null, stats: player?.allowed ? stats[i] : [] }
     })

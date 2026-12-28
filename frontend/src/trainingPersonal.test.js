@@ -40,6 +40,21 @@ describe('personal practice', () => {
     expect(drill).not.toHaveProperty('won');
   });
 
+  it('shows a live post and dead money separately when the small blind is absent', () => {
+    const setup = {
+      ...exampleReplay.setup,
+      seats: [...exampleReplay.setup.seats, { pos: 'UTG', stack: 100 }],
+      posts: [{ type: 2, seat: 1, amount: 2 }, { type: 4, seat: 2, amount: 2 }, { type: 5, seat: 2, amount: 1 }],
+    };
+    const row = reviewed(0, { setup, board: [], actions: [{ seat: 2, type: 'check' }, { seat: 0, type: 'call' }] });
+    const drill = personalDrill(row, 1);
+    expect(drill).toMatchObject({ pot: 2.5, call: 1, history: [
+      'Preflop · BB · Big blind 1 bb', 'Preflop · UTG · Live post 1 bb',
+      'Preflop · UTG · Dead blind 0.5 bb', 'Preflop · UTG · Check',
+    ] });
+    expect(drill.seats[2]).toMatchObject({ stack: 48.5, bet: 1 });
+  });
+
   it('uses the best available decision and compares a choice without treating history as correct', () => {
     const drill = personalDrill(reviewed(0));
     expect(drill).toMatchObject({
@@ -72,6 +87,19 @@ describe('personal practice', () => {
     expect(drill.options.map(o => o.value)).toEqual(['fold', 'call']);
     expect(drill.sizing).toBeUndefined();
     expect(gradePersonal(drill, { value: 'call' }).detail).toContain('21.4%');
+  });
+
+  it('does not offer a re-raise when a short all-in comes back to the opener', () => {
+    const setup = { sb: 1, bb: 2, seats: [
+      { stack: 100 }, { stack: 7 }, { stack: 100 }, { stack: 100, cards: exampleReplay.setup.seats[0].cards },
+    ] };
+    const actions = [
+      { seat: 3, type: 'raise', amount: 6 }, { seat: 0, type: 'call' },
+      { seat: 1, type: 'raise', amount: 7 }, { seat: 2, type: 'fold' }, { seat: 3, type: 'call' },
+    ];
+    const drill = personalDrill(reviewed(3, { setup, actions, board: [] }), 4);
+    expect(drill.call).toBe(0.5);
+    expect(drill.options.map(o => o.value)).toEqual(['fold', 'call']);
   });
 
   it('skips missing cards, absent players, and decisions that do not match the replay', () => {

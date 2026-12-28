@@ -20,7 +20,9 @@ function HandDetails({ hand }) {
   const frames = useMemo(() => ReplayEngine.buildReplay(setup, actions, board, !!board2), [setup, actions, board, board2]);
   const last = frames.at(-1);
   const payouts = Object.entries(won || {}).filter(([, value]) => value > 0);
-  const net = hero != null && payouts.length ? (won[hero] ?? 0) - last.committed[hero] : null;
+  const returnedBlind = last.handOver && last.pot === 0 && setup.posts?.length === 1 &&
+    won?.[setup.posts[0].seat] === 0;
+  const net = hero != null && (payouts.length || returnedBlind) ? (won[hero] ?? 0) - last.committed[hero] : null;
   const heroCards = setup.seats[hero]?.cards;
   return <>
     <div className="preview-summary">

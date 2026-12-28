@@ -113,7 +113,9 @@ function observe(samples, sizing, hand, replay, practiceOnly) {
   const { actions, setup, hero } = replay;
   const [first, reply] = hand.decisions;
   const hu = hand.seats === 2;
-  if (hu && first?.street === 0 && !setup.ante && !setup.antes?.some(Boolean)) {
+  // Preflop guide thresholds assume a standard blind structure.
+  const regularPreflop = !setup.posts && first?.street === 0;
+  if (hu && regularPreflop && !setup.ante && !setup.antes?.some(Boolean)) {
     const [button, bigBlind] = ReplayEngine.dealtOrder(setup);
     const stack = Math.min(setup.seats[button].stack, setup.seats[bigBlind].stack);
     if (stack >= 12 * setup.bb) {
@@ -133,7 +135,7 @@ function observe(samples, sizing, hand, replay, practiceOnly) {
   }
   // The hero must face the opener directly. Exclude limps, callers, 3-bets
   // and short-stack all-ins. The BB has position when the SB opens.
-  if (first?.street === 0 && first.call > 0 && ['SB', 'BB'].includes(hand.pos)) {
+  if (regularPreflop && first.call > 0 && ['SB', 'BB'].includes(hand.pos)) {
     const prior = actions.slice(0, first.frame).filter(a => a.type !== 'fold');
     const [open] = prior;
     if (prior.length === 1 && open.type === 'raise' && open.amount >= 2 * setup.bb && open.amount <= 3 * setup.bb &&

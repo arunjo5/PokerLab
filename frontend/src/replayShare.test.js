@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { encodeReplay, decodeReplay } from './replayShare.js';
 import { packV2 } from './shareCodec.js';
+import { ReplayEngine } from './replayerEngine.js';
 
 const card = (s) => ({ v: s[0], s: s[1] });
 
@@ -57,6 +58,33 @@ describe('replay encode/decode round-trip', () => {
     expect(out.board2).toEqual(twice.board2);
     expect(out.won).toEqual(twice.won);
     expect(out.runResults).toEqual(twice.runResults);
+  });
+
+  it('preserves the actual BB, skipped SB, spectators and dead money in anonymous links', () => {
+    const [button, bigBlind, returning] = HAND.setup.seats;
+    const seats = [button, { name: 'away', stack: 750, sittingOut: true }, bigBlind, returning];
+    const posts = [
+      { type: 2, seat: 2, amount: 100 },
+      { type: 4, seat: 3, amount: 100 }, { type: 5, seat: 3, amount: 50 },
+    ];
+    const setup = { ...HAND.setup, seats, posts };
+    const hand = { setup, actions: [], board: [] };
+    const shared = decodeReplay(encodeReplay(hand, { hideNames: true }));
+    expect(shared.setup.posts).toEqual(posts);
+    expect(shared.setup.seats.map(s => s.pos)).toEqual(['BTN', 'Out', 'BB', 'UTG']);
+    expect(shared.setup.seats.every(s => s.name === '')).toBe(true);
+    expect(ReplayEngine.initState(shared.setup)).toMatchObject({
+      pot: 250, nextSeat: 3, committed: [0, 0, 100, 150], streetContrib: [0, 0, 100, 100],
+    });
+  });
+
+  it('rejects invalid explicit posts instead of guessing a different pot', () => {
+    const base = { bb: 100, sb: 50, st: [['', 1000], ['', 1000], ['', 1000]] };
+    for (const ps of [null, [[3, 100, 2]], [[1, -50, 3], [2, 100, 2]], [[2, 100, 2], [0, 30, 99]],
+      [[2, 100, 2], [1, 100, 4], [1, 901, 5]]]) {
+      expect(decodeReplay(packV2({ ...base, ps }))).toBeNull();
+    }
+    expect(decodeReplay(packV2({ ...base, out: [3] }))).toBeNull();
   });
 
   it('still decodes legacy v1 links and re-encodes far shorter', () => {

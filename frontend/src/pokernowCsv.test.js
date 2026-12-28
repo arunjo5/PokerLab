@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { parsePokerNowCsv, parseCsv, isPokerNowCsv, cardCode } from './pokernowCsv.js';
 import { convertHandsFor, convertAllHands } from './pokernowImport.js';
-import { sessionLabel, cleanSessionLabel } from './sessionStats.js';
+import { analyzeHand, sessionLabel, cleanSessionLabel } from './sessionStats.js';
+import { ReplayEngine } from './replayerEngine.js';
+import { runScreen } from './sessionScreenWorker.js';
 
 const card = (s) => ({ v: s[0], s: s[1] });
 
@@ -127,8 +129,8 @@ describe('parsePokerNowCsv guards', () => {
 });
 
 describe('event lines', () => {
-  it('turns a straddle into a bet/raise', () => {
-    expect(payloads(['"tim @ t1" posts a straddle of 40'])).toEqual([{ type: 8, seat: 1, value: 40 }, END]);
+  it('keeps a straddle separate from voluntary raises', () => {
+    expect(payloads(['"tim @ t1" posts a straddle of 40'])).toEqual([{ type: 'straddle', seat: 1, value: 40 }, END]);
   });
 
   it('records an ante on the hand without an event', () => {
@@ -153,6 +155,22 @@ describe('event lines', () => {
   it('drops a single-card show', () => {
     expect(payloads(['"bob @ b2" shows a Q♣.'])).toEqual([END]);
     expect(payloads(['"bob @ b2" shows a Q♣, 7♦.'])).toEqual([{ type: 12, seat: 2, cards: ['Qc', '7d'] }, END]);
+  });
+
+  it('identifies the owner from a two-card reveal without an article or period', () => {
+    const entries = wrap(['Your hand is 7♦, Q♣', '"bob @ b2" shows Q♣, 7♦']);
+    expect(parseEntries(entries).exportHeroId).toBe('b2');
+  });
+
+  it('keeps voluntary reveals after the end marker with the completed hand only', () => {
+    const { exportHeroId, rawHands } = parseEntries([
+      ...wrap(['Your hand is 10♦, Q♣']),
+      '"bob @ b2" shows a Q♣, 10♦.', '"tim @ t1" shows a A♣.', '"bob @ b2" posts a big blind of 20',
+      ...wrap([], TIM_BTN.replace('#7', '#8')),
+    ]);
+    expect(exportHeroId).toBe('b2');
+    expect(rawHands[0].events.map(e => e.payload)).toEqual([END, { type: 12, seat: 2, cards: ['Qc', 'Td'] }]);
+    expect(rawHands[1].events.map(e => e.payload)).toEqual([END]);
   });
 
   it('tags the second runout with run 2', () => {
@@ -215,6 +233,142 @@ describe('event lines', () => {
       { id: 'b2', name: 'bob', count: 2 },
       { id: 'c3', name: 'cat', count: 1 },
     ]);
+  });
+});
+
+describe('PokerNow CSV forced posts', () => {
+  const four = STACKS + ' | #3 "cam @ c3" (4000) | #4 "dee @ d4" (6000)';
+  const blinds = ['"bob @ b2" posts a small blind of 100', '"cam @ c3" posts a big blind of 200'];
+  const parse = lines => parseEntries(wrap(lines, TIM_BTN, four));
+  const nets = replay => replay.setup.seats.map((_, i) => analyzeHand(replay, i).net);
+
+  it.each([
+    ['a dead blind', 'a live blind'],
+    ['a dead small blind', 'an extra big blind'],
+    ['a missed small blind', 'a missed big blind'],
+    ['a missing small blind', 'a missed big blind'],
+    ['a missing small blind', 'a big blind'],
+  ])('charges %s and %s once without counting a voluntary action', async (dead, live) => {
+    const log = parse([
+      ...blinds, `"dee @ d4" posts ${dead} of 100`, `"dee @ d4" posts ${live} of 200`,
+      '"dee @ d4" folds', '"tim @ t1" raises to 500', '"bob @ b2" folds', '"cam @ c3" folds',
+      'Uncalled bet of 300 returned to "tim @ t1"', '"tim @ t1" collected 800 from pot',
+    ]);
+    const { report, skipped } = await runScreen({ ...log, heroId: 'd4' });
+    expect(skipped).toBe(0);
+    expect(report.hands.map(h => h.net)).toEqual([-300]);
+    const replay = report.hands[0].replay;
+    expect(nets(replay)).toEqual([600, -100, -200, -300]);
+    expect(analyzeHand(replay)).toMatchObject({ vpip: false, pfr: false });
+    const state = ReplayEngine.initState(replay.setup);
+    expect(state.stacks[3]).toBe(5700);
+    expect(state.streetContrib[3]).toBe(200);
+    expect(state.toCall).toBe(200);
+  });
+
+  it('locates the last occupied seat before the blinds when the dealer is absent', () => {
+    const head = '-- starting hand #3 (id: h3)  No Limit Texas Hold\'em --';
+    expect(handOf(blinds, head, four).dealerSeat).toBe(1);
+    expect(handOf([blinds[1]], head, four).dealerSeat).toBe(2);
+    expect(handOf(['"tim @ t1" posts a small blind of 100'], head, STACKS).dealerSeat).toBe(1);
+  });
+
+  it('matches the JSON replay when the small blind also posts missing blinds', () => {
+    const csv = handOf([
+      '"bob @ b2" posts a small blind of 2.00', '"cam @ c3" posts a big blind of 5.00',
+      '"bob @ b2" posts a missing small blind of 2.00', '"bob @ b2" posts a missed big blind of 5.00',
+      '"tim @ t1" raises to 15.00', '"bob @ b2" folds', '"cam @ c3" folds',
+      'Uncalled bet of 10.00 returned to "tim @ t1"', '"tim @ t1" collected 17.00 from pot',
+    ], TIM_BTN, 'Player stacks: #1 "tim @ t1" (50.00) | #2 "bob @ b2" (30.00) | #3 "cam @ c3" (40.00)');
+    // PokerNow JSON has already removed the dead amount from the stack.
+    const json = {
+      ...csv, stackBeforeDead: false,
+      players: csv.players.map(p => p.id === 'b2' ? { ...p, stack: 2800 } : p),
+    };
+    const [hand, other] = convertHandsFor([csv, json], 'b2');
+    expect(hand.valid && other.valid).toBe(true);
+    expect(hand.replay).toEqual(other.replay);
+    expect(nets(hand.replay)).toEqual([1200, -700, -500]);
+    expect(ReplayEngine.initState(hand.replay.setup).stacks[1]).toBe(2300);
+  });
+
+  it('attributes a vacant small blind and an equal dead post to the right players even when the total balances', () => {
+    const { rawHands } = parse([
+      '"bob @ b2" posts a big blind of 200', '"dee @ d4" posts a dead blind of 100',
+      '"cam @ c3" folds', '"dee @ d4" folds', '"tim @ t1" raises to 500', '"bob @ b2" folds',
+      'Uncalled bet of 300 returned to "tim @ t1"', '"tim @ t1" collected 500 from pot',
+    ]);
+    const [hand] = convertHandsFor(rawHands, 'b2');
+    expect(hand.valid).toBe(true);
+    expect(analyzeHand(hand.replay)).toMatchObject({ pos: 'BB', net: -200 });
+    expect(nets(hand.replay)).toEqual([300, -200, 0, -100]);
+  });
+
+  it('keeps the big blind and the straddle distinct in the replay and preflop stats', () => {
+    const { rawHands } = parse([
+      ...blinds, '"dee @ d4" posts a straddle of 400', '"tim @ t1" folds', '"bob @ b2" folds',
+      '"cam @ c3" folds', 'Uncalled bet of 200 returned to "dee @ d4"', '"dee @ d4" collected 500 from pot',
+    ]);
+    const [hand] = convertHandsFor(rawHands, 'd4');
+    expect(hand.valid).toBe(true);
+    expect(ReplayEngine.initState(hand.replay.setup)).toMatchObject({ toCall: 400, nextSeat: 0 });
+    expect(analyzeHand(hand.replay)).toMatchObject({ bb: 200, vpip: false, pfr: false, net: 300 });
+    expect(analyzeHand(hand.replay, 0).tbOpp).toBe(false);
+  });
+
+  it('preserves the blind level across a missing SB without adding chips or carrying old stakes into a new level', () => {
+    const { rawHands } = parseEntries([
+      ...wrap(blinds, TIM_BTN, four),
+      ...wrap(['"bob @ b2" posts a big blind of 200'], TIM_BTN, four),
+      ...wrap(['"bob @ b2" posts a big blind of 500'], TIM_BTN, four),
+      ...wrap(['"bob @ b2" posts a small blind of 200', '"cam @ c3" posts a big blind of 500'], TIM_BTN, four),
+    ]);
+    expect(rawHands.map(h => [h.smallBlind, h.bigBlind])).toEqual([[100, 200], [100, 200], [0, 500], [200, 500]]);
+    expect(rawHands[1].events.map(e => e.payload)).toEqual([{ type: 2, seat: 2, value: 200 }, END]);
+  });
+
+  it('uses one scale for the whole file when cash values have decimal places', () => {
+    const { rawHands } = parseEntries([
+      ...wrap(['"tim @ t1" posts a small blind of 1', '"bob @ b2" posts a big blind of 2']),
+      ...wrap([
+        '"tim @ t1" posts a small blind of 0.50', '"bob @ b2" posts a big blind of 1',
+        '"tim @ t1" raises to 2.51', '"bob @ b2" folds',
+        'Uncalled bet of 1.51 returned to "tim @ t1"', '"tim @ t1" collected 2 from pot',
+      ], TIM_BTN, STACKS.replace('5000', '50.01').replace('3000', '30')),
+    ]);
+    expect(rawHands[0].bigBlind).toBe(200);
+    expect(rawHands[1].players.map(p => p.stack)).toEqual([5001, 3000]);
+    expect(rawHands[1].events.map(e => e.payload.value).filter(v => v != null)).toEqual([50, 100, 251, 151, 200]);
+    const [hand] = convertHandsFor(rawHands.slice(1), 't1');
+    expect(hand.valid).toBe(true);
+    expect(nets(hand.replay)).toEqual([100, -100]);
+  });
+
+  it('prices a call at the new stakes even when the BB is all-in for less', () => {
+    const stacks = 'Player stacks: #1 "tim @ t1" (100.00) | #2 "bob @ b2" (80.00) | #3 "cam @ c3" (1.50)';
+    const { rawHands } = parseEntries([
+      "The game's big blind was changed from 2.00 to 5.00.",
+      "The game's small blind was changed from 1.00 to 2.00.",
+      ...wrap([
+        '"bob @ b2" posts a small blind of 2.00', '"cam @ c3" posts a big blind of 1.50 and go all in',
+        '"tim @ t1" calls 5.00', '"bob @ b2" calls 5.00', '"bob @ b2" collected 11.50 from pot',
+      ], TIM_BTN, stacks),
+    ]);
+    const [hand] = convertHandsFor(rawHands, 't1');
+    expect(hand.valid).toBe(true);
+    expect(hand.replay.setup.bb).toBe(500);
+    expect(ReplayEngine.initState(hand.replay.setup).committed).toEqual([0, 200, 150]);
+    expect(analyzeHand(hand.replay)).toMatchObject({ vpip: true, pfr: false, net: -500 });
+  });
+
+  it('skips ambiguous posts instead of silently attributing their chips to the normal blinds', async () => {
+    const log = parse([
+      ...blinds, '"dee @ d4" posts a mystery blind of 100',
+      '"dee @ d4" folds', '"tim @ t1" folds', '"bob @ b2" folds', '"cam @ c3" collected 200 from pot',
+    ]);
+    const { rows, skipped } = await runScreen({ ...log, heroId: 'b2' });
+    expect(rows).toEqual([]);
+    expect(skipped).toBe(1);
   });
 });
 

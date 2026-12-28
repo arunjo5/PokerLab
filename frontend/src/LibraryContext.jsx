@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from './AuthContext.jsx';
 import * as api from './library.js';
 
@@ -11,7 +11,7 @@ const STUB = {
   solves: [], solvesLoaded: false, refreshSolves: async () => {},
   saveSolve: async () => ({ ok: false, error: 'Sign in to save solves' }),
   renameSolve: async () => ({ ok: false }), deleteSolve: async () => ({ ok: false }),
-  openPlans: () => {},
+  openPlans: () => {}, clearLibrary: () => {},
 };
 
 const LibraryContext = createContext(STUB);
@@ -24,36 +24,47 @@ export function LibraryProvider({ children }) {
   const [solvesLoaded, setSolvesLoaded] = useState(false);
   const userKey = user ? (user.id || user.email || 'user') : '';
 
-  useEffect(() => {
+  // Discard outstanding requests too. A late response must never repopulate
+  // a cleared library or a different user's lists.
+  const inflight = useRef({});
+  const clearLibrary = useCallback(() => {
+    inflight.current = {};
     setRanges([]); setRangesLoaded(false);
     setSolves([]); setSolvesLoaded(false);
-  }, [userKey]);
+  }, []);
+  useLayoutEffect(clearLibrary, [userKey, clearLibrary]);
 
   // one in-flight list request at a time; callers during a fetch share it
-  const inflight = useRef({ ranges: null, solves: null });
   const refreshRanges = useCallback(async () => {
     if (!userKey) return;
-    if (!inflight.current.ranges) {
-      inflight.current.ranges = api.listRanges()
-        .then((res) => { if (res.ok) setRanges(res.ranges || []); setRangesLoaded(true); })
-        .finally(() => { inflight.current.ranges = null; });
+    const active = inflight.current;
+    if (!active.ranges) {
+      active.ranges = api.listRanges().then(res => {
+        if (active !== inflight.current) return;
+        if (res.ok) setRanges(res.ranges || []);
+        setRangesLoaded(true);
+      }).finally(() => { active.ranges = null; });
     }
-    return inflight.current.ranges;
+    return active.ranges;
   }, [userKey]);
 
   const refreshSolves = useCallback(async () => {
     if (!userKey) return;
-    if (!inflight.current.solves) {
-      inflight.current.solves = api.listSolves()
-        .then((res) => { if (res.ok) setSolves(res.solves || []); setSolvesLoaded(true); })
-        .finally(() => { inflight.current.solves = null; });
+    const active = inflight.current;
+    if (!active.solves) {
+      active.solves = api.listSolves().then(res => {
+        if (active !== inflight.current) return;
+        if (res.ok) setSolves(res.solves || []);
+        setSolvesLoaded(true);
+      }).finally(() => { active.solves = null; });
     }
-    return inflight.current.solves;
+    return active.solves;
   }, [userKey]);
 
   const saveRange = useCallback(async (name, keys) => {
+    const active = inflight.current;
     const res = await api.createRange({ name, keys });
-    if (res.ok) setRanges(prev => [res.range, ...prev]);
+    if (res.ok && active === inflight.current) setRanges(prev => [res.range, ...prev]);
     return res;
   }, []);
 
@@ -72,8 +83,9 @@ export function LibraryProvider({ children }) {
   }, [refreshRanges]);
 
   const saveSolve = useCallback(async (name, config, summary) => {
+    const active = inflight.current;
     const res = await api.createSolve({ name, config, summary });
-    if (res.ok) setSolves(prev => [res.solve, ...prev]);
+    if (res.ok && active === inflight.current) setSolves(prev => [res.solve, ...prev]);
     return res;
   }, []);
 
@@ -98,9 +110,9 @@ export function LibraryProvider({ children }) {
     limits: plan.limits ? plan.limits[plan.plan] : null,
     ranges, rangesLoaded, refreshRanges, saveRange, updateRange, deleteRange,
     solves, solvesLoaded, refreshSolves, saveSolve, renameSolve, deleteSolve,
-    openPlans,
+    openPlans, clearLibrary,
   }), [user, userKey, plan, ranges, rangesLoaded, refreshRanges, saveRange, updateRange, deleteRange,
-    solves, solvesLoaded, refreshSolves, saveSolve, renameSolve, deleteSolve, openPlans]);
+    solves, solvesLoaded, refreshSolves, saveSolve, renameSolve, deleteSolve, openPlans, clearLibrary]);
 
   return <LibraryContext.Provider value={value}>{children}</LibraryContext.Provider>;
 }

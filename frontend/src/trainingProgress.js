@@ -26,6 +26,10 @@ export function saveStudyGoal(account, goal) {
   } catch { return false; }
 }
 
+export function clearStudyGoal(account) {
+  try { localStorage.removeItem(storageKey(account)); } catch { /* Storage may be blocked. */ }
+}
+
 // Use the same UTC calendar as exercise allowances. A Monday anchor avoids
 // treating a local daylight-saving transition as an extra day of practice.
 export function weekOf(time) {

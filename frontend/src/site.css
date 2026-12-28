@@ -176,15 +176,28 @@ details[open] summary svg:last-child { transform:rotate(180deg); }
 .reading section { padding-top:26px; border-top:1px solid var(--border); }
 .reading .action-row { margin-top:38px; }
 .account h1 { margin-bottom:10px; }
-.account-row, .account-recovery { border-top:1px solid var(--border); padding:26px 0; }
+.account-row, .account-recovery, .account-privacy { border-top:1px solid var(--border); padding:26px 0; }
 .account-row { display:flex; align-items:center; justify-content:space-between; gap:22px; }
 .account-row p, .account-recovery p { font-size:15px; margin:5px 0; }
-.account-recovery summary { padding:0; min-height:44px; margin-block:-10px; justify-content:start; }
-.account-recovery summary svg:last-child { margin-left:auto; }
+.account summary { padding:0; min-height:44px; margin-block:-10px; justify-content:start; }
+.account summary svg:last-child { margin-left:auto; }
 .account-recovery :is(input,code) { display:block; margin:12px 0; overflow-wrap:anywhere; }
 .account-recovery input.share-link { width:min(340px,100%); min-height:44px; font:16px var(--font-ui); color:var(--text); }
 .account-recovery p { margin-top:15px; }
 .account-recovery code { color:var(--gold); user-select:all; }
+.privacy-controls { margin-top:28px; overflow-wrap:anywhere; }
+.privacy-controls [role=status]:not(:empty) { margin-bottom:20px; color:var(--gold); }
+.privacy-controls h2 { font-size:17px; }
+.privacy-controls > p { font-size:15px; margin:5px 0 17px; }
+.privacy-controls .account-row { padding:18px 0; }
+.privacy-controls .account-row:last-of-type { padding-bottom:0; }
+.privacy-controls .account-row .btn { flex-shrink:0; }
+.privacy-ids { margin:16px 0 20px; padding:0 16px; list-style:none; border-radius:12px; border:1px solid var(--border); background:var(--bg-elev); }
+.privacy-ids li { display:flex; gap:14px; align-items:center; justify-content:space-between; padding:6px 0; }
+.privacy-ids li + li { border-top:1px solid var(--border); }
+.privacy-ids code { color:var(--text-dim); font:13px var(--font-mono); white-space:nowrap; margin-left:4px; }
+.privacy-ids button { min-height:44px; flex:none; }
+.privacy-controls .pl-confirm-description p { font:inherit; margin:10px 0 0; }
 .access-page { text-align:center; max-width:min(510px,90%); margin:12vh auto; min-height:34vh; }
 .access-page .action-row { justify-content:center; }
 .access-page > svg { color:var(--gold); margin-bottom:20px; }

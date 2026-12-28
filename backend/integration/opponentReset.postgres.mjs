@@ -2,9 +2,9 @@
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { prisma } from '@/lib/prisma'
-import { readObservations, recordHands, updatePlayers } from '@/lib/playerStore'
+import { readObservations, readPlayers, recordHands, resetIdentity, updatePlayers } from '@/lib/playerStore'
 
-const owner = randomUUID(), other = randomUUID()
+const owner = randomUUID(), other = randomUUID(), personal = randomUUID()
 const ref = n => n.toString(16).padStart(64, '0')
 const person = (n, name, isSelf = false) => ({ ref:ref(n), aliases:[name], isSelf })
 const roster = { op:'identify', players:[person(1, 'Me', true), person(2,'Jake'), person(3,'Tom')] }
@@ -19,17 +19,84 @@ const observations = async (userId, id = null) => (await readObservations(userId
 beforeAll(async () => {
   const [db] = await prisma.$queryRaw`SELECT current_database() AS name`
   expect(db.name).toBe('pokerlab_phase5_test')
-  await prisma.user.createMany({ data:[{ id:owner },{ id:other }] })
-  for (const userId of [owner,other]) {
+  await prisma.user.createMany({ data:[{ id:owner },{ id:other },{ id:personal }] })
+  for (const userId of [owner,other,personal]) {
     await updatePlayers(userId,roster,true)
     await recordHands(userId,[hand])
     await prisma.search.create({data:{ userId, favorite:true, players:[], board:[], odds:{}, isReplay:true, replay }})
   }
 })
 afterAll(async () => {
-  await prisma.user.deleteMany({ where:{ id:{ in:[owner,other] } } })
+  await prisma.user.deleteMany({ where:{ id:{ in:[owner,other,personal] } } })
   await prisma.$disconnect()
 })
+
+it('forgets only personal links while retaining sessions, bankroll and other seats through slot reuse', async () => {
+  const userId = personal
+  const { profiles:[me,jake,tom] } = await updatePlayers(userId,{op:'identify',players:[person(6,'Alt',true)]},true)
+  const second = { ...hand, handKey:ref(7), seats:[{ ...seats[0], ref:ref(6) }, ...seats.slice(1)] }
+  await recordHands(userId,[second])
+  const alt = await prisma.search.create({data:{ userId, players:[], board:[], odds:{}, isReplay:true,
+    playerNames:['Alt','Jake','Tom'], replay:{ ...replay, refs:second.seats.map(s => s.ref),
+      setup:{seats:[{name:'Alt',cards:[1,2]},{name:'Jake'},{name:'Tom'}]} } }})
+  const session = await prisma.importSession.create({data:{userId,id:'game1',label:'Saved',importedAt:new Date(),
+    expected:1,received:1,complete:true,upload:new Date(),hands:{create:{handId:'h1',data:Buffer.from([1])}}},include:{hands:true}})
+  const ledger = await prisma.ledgerEntry.create({data:{userId,key:'one',sessionId:'game1',summary:{net:12}}})
+  const reset = {op:'resetIdentity',profileId:me.id,confirmation:'RESET IDENTITY'}
+  await expect(resetIdentity(userId,{...reset,profileId:jake.id})).rejects.toThrow()
+  await expect(resetIdentity(userId,{...reset,confirmation:'RESET'})).rejects.toThrow()
+  expect(await observations(userId)).toEqual([hand,second])
+
+  const unlink = {op:'unlinkSelf',profileId:me.id,ref:ref(6)}
+  await resetIdentity(userId,unlink)
+  await expect(resetIdentity(userId,unlink)).rejects.toThrow()
+  expect((await readPlayers(userId,true)).profiles).toEqual([{...me,refs:[me.refs[0]]},jake,tom])
+  const forgotten = [{ref:null,stats:[],self:true},seats[1],seats[2]]
+  // The replacement takes the now-free highest slot. Old observations must stay detached.
+  await updatePlayers(userId,{op:'identify',players:[person(8,'New')]},true)
+  expect(await observations(userId)).toEqual([hand,{...second,seats:forgotten}])
+  const updated = await prisma.search.findUniqueOrThrow({where:{id:alt.id}})
+  expect(updated.playerNames).toEqual(['You','Jake','Tom'])
+  expect(updated.replay).toEqual({...replay,refs:[null,ref(2),ref(3)],hiddenOpponents:[0],
+    setup:{seats:[{name:'You',cards:[1,2]},{name:'Jake'},{name:'Tom'}]}})
+  await resetIdentity(userId,reset)
+  expect((await readPlayers(userId,true)).profiles.map(p => p.name)).toEqual(['Jake','Tom','New'])
+  expect((await observations(userId)).map(h => h.seats)).toEqual([forgotten,forgotten])
+  const original = await prisma.search.findFirstOrThrow({where:{userId,favorite:true}})
+  expect(original.replay).toEqual({...replay,refs:[null,ref(2),ref(3)],hiddenOpponents:[0],
+    setup:{seats:[{name:'You'},{name:'Jake'},{name:'Tom'}]}})
+  expect(await prisma.ledgerEntry.findFirst({where:{userId}})).toEqual(ledger)
+  expect(await prisma.importSession.findFirst({where:{userId},include:{hands:true}})).toEqual(session)
+  await updatePlayers(userId,{op:'resetStats',profileId:jake.id},true)
+  const masked = [forgotten[0],{ref:null,stats:[]},seats[2]]
+  expect((await observations(userId)).map(h => h.seats)).toEqual([masked,masked])
+  expect((await saved(other)).replay).toEqual(replay)
+  expect(await observations(other)).toEqual([hand])
+})
+
+it('anonymizes a full Pro library across batch boundaries and keeps every hand', async () => {
+  const userId = randomUUID()
+  await prisma.user.create({data:{id:userId,plan:'pro'}})
+  try {
+    const { profiles:[me] } = await updatePlayers(userId,roster,true)
+    await prisma.$executeRaw`
+      INSERT INTO "Search" (id, "userId", players, board, odds, "isReplay", replay)
+      SELECT ${userId} || n::text, ${userId}, '[]', '[]', '{}', true, ${JSON.stringify(replay)}::jsonb
+      FROM generate_series(1, 10000) n`
+    await prisma.$executeRaw`
+      INSERT INTO "Observation" ("userId", "handKey", "sessionId", format, slots, counters)
+      SELECT ${userId}, int4send(n), 'game', 'short-handed', ARRAY[0,1,2], decode('010101020103','hex')
+      FROM generate_series(1, 10000) n`
+    await resetIdentity(userId,{op:'resetIdentity',profileId:me.id,confirmation:'RESET IDENTITY'})
+    const [counts] = await prisma.$queryRaw`
+      SELECT count(*)::int AS total, count(*) FILTER (
+        WHERE replay#>>'{setup,seats,0,name}' = 'You' AND replay#>'{refs,0}' = 'null'::jsonb
+          AND replay#>>'{refs,1}' = ${ref(2)} AND replay#>>'{stats,net}' = '12'
+      )::int AS anonymous FROM "Search" WHERE "userId" = ${userId}`
+    expect(counts).toEqual({total:10000,anonymous:10000})
+    expect(await prisma.observation.count({where:{userId,slots:{equals:[-2,1,2]}}})).toBe(10000)
+  } finally { await prisma.user.delete({where:{id:userId}}) }
+}, 30000)
 
 it('keeps one observation available in every overlapping session and backfills missing dates', async () => {
   const at = '2024-02-01T04:01:00.000Z'

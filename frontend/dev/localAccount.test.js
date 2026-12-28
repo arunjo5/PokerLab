@@ -302,6 +302,94 @@ describe('private development account', () => {
   });
 });
 
+describe('Local Pro data and privacy', () => {
+  const headers = { 'x-pokerlab-account': 'local-pro' };
+  const reset = (body, options = {}) => request('/account/data', 'POST', body, { ...headers, ...options });
+  const resetData = { op: 'resetData', confirmation: 'RESET ALL DATA' };
+  const unlink = (profileId, ref) => reset({ op: 'unlinkSelf', profileId, ref });
+  const profiles = async () => (await request('/players')).data.profiles;
+
+  it('requires the current account and exact confirmation without changing stored data on failure', async () => {
+    await request('/share', 'POST', { kind: 'replay', payload: 'keep' });
+    const before = readFileSync(file, 'utf8');
+    expect((await reset(resetData, { 'content-type': 'text/plain' })).status).toBe(415);
+    expect((await reset(resetData, { origin: 'https://other.example' })).status).toBe(403);
+    expect((await request('/account/data', 'POST', resetData)).status).toBe(409);
+    expect((await reset(resetData, { 'x-pokerlab-account': 'someone-else' })).status).toBe(409);
+    expect((await reset({ ...resetData, confirmation: 'RESET' })).status).toBe(400);
+    expect((await reset({ ...resetData, extra: true })).status).toBe(400);
+    expect((await reset({ op: 'resetIdentity', profileId: 'me' })).status).toBe(400);
+    expect((await reset({ op: 'resetAll', confirmation: 'RESET' })).status).toBe(400);
+    expect((await reset({ ...resetData, extra: 'a'.repeat(4096) })).status).toBe(413);
+    const form = new URLSearchParams((await request('/auth/csrf')).data);
+    await request('/auth/signout', 'POST', form);
+    expect((await reset(resetData)).status).toBe(401);
+    expect(readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  it('unlinks one ID at a time, including the last, without creating an opponent', async () => {
+    const [first, next, other] = ['a', 'b', 'c'].map(c => ({ ref: c.repeat(64), aliases: [c], isSelf: c !== 'c' }));
+    await request('/players', 'POST', { op: 'identify', players: [first, next, other] });
+    const [me, opponent] = await profiles();
+    const hands = [first, next].map(({ ref }, i) => ({
+      handKey: String(i).repeat(64), sessionId: 's1', playedAt: null, format: 'heads-up',
+      seats: [{ ref: other.ref, stats: [1, 2] }, { ref, stats: [1, 3] }],
+    }));
+    await request('/observations', 'POST', { hands });
+    const anonymized = i => ({ ...hands[i], seats: [hands[i].seats[0], { ref: null, stats: [], self: true }] });
+    expect((await unlink(opponent.id, other.ref)).status).toBe(404);
+    expect((await unlink(me.id, first.ref)).data).toEqual({ ok: true });
+    expect((await unlink(me.id, first.ref)).status).toBe(409);
+    expect(await profiles()).toEqual([{ ...me, refs: [me.refs[1]] }, opponent]);
+    expect((await request('/observations')).data.hands).toEqual([anonymized(0), hands[1]]);
+    expect((await unlink(me.id, next.ref)).data).toEqual({ ok: true });
+    api = localAccount(file);
+    expect(await profiles()).toEqual([opponent]);
+    expect((await request('/observations')).data.hands).toEqual([anonymized(0), anonymized(1)]);
+  });
+
+  it('forgets personal aliases and seat references but retains results, other seats and the ledger', async () => {
+    const ledgers = [{ key: 'ledger', net: 42 }];
+    writeFileSync(file, JSON.stringify({ hands: [], ledgers }));
+    api = localAccount(file);
+    const refs = ['a', 'b'].map(c => c.repeat(64));
+    const players = refs.map((ref, i) => ({ ref, aliases: ['Alias' + i], isSelf: i === 0 }));
+    await request('/players', 'POST', { op: 'identify', players });
+    const [me, opponent] = await profiles();
+    const replay = { refs, hero: 0, setup: { seats: [{ name: 'Alias0' }, { name: 'Alias1' }] }, stats: { net: 42 } };
+    const { search } = (await request('/searches', 'POST', { isReplay: true, replay, favorite: true })).data;
+    const seats = refs.map(ref => ({ ref, stats: [1, 2] }));
+    const hand = { handKey: 'd'.repeat(64), sessionId: 's1', playedAt: null, format: 'heads-up', seats };
+    await request('/observations', 'POST', { hands: [hand] });
+    const command = { op: 'resetIdentity', profileId: me.id, confirmation: 'RESET IDENTITY' };
+    expect((await reset(command)).data).toEqual({ ok: true });
+    api = localAccount(file);
+    expect(await profiles()).toEqual([opponent]);
+    expect((await request('/observations')).data.hands[0].seats).toEqual([{ ref: null, stats: [], self: true }, seats[1]]);
+    expect((await request('/bankroll')).data.records).toEqual(ledgers);
+    const row = (await request('/searches/' + search.id)).data.search;
+    expect(row).toMatchObject({ favorite: true, replay: { hero: 0, stats: { net: 42 }, refs: [null, refs[1]] } });
+    expect(readFileSync(file, 'utf8')).not.toContain('Alias0');
+    expect(readFileSync(file, 'utf8')).not.toContain(refs[0]);
+  });
+
+  it('persists a blank workspace across restarts while keeping the Pro account usable', async () => {
+    const keys = ['hands', 'ranges', 'solves', 'links', 'ledgers', 'profiles', 'observations', 'reports', 'measurements', 'uploads'];
+    const db = Object.fromEntries(keys.map(k => [k, [{ id: 'private', favorite: true }]]));
+    db.training = { sessions: [{ id: 'private' }], bank: [{ key: 'private' }] };
+    writeFileSync(file, JSON.stringify(db));
+    api = localAccount(file);
+    expect((await reset(resetData)).data).toEqual({ ok: true });
+    api = localAccount(file);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ hands: [], ranges: [], solves: [], links: [] });
+    expect((await request('/auth/session')).data.user.id).toBe('local-pro');
+    expect((await request('/billing/status')).data).toMatchObject({ plan: 'pro', saved: 0 });
+    expect((await request('/sessions?list=1')).data.sessions).toEqual([]);
+    expect((await request('/training')).data).toMatchObject({ history: [], bank: [] });
+    expect((await request('/ranges', 'POST', { name: 'New', keys: ['AA'] })).status).toBe(200);
+  });
+});
+
 describe('Local Pro bankroll', () => {
   const ledger = {
     key: 'a'.repeat(64), label: 'Saturday cash', sessionId: 'session-0', unit: '$', hero: 'Reed',

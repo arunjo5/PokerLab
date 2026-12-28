@@ -1,5 +1,5 @@
 import { cardToId, evaluate7, RANK } from './pokerEngine.js';
-import { ReplayEngine as E } from './replayerEngine.js';
+import { POST, ReplayEngine as E } from './replayerEngine.js';
 import { CAT_NAME } from './solverEngine.js';
 
 const ACTIONS = ['check', 'bet', 'raise', 'call', 'fold'];
@@ -28,7 +28,7 @@ function valueHand(cards, board) {
 
 // Rank opportunities by stakes in big blinds, then give extra weight to
 // specific lines worth studying. Never use the winner or future cards.
-function classify(d, st, hero, cards, bb) {
+function classify(d, st, hero, cards, bb, vpip) {
   const { type, street, pot, call, paid, eligiblePot } = d;
   const streetName = E.STREET_NAMES[street].toLowerCase();
   // Only the part of a wager that an active opponent could match is at risk.
@@ -53,7 +53,7 @@ function classify(d, st, hero, cards, bb) {
   if ((type === 'call' || type === 'fold') && call > 0) {
     // A routine preflop fold to a shove is usually uninteresting. Revisit it
     // if the player already entered the pot voluntarily.
-    const involved = street > 0 || type === 'call' || st.streetContrib[hero] > bb;
+    const involved = street > 0 || vpip;
     const expensive = size >= 10 || (!street && size >= 8) ||
       (street > 0 && size >= 4 && call * (street === 3 ? 3 : 2) >= eligiblePot);
     const allIn = call === st.stacks[hero];
@@ -107,7 +107,8 @@ export function screenHand(replay, hero) {
   const player = seats[hero];
   if (!player.stack || player.sittingOut || player.sitOut || player.dealtIn === false) return null;
 
-  const st = E.initState(setup);
+  let st;
+  try { st = E.initState(setup); } catch { return null; }
   const decisions = [];
   let frame = 0, vpip = false;
   for (const action of actions) {
@@ -131,14 +132,23 @@ export function screenHand(replay, hero) {
       const eligiblePot = st.pot - excess;
       const price = call > 0 ? 100 * call / (eligiblePot + call) : null;
       const d = { frame, street, type, pot: st.pot, eligiblePot, call, paid, price, board: board.slice(0, st.boardDealt) };
-      decisions.push({ ...d, ...classify(d, st, hero, player.cards || [], setup.bb) });
+      decisions.push({ ...d, ...classify(d, st, hero, player.cards || [], setup.bb, vpip) });
     }
     E.applyAction(st, action);
     frame++;
   }
-  // Walks and forced all-ins still belong in the session totals.
-  if (!decisions.length && !(st.committed[hero] && (st.handOver || st.allin[hero]))) return null;
+  // With no small blind, a walk returns the entire big blind. Only a
+  // confirmed zero award to that seat settles a zero pot.
+  const post = setup.posts?.length === 1 ? setup.posts[0] : null;
   const payouts = won && typeof won === 'object' ? Object.values(won) : [];
-  const net = payouts.every(chips) && payouts.some(n => n > 0) ? (won[hero] ?? 0) - st.committed[hero] : null;
+  const refundedWalk = post?.type === POST.BB && st.handOver && !st.folded[post.seat] &&
+    st.pot === 0 && st.street === 0 && actions.every(a => a.type === 'fold') &&
+    payouts.length === 1 && won[post.seat] === 0;
+  // A short blind can also put the table all-in before anyone acts.
+  const forced = st.committed[hero] > 0 && (st.handOver || st.allin[hero] ||
+    (st.nextSeat == null && E.liveActorCount(st) <= 1));
+  if (!decisions.length && !refundedWalk && !forced) return null;
+  const settled = refundedWalk || (st.pot > 0 && payouts.every(chips) && payouts.some(n => n > 0));
+  const net = settled ? (won[hero] ?? 0) - st.committed[hero] : null;
   return { decisions, net, pot: st.pot, vpip };
 }

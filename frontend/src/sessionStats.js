@@ -106,7 +106,7 @@ export function opponentModel(o) {
 // Preflop frames have no board-deal offsets. Both players need room to put in
 // more chips or a raise would be impossible (e.g. a heads-up shove).
 export function threeBetOpportunity(state, hero) {
-  if (!state) return false;
+  if (!state || state.raiseLocked === hero || state.acted?.[hero]) return false;
   return state.stacks[hero] + state.streetContrib[hero] > state.toCall &&
     state.stacks.some((stack, i) => i !== hero && !state.folded[i] && stack + state.streetContrib[i] > state.toCall);
 }
@@ -160,7 +160,7 @@ export function analyzeHand(replay, heroSeat) {
   return {
     v: STATS_VERSION,
     hero,
-    pos: players === setup.seats.length ? setup.seats[hero].pos || null : ReplayEngine.posLabel(setup, hero),
+    pos: setup.posts || players !== setup.seats.length ? ReplayEngine.posLabel(setup, hero) : setup.seats[hero].pos || null,
     players,
     format: formatForCount(players),
     bb: Number(setup.bb) || 0,
@@ -272,7 +272,7 @@ export function cumulativeNet(items, unit = resultUnits(items)[0]) {
   });
 }
 
-const POS_ORDER = ['UTG', 'UTG1', 'UTG2', 'MP', 'MP1', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
+const POS_ORDER = ['UTG', 'UTG1', 'UTG2', 'UTG+3', 'MP', 'MP1', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
 
 // items: [{ id, name, createdAt, session, stats }]; rows without stats are skipped
 export function aggregate(items, unit = resultUnits(items)[0]) {

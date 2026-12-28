@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Download, KeyRound, Settings, ChevronDown } from 'lucide-react';
 import { fetchBatch } from './api.js';
 import { RouteLink } from './Site.jsx';
+import { DataPrivacy } from './DataPrivacy.jsx';
 
 export async function recoveryRequest(fields) {
   const res = await fetch('/api/recovery', {
@@ -56,7 +57,7 @@ function RecoveryKey() {
   </details>;
 }
 
-export function ExportHands() {
+export function ExportHands({ onBusyChange } = {}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const active = useRef();
@@ -66,6 +67,7 @@ export function ExportHands() {
     const { signal } = active.current;
     const options = { credentials: 'include', cache: 'no-store', retryLimit: 2, signal };
     setBusy(true);
+    onBusyChange?.(true);
     setError(false);
     try {
       const exportRows = [], reports = [], seen = new Set();
@@ -102,14 +104,15 @@ export function ExportHands() {
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 30000);
     } catch { setError(true); }
-    finally { setBusy(false); }
+    finally { setBusy(false); onBusyChange?.(false); }
   }
   return <div><button className="btn" onClick={download} disabled={busy}><Download size={15}/>{busy ? 'Preparing export…' : 'Export hands'}</button>
     {error && <p role="alert">Export failed. Please try again.</p>}
   </div>;
 }
 
-export function Account({ user, plan, navigate, manage, signOut, toggle, theme }) {
+export function Account({ user, plan, navigate, manage, signOut, toggle, theme, saving, onReset }) {
+  const [exporting, setExporting] = useState(false);
   const pro = plan.plan === 'pro';
   return <main className="reading account">
     <h1>Account settings</h1>
@@ -119,9 +122,10 @@ export function Account({ user, plan, navigate, manage, signOut, toggle, theme }
     </div>
     {!user.isFixture && (pro && plan.hasCustomer ? <button className="btn" onClick={manage}><Settings size={16}/>Manage subscription</button> :
       <RouteLink className="btn" to="plans" navigate={navigate}>Compare plans</RouteLink>)}</div>
-    <div className="account-row"><div><h2>Hand history</h2><p>{plan.saved?.toLocaleString()} of {plan.saveCap?.toLocaleString()} hands saved. Download a JSON copy including session statistics, names and known cards.</p></div><ExportHands/></div>
+    <div className="account-row"><div><h2>Hand history</h2><p>{plan.saved?.toLocaleString()} of {plan.saveCap?.toLocaleString()} hands saved. Download a JSON copy including session statistics, names and known cards.</p></div><ExportHands onBusyChange={setExporting}/></div>
     <div className="account-row"><div><h2>Appearance</h2><p>Using the {theme} theme on this device.</p></div><button className="btn" onClick={toggle}>Use {theme === 'dark' ? 'light' : 'dark'} theme</button></div>
     {!user.isFixture && user.email && !user.email.includes('@') && <RecoveryKey/>}
+    {user.id && <DataPrivacy key={user.id} saving={saving || exporting} onReset={onReset}/>}
     <button className="btn btn-danger" onClick={signOut}>Sign out</button>
   </main>;
 }

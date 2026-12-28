@@ -9,6 +9,7 @@ import { handDate, inPeriod, periodBounds, playedTime, timestamp } from './histo
 import { filterHistory } from './HistoryFilters.jsx';
 import { observationFor, opponentProfiles, profileDraft, profileTrends } from './opponentProfiles.js';
 import { historyHero } from './handFormat.js';
+import { analyzeHand } from './sessionStats.js';
 import { riverReads } from './opponentReads.js';
 import { exampleReplay } from './playgroundExample.js';
 import { observationInputs } from '../../backend/src/lib/players.ts';
@@ -107,6 +108,24 @@ describe('Compact observations and historical recalculation', () => {
   const a = 'a'.repeat(64), b = 'b'.repeat(64), c = 'c'.repeat(64), d = 'd'.repeat(64);
   const original = { id:'old', replay:{...exampleReplay, refs:[a,b], observationKey:a, playedAt:'2025-01-01T00:00:00.000Z'} };
   const guest = { id:'new', replay:{...exampleReplay, refs:[c,d], observationKey:b, hero:null, playedAt:'2026-01-01T00:00:00.000Z'} };
+  it('keeps the actual big blind and dead poster distinct in personal and archived opponent stats', () => {
+    // These posts total the same as a normal SB/BB, but belong to different players.
+    const seats = ['BTN','SB','BB','UTG'].map(pos => ({ stack:100, pos }));
+    const setup = { seats, sb:1, bb:2, posts:[{ type:2, seat:1, amount:2 }, { type:5, seat:3, amount:1 }] };
+    const actions = [{seat:2,type:'fold'}, {seat:3,type:'fold'}, {seat:0,type:'raise',amount:5}, {seat:1,type:'fold'}];
+    const replay = { setup, actions, won:{0:5}, refs:[a,b,c,d], observationKey:a, hero:0 };
+    const personal = seats.map((_, i) => analyzeHand(replay, i));
+    expect(personal.map(s => s.net)).toEqual([3,-2,0,-1]);
+    expect(personal.map(s => s.pos)).toEqual(['BTN','BB','UTG','CO']);
+    const directory = [person('Self',[a],true), person('Blind',[b]), person('Next',[c]), person('Returning',[d])];
+    const archive = [observationFor({replay},'s1')];
+    for (const profiles of [opponentProfiles([{replay}],{directory}), opponentProfiles([],{directory,archive})]) {
+      const hands = profiles.map(p => p.history[0]);
+      expect(hands.map(h => h.position).sort()).toEqual(['BB','CO','UTG']);
+      expect(hands.every(h => !h.vpip && !h.pfr && !h.threeBet)).toBe(true);
+      expect(hands.filter(h => h.chances).map(h => h.position)).toEqual(['BB']);
+    }
+  });
   it('replays and compact observations count once, without persisting names, boards or actions in the archive', () => {
     const archive = [observationFor(original,'s1'), observationFor(guest,'s2')];
     expect(observationInputs({hands:archive})).toHaveLength(2);

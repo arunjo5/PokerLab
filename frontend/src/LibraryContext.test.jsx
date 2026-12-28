@@ -64,6 +64,7 @@ function Probe() {
       <button onClick={run(() => lib.renameSolve('s1', 'Turn probe'))}>rename-solve</button>
       <button onClick={run(() => lib.deleteSolve('s1'))}>delete-solve</button>
       <button onClick={lib.openPlans}>open-plans</button>
+      <button onClick={lib.clearLibrary}>clear-library</button>
     </div>
   );
 }
@@ -174,6 +175,31 @@ describe('LibraryProvider plan and limits', () => {
 });
 
 describe('refreshRanges / refreshSolves', () => {
+  it('drops cached ranges and ignores pre-reset responses for ranges and solves', async () => {
+    let ranges, solves;
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/ranges': vi.fn().mockResolvedValueOnce(ok({ ranges:[range('r1','Old')] }))
+        .mockImplementation(() => new Promise(resolve => { ranges = resolve; })),
+      '/api/solves': () => new Promise(resolve => { solves = resolve; }),
+    });
+    renderLib();
+    await signedIn();
+    await click('refresh-ranges');
+    expect(names('ranges')).toEqual(['Old']);
+    await click('refresh-ranges');
+    await click('refresh-solves');
+    await click('clear-library');
+    await act(async () => {
+      ranges(ok({ ranges:[range('r1','Old')] }));
+      solves(ok({ solves:[solve('s1','Old')] }));
+    });
+    expect(json('ranges')).toEqual([]);
+    expect(json('solves')).toEqual([]);
+    expect(txt('ranges-loaded')).toBe('false');
+    expect(txt('solves-loaded')).toBe('false');
+  });
+
   it('GETs each collection on demand and marks it loaded', async () => {
     mockFetch({
       '/api/auth/session': ok({ user: USER }),

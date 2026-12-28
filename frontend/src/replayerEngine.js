@@ -34,10 +34,63 @@ function dealtOrder(setup) {
   return order;
 }
 
-function postBlind(st, seat, amt) {
+// Only nonstandard imports need a posting list. These codes match PokerNow.
+// A dead post is money in the pot, but gives no credit toward a call.
+export const POST = { BB: 2, SB: 3, LIVE: 4, DEAD: 5, STRADDLE: 'straddle' };
+
+function validPosts(setup) {
+  const { posts, seats } = setup;
+  if (posts === undefined) return true;
+  if (!Array.isArray(posts) || !Array.isArray(seats) || posts.length > 2 * seats.length ||
+      !Number.isSafeInteger(setup.bb) || setup.bb <= 0) return false;
+  const live = new Set(), dead = new Set();
+  const remaining = seats.map((seat, i) => seat?.stack -
+    (setup.antes?.length ? setup.antes[i] || 0 : setup.ante || 0));
+  let bb = 0, sb = 0, price = setup.bb;
+  for (const post of posts) {
+    if (!post || !Object.values(POST).includes(post.type)) return false;
+    const { type, seat, amount } = post;
+    if (!Number.isInteger(seat) || !dealtIn(seats[seat]) || !Number.isSafeInteger(amount) || amount <= 0) return false;
+    if (!(remaining[seat] >= amount)) return false;
+    remaining[seat] -= amount;
+    const seen = type === POST.DEAD ? dead : live;
+    if (seen.has(seat)) return false;
+    seen.add(seat);
+    if (type === POST.BB) bb++;
+    if (type === POST.SB) sb++;
+    if (type === POST.STRADDLE) {
+      if (amount <= price) return false;
+      price = amount;
+    } else if (type !== POST.DEAD && amount > setup.bb) return false;
+  }
+  return bb === 1 && sb <= 1;
+}
+
+function positionsForSetup(setup) {
+  const order = dealtOrder(setup);
+  const labels = setup.seats.map(() => 'Out');
+  const positions = positionsForCount(order.length);
+  if (!setup.posts) {
+    order.forEach((seat, i) => { labels[seat] = positions[i] || 'Out'; });
+    return labels;
+  }
+  const bb = setup.posts.find(p => p.type === POST.BB).seat;
+  const sb = setup.posts.find(p => p.type === POST.SB)?.seat;
+  labels[order[0]] = 'BTN';
+  labels[bb] = 'BB';
+  if (sb != null && order.length > 2) labels[sb] = 'SB';
+  // A vacant SB leaves an extra early-position player. Retain the usual
+  // cut-off and button labels instead of moving everyone one seat over.
+  const others = order.filter(i => labels[i] === 'Out');
+  const field = POS_BY_COUNT[others.length + 3]?.slice(3) || ['UTG', 'UTG1', 'UTG2', 'UTG+3', 'MP', 'LJ', 'HJ', 'CO'];
+  others.forEach((seat, i) => { labels[seat] = field[i]; });
+  return labels;
+}
+
+function postBlind(st, seat, amt, dead = false) {
   const pay = Math.min(amt, st.stacks[seat]);
   st.stacks[seat] -= pay;
-  st.streetContrib[seat] += pay;
+  if (!dead) st.streetContrib[seat] += pay;
   st.committed[seat] += pay;
   st.pot += pay;
   if (st.stacks[seat] === 0) st.allin[seat] = true;
@@ -81,14 +134,24 @@ function initState(setup) {
     st.nextSeat = null;
     return st;
   }
-  const blinds = blindSeats(order.length);
-  const sb = order[blinds.sb], bb = order[blinds.bb];
-  postBlind(st, sb, Number(setup.sb) || 0);
-  postBlind(st, bb, Number(setup.bb) || 0);
   st.toCall = Number(setup.bb) || 0;
-  st.lastRaiseSize = Number(setup.bb) || 1;
-  st.aggressor = bb;
-  st.nextSeat = findNext(st, st.street === 0 ? bb : 0);
+  if (setup.posts !== undefined) {
+    if (!validPosts(setup)) throw new Error('Invalid blind posts');
+    st.aggressor = setup.posts.find(p => p.type === POST.BB).seat;
+    for (const { seat, amount, type } of setup.posts) {
+      postBlind(st, seat, amount, type === POST.DEAD);
+      if (type === POST.STRADDLE) {
+        st.aggressor = seat;
+        st.toCall = st.lastRaiseSize = amount;
+      }
+    }
+  } else {
+    const blinds = blindSeats(order.length);
+    st.aggressor = order[blinds.bb];
+    postBlind(st, order[blinds.sb], Number(setup.sb) || 0);
+    postBlind(st, st.aggressor, st.toCall);
+  }
+  continueBetting(st, st.aggressor);
   return st;
 }
 
@@ -106,6 +169,14 @@ function findNext(st, fromSeat) {
     if (needsAction(st, cand)) return cand;
   }
   return null;
+}
+
+function continueBetting(st, fromSeat) {
+  // A short BB sets the normal price while several players can act. The
+  // last player with chips only has to match the actual live wager.
+  if (liveActorCount(st) <= 1) st.toCall = Math.min(st.toCall, Math.max(...st.streetContrib));
+  st.nextSeat = findNext(st, fromSeat);
+  if (st.nextSeat == null) settleUncalled(st);
 }
 
 // whatever the top street contribution had over the next one was never called:
@@ -158,7 +229,7 @@ function legalOptions(st, setup) {
     canCall,
     callAmt,
     canBet: !facingBet && stack > 0,
-    canRaise: facingBet && stack > owe,
+    canRaise: facingBet && !st.acted[seat] && stack > owe && liveActorCount(st) > 1,
     minBet: Math.min(Number(setup.bb) || 1, stack),
     minRaiseTo: Math.min(minRaiseTo, maxTo),
     maxTo,
@@ -195,12 +266,15 @@ function applyAction(st, action) {
     st.streetContrib[seat] = target;
     st.committed[seat] += pay;
     st.pot += pay;
-    if (raiseIncrement > 0) st.lastRaiseSize = raiseIncrement;
+    if (raiseIncrement >= st.lastRaiseSize) st.lastRaiseSize = raiseIncrement;
     st.toCall = Math.max(st.toCall, target);
     st.aggressor = seat;
-    // Everyone else owes a response again.
+    // A short all-in still requires a response. Only reopen raising for
+    // players facing a full increment since they acted, including a series
+    // of small all-ins that add up to a full raise.
     for (let i = 0; i < st.N; i++) {
-      if (i !== seat && !st.folded[i] && !st.allin[i]) st.acted[i] = false;
+      if (i !== seat && !st.folded[i] && !st.allin[i] &&
+          st.toCall - st.streetContrib[i] >= st.lastRaiseSize) st.acted[i] = false;
     }
     st.acted[seat] = true;
     if (st.stacks[seat] === 0) st.allin[seat] = true;
@@ -212,9 +286,7 @@ function applyAction(st, action) {
     st.nextSeat = null;
     return;
   }
-  st.nextSeat = findNext(st, seat);
-  // round closed: a shove nobody could match gets its excess back
-  if (st.nextSeat == null) settleUncalled(st);
+  continueBetting(st, seat);
 }
 
 function streetComplete(st) {
@@ -244,11 +316,13 @@ function snapshot(st, meta) {
     boardDealt: st.boardDealt,
     toCall: st.toCall,
     nextSeat: st.nextSeat,
+    ...(st.nextSeat != null && st.acted[st.nextSeat] && { raiseLocked: st.nextSeat }),
     handOver: st.handOver,
   }, meta);
 }
 
 function posLabel(setup, seat) {
+  if (setup.posts) return positionsForSetup(setup)[seat];
   if (setup.seats.some(s => !dealtIn(s))) {
     const order = dealtOrder(setup);
     return POS_BY_COUNT[order.length]?.[order.indexOf(seat)] || 'Out';
@@ -347,7 +421,7 @@ function liveState(setup, actions, board) {
 
 export const ReplayEngine = {
   POS_BY_COUNT, STREET_NAMES, STREET_BOARD,
-  positionsForCount, blindSeats, dealtOrder,
+  positionsForCount, positionsForSetup, validPosts, blindSeats, dealtOrder,
   initState, applyAction, advanceStreet, streetComplete,
   legalOptions, liveState, buildReplay,
   activeCount, liveActorCount, needsAction, findNext,

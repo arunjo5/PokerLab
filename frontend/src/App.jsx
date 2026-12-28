@@ -5,11 +5,14 @@ import { Account } from './Account.jsx';
 import { Information } from './Information.jsx';
 import { clearWorkspace, coachingViews, keepWorkspace, pendingWorkspace, useNavigation } from './navigation.js';
 import { invalidateStatsHands } from './statsHands.js';
+import { clearStudyGoal } from './trainingProgress.js';
 import { PlayingCard, EmptyCardSlot, SUIT_GLYPH, BoardStrip, ThemeIcon, Chevron } from './Cards.jsx';
 import { CardGrid, CardPicker, PickerDialog, RangePicker } from './Pickers.jsx';
 import { PlayerSeat } from './Seat.jsx';
 import { sampleHand } from './sampleHand.js';
 import { useAuth } from './AuthContext.jsx';
+import { useLibrary } from './LibraryContext.jsx';
+import { resetAccountData } from './api.js';
 import { useFlash } from './hooks.js';
 import { historyHero } from './handFormat.js';
 import { ConfirmDialog } from './ConfirmDialog.jsx';
@@ -208,6 +211,7 @@ export default function App() {
   }, [view, reviewSelection, temporary?.receipt?.session?.id, temporary?.session.id]);
   // Discard reads from an older session or a superseded history refresh.
   const historyVersion = useRef(0);
+  const linksVersion = useRef(0);
   const resumed = useRef(false);
   useEffect(() => {
     if (authLoading || resumed.current) return;
@@ -245,31 +249,77 @@ export default function App() {
     return () => window.removeEventListener('pokerlab:redirect', save);
   }, [view, accountId, interval, importAfterLogin, overCap, players, board, playerNames, pot, callAmt]);
 
+  // Discard open imports as well as cached rows. A retry from an old review
+  // could otherwise rebuild a profile the user just removed.
+  const clearAccountState = useCallback((keepCalculator = false) => {
+    clearWorkspace();
+    historyVersion.current++;
+    linksVersion.current++;
+    setHistoryLoading(false); setHistoryLoadingMore(false); setLinksLoading(false);
+    closeReview(); setImportToast(null); setNoticeToast(null);
+    setSaveModalOpen(false); setLimitPrompt(false); setShareUrl('');
+    solverDraft.current = replayDraft.current = null;
+    reviewTool.current = null;
+    setReviewOrigin(null); setReviewSelection({});
+    setTraining({}); setCoaching({}); setLedgerDraft(null); practiceImport.current = false;
+    savedImports.current = playerCache.current = null;
+    invalidateStatsHands();
+    setReplayHand(null); setHistory([]); setHistoryCursor(null); setLinks(null);
+    setShowHistory(false); setReplaceReview(false); setUploadOpen(false); setShowShare(false);
+    historyLoadedRef.current = starredLoadedRef.current = limitShownRef.current = false;
+    historyInflightRef.current = null;
+    if (!keepCalculator) {
+      setFavorite(null); pendingFavorite.current = null;
+      currentSnapshotRef.current = lastSavedScenarioRef.current = null;
+      setPlayers(Array(9).fill(null)); setBoard([]); setPlayerNames(Array(9).fill(null));
+      setPot(''); setCallAmt(''); setIntervalChoice(null);
+    }
+  }, [setImportToast, setNoticeToast, closeReview]);
   // Clear the previous account's workspace before painting the signed-out page.
   React.useLayoutEffect(() => {
     if (authLoading) return;
     if (previousOwner.current && previousOwner.current !== accountId) {
-      clearWorkspace();
-      historyVersion.current++;
-      setHistoryLoading(false); setHistoryLoadingMore(false); setLinksLoading(false);
-      closeReview(); setImportToast(null); setNoticeToast(null);
-      setSaveModalOpen(false); setLimitPrompt(false); setShareUrl('');
-      setFavorite(null); pendingFavorite.current = null;
-      solverDraft.current = replayDraft.current = null;
-      reviewTool.current = null;
-      setReviewOrigin(null); setReviewSelection({});
-      setTraining({}); setCoaching({}); setLedgerDraft(null); practiceImport.current = false;
-      savedImports.current = playerCache.current = null;
-      invalidateStatsHands();
-      setReplayHand(null); setHistory([]); setHistoryCursor(null); setLinks(null);
-      setShowHistory(false); setReplaceReview(false); setUploadOpen(false); setShowShare(false);
-      historyLoadedRef.current = limitShownRef.current = false;
-      historyInflightRef.current = currentSnapshotRef.current = lastSavedScenarioRef.current = null;
-      setPlayers(Array(9).fill(null)); setBoard([]); setPlayerNames(Array(9).fill(null));
-      setPot(''); setCallAmt(''); setIntervalChoice(null); setView('home');
+      clearAccountState();
+      setView('home');
     }
     previousOwner.current = accountId;
-  }, [accountId, authLoading, setView, setImportToast, setNoticeToast, closeReview]);
+  }, [accountId, authLoading, setView, clearAccountState]);
+
+  const resetChannel = useRef(null);
+  const resetting = useRef(false);
+  const { clearLibrary } = useLibrary();
+  const [accountRevision, setAccountRevision] = useState(0);
+  const onReset = useCallback((op, remote = false) => {
+    if (!accountId || previousOwner.current !== accountId) return;
+    clearAccountState(op !== 'resetData');
+    if (op === 'resetData') {
+      clearLibrary();
+      clearStudyGoal(accountId);
+      refreshPlan();
+    }
+    if (remote) {
+      setAccountRevision(n => n + 1);
+      setView('account');
+      flashNotice('Your poker data changed in another tab.');
+    } else resetChannel.current?.postMessage(op);
+  }, [accountId, clearAccountState, clearLibrary, refreshPlan, setView, flashNotice]);
+
+  async function submitReset(body) {
+    resetting.current = true;
+    try {
+      await resetAccountData(accountId, body);
+      onReset(body.op);
+    } finally { resetting.current = false; }
+  }
+  useEffect(() => {
+    if (!accountId || !window.BroadcastChannel) return;
+    const channel = new BroadcastChannel('pokerlab:data:' + accountId);
+    resetChannel.current = channel;
+    channel.onmessage = ({ data }) => {
+      if (['resetData', 'resetIdentity', 'unlinkSelf'].includes(data)) onReset(data, true);
+    };
+    return () => { resetChannel.current = null; channel.close(); };
+  }, [accountId, onReset]);
   useEffect(() => {
     if (importAfterLogin && !modalOpen) {
       if (user) setUploadOpen(true);
@@ -402,7 +452,10 @@ export default function App() {
 
   // ── Persist custom player names locally ──
   useEffect(() => {
-    try { localStorage.setItem(NAMES_KEY, JSON.stringify(playerNames)); } catch {}
+    try {
+      if (playerNames.some(Boolean)) localStorage.setItem(NAMES_KEY, JSON.stringify(playerNames));
+      else localStorage.removeItem(NAMES_KEY);
+    } catch {}
   }, [playerNames]);
 
   // ── History API ──
@@ -500,9 +553,10 @@ export default function App() {
   const [linksLoading, setLinksLoading] = useState(false);
   const refreshLinks = useCallback(async () => {
     if (!user) { setLinks(null); return; }
+    const version = ++linksVersion.current;
     setLinksLoading(true);
     const res = await listShareLinks();
-    if (accountId !== previousOwner.current) return;
+    if (version !== linksVersion.current || accountId !== previousOwner.current) return;
     setLinks(res.ok ? res.links || [] : []);
     setLinksLoading(false);
   }, [user, accountId]);
@@ -1051,7 +1105,7 @@ export default function App() {
   // ── Commit the current hand to history (once per distinct hand) ──
   // Called at hand boundaries; deduped so the same spot isn't saved twice.
   const commitToHistory = useCallback((useBeacon = false) => {
-    if (!user || overCap || accountId !== previousOwner.current) return;
+    if (!user || overCap || resetting.current || accountId !== previousOwner.current) return;
     const snap = currentSnapshotRef.current;
     if (!snap || snap.scenario === pendingFavorite.current || snap.scenario === lastSavedScenarioRef.current) return;
     lastSavedScenarioRef.current = snap.scenario;
@@ -1295,7 +1349,8 @@ export default function App() {
     else if (view === 'demo') page = <DemoPage navigate={navigate}/>;
     else if (!user && ['stats','review','training','library','account', ...coachingViews].includes(view)) page = authLoading ? <div className="demo-loader">Loading…</div> : <AccessPage view={view} signIn={signIn} navigate={navigate}/>;
     else if (view === 'library') page = <main className="site-width library-page">{historyPanel(true)}</main>;
-    else if (view === 'account') page = <Account user={user} plan={plan} navigate={navigate}
+    else if (view === 'account') page = <Account key={accountRevision} user={user} plan={plan} navigate={navigate}
+      onReset={submitReset} saving={saving || !!temporary?.progress || temporary?.sync?.done != null}
       manage={async () => { const r = await openPortal(); if (r?.error) flashNotice(r.error); }}
       signOut={signOut} theme={theme} toggle={() => setTheme(theme === 'dark' ? 'light' : 'dark')}/>;
     else page = <Information view={view} navigate={navigate}/>;

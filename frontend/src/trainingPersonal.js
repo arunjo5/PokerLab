@@ -1,9 +1,13 @@
-import { ReplayEngine as E } from './replayerEngine.js';
+import { POST, ReplayEngine as E } from './replayerEngine.js';
 import { dealtIn, handFormat } from './handFormat.js';
 
 const bb = amount => Number(amount.toFixed(3)) + ' bb';
 const capitalize = name => name[0].toUpperCase() + name.slice(1);
 const sized = type => type === 'bet' || type === 'raise';
+const postNames = {
+  [POST.BB]: 'Big blind', [POST.SB]: 'Small blind', [POST.LIVE]: 'Live post',
+  [POST.DEAD]: 'Dead blind', [POST.STRADDLE]: 'Straddle',
+};
 
 function actionText(type, size) {
   if (type === 'raise') return 'Raise to ' + bb(size);
@@ -24,7 +28,8 @@ export function personalDrill(row, frame = row?.best?.frame) {
 
   const state = E.initState(setup);
   const units = amount => amount / setup.bb;
-  const history = [];
+  const history = (setup.posts || []).map(({ seat, amount, type }) =>
+    `Preflop · ${E.posLabel(setup, seat)} · ${postNames[type]} ${bb(units(amount))}`);
   let river;
   function advance(street) {
     while (state.street < street) E.advanceStreet(state);
@@ -40,10 +45,7 @@ export function personalDrill(row, frame = row?.best?.frame) {
     const owed = state.toCall - state.streetContrib[seat];
     const size = sized(type) ? units(action.amount) : type === 'call' ? units(Math.min(owed, state.stacks[seat])) : null;
     history.push(`${E.STREET_NAMES[street]} · ${E.posLabel(setup, seat)} · ${actionText(type, size)}`);
-    const priorRaise = state.lastRaiseSize;
     E.applyAction(state, action);
-    // A short all-in does not reset the increment needed to reopen action.
-    if (type === 'raise') state.lastRaiseSize = Math.max(state.lastRaiseSize, priorRaise);
   }
   advance(d.street);
   const legal = E.legalOptions(state, setup);
@@ -52,10 +54,9 @@ export function personalDrill(row, frame = row?.best?.frame) {
   if (!live.length) return null;
   const villain = live.includes(state.aggressor) ? state.aggressor : live[0];
   const values = legal.canCall ? ['fold', 'call'] : ['check'];
-  const reopened = !state.acted[hero] || legal.toCall - legal.streetContrib >= state.lastRaiseSize;
   const otherMax = Math.max(...live.map(i => state.stacks[i] + state.streetContrib[i]));
   let sizing;
-  if ((legal.canBet || (legal.canRaise && reopened)) && otherMax > legal.toCall) {
+  if ((legal.canBet || legal.canRaise) && otherMax > legal.toCall) {
     const action = legal.canBet ? 'bet' : 'raise';
     const min = legal.canBet ? legal.minBet : legal.minRaiseTo;
     const max = Math.min(legal.maxTo, Math.max(min, otherMax));
