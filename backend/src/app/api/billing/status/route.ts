@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
+import { syncCustomer } from '@/lib/billing'
 import { limit, getClientIp } from '@/lib/rateLimit'
 import { getPlan, PLAN_LIMITS } from '@/lib/plan'
 import { billingEnabled } from '@/lib/stripe'
@@ -24,11 +25,20 @@ export async function GET(request: NextRequest) {
     const enabled = billingEnabled()
     if (!userId) {
       return NextResponse.json({
-        plan: 'free', interval: null, expiresAt: null, saveCap: PLAN_LIMITS.free.saveCap,
+        signedIn: false, plan: 'free', interval: null, expiresAt: null, saveCap: PLAN_LIMITS.free.saveCap,
         hasCustomer: false, saved: 0, billingEnabled: enabled, limits: PLAN_LIMITS,
       })
     }
-    const [info, saved] = await Promise.all([getPlan(userId), prisma.search.count({ where: { userId } })])
+    const [stored, saved] = await Promise.all([getPlan(userId), prisma.search.count({ where: { userId } })])
+    let info = stored
+    if (enabled && info.plan === 'free' && info.hasCustomer) {
+      // still 'pro' on the row means it ran out: renewal webhooks may be lost, so ask stripe
+      const lapsed = await prisma.user.findFirst({ where: { id: userId, plan: 'pro' }, select: { stripeCustomerId: true } })
+      if (lapsed?.stripeCustomerId) {
+        await syncCustomer(lapsed.stripeCustomerId).catch(error => console.error('Error syncing plan:', error))
+        info = await getPlan(userId)
+      }
+    }
     return NextResponse.json({ ...info, saved, billingEnabled: enabled, limits: PLAN_LIMITS })
   } catch (error) {
     console.error('Error fetching billing status:', error)

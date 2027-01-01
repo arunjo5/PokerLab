@@ -1,4 +1,4 @@
-import { cleanName } from '@/lib/body'
+import { cleanName, jsonLength } from './text'
 
 export const MAX_NAME = 60
 
@@ -37,6 +37,17 @@ const SUIT_RE = /^[shdc]$/
 const isCard = (c: unknown) =>
   !!c && typeof c === 'object' && CARD_RE.test((c as { v?: string }).v ?? '') && SUIT_RE.test((c as { s?: string }).s ?? '')
 
+// The web app draws these as they are. One null card is enough to blank the
+// whole library.
+export function validHand({ players, board, odds, replay }: any): boolean {
+  const cards = (v: unknown) => v == null || (Array.isArray(v) && v.every(isCard))
+  const text = (v: unknown) => v == null || typeof v === 'string'
+  const seats = replay?.setup?.seats
+  return [board, replay?.board, replay?.board2, replay?.board3].every(cards) && players.every((p: any) => cards(p?.hand)) &&
+    Object.values(odds).every((o: any) => o?.equity == null || typeof o.equity === 'number') &&
+    (!Array.isArray(seats) || seats.every(s => cards(s?.cards) && text(s?.name) && text(s?.pos)))
+}
+
 function validSide(side: unknown): boolean {
   if (!side || typeof side !== 'object') return false
   const s = side as { kind?: string; keys?: unknown; cards?: unknown }
@@ -49,7 +60,7 @@ const num = (x: unknown, lo: number, hi: number) => typeof x === 'number' && Num
 
 // the solver's spot: 5-card board slots, two sides, and a bet tree
 export function validSolveConfig(config: unknown): boolean {
-  if (!config || typeof config !== 'object') return false
+  if (!config || typeof config !== 'object' || jsonLength(config) > 16384) return false
   const c = config as { board?: unknown; oopSide?: unknown; ipSide?: unknown; spot?: unknown }
   if (!Array.isArray(c.board) || c.board.length > 5 || !c.board.every((x) => x === null || isCard(x))) return false
   if (!validSide(c.oopSide) || !validSide(c.ipSide)) return false
@@ -61,7 +72,8 @@ export function validSolveConfig(config: unknown): boolean {
     (b) =>
       !!b && typeof b === 'object' &&
       typeof (b as { id?: unknown }).id === 'string' && (b as { id: string }).id.length <= 12 &&
-      num((b as { pct?: unknown }).pct, 1, 1000) &&
+      // spots from real hands: 1 bb into 120 is 0.8%, 21 bb into 2 is 1050%
+      num((b as { pct?: unknown }).pct, 1e-4, 1e6) &&
       typeof (b as { on?: unknown }).on === 'boolean'
   )
 }
@@ -81,7 +93,7 @@ function validVillain(villain: unknown): boolean {
 // flat numbers and strings; villain is the one nested block
 export function validSummary(summary: unknown): boolean {
   if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return false
-  if (JSON.stringify(summary).length > 1024) return false
+  if (jsonLength(summary) > 1024) return false
   return Object.entries(summary as object).every(
     ([k, v]) => typeof v === 'number' || typeof v === 'string' || (k === 'villain' && validVillain(v))
   )

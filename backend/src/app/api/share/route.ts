@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
 import { readJsonBody, cleanName } from '@/lib/body'
+import { accountChanged } from '@/lib/gate'
 import { limit } from '@/lib/rateLimit'
 import { getPlan, PLAN_LIMITS } from '@/lib/plan'
 import { isShareKind, validPayload, payloadHash, newCode, linkSelect, MAX_LINK_NAME } from '@/lib/shareLinks'
@@ -16,6 +17,8 @@ export async function POST(request: NextRequest) {
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    const changed = accountChanged(request, session.user.id)
+    if (changed) return changed
     const userId = session.user.id
 
     const rl = await limit('share', userId)
@@ -46,16 +49,6 @@ export async function POST(request: NextRequest) {
     }
 
     const hash = payloadHash(kind, payload)
-    const existing = await prisma.shareLink.findFirst({ where: { userId, payloadHash: hash }, select: linkSelect })
-    if (existing) {
-      return NextResponse.json({ link: existing, existing: true })
-    }
-
-    const count = await prisma.shareLink.count({ where: { userId } })
-    if (count >= PLAN_LIMITS[plan].shareLinks) {
-      return NextResponse.json({ error: 'Link limit reached. Delete some old links first.' }, { status: 409 })
-    }
-
     const data = {
       userId,
       kind,
@@ -63,11 +56,21 @@ export async function POST(request: NextRequest) {
       payloadHash: hash,
       name: name != null ? cleanName(name).trim() || null : null,
     }
-    // retry on a code collision
+    // Look up, count and create under the account lock, so parallel requests see each other's links.
+    // A code collision ends the transaction, so retry all of it.
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const link = await prisma.shareLink.create({ data: { ...data, code: newCode() }, select: linkSelect })
-        return NextResponse.json({ link })
+        return await prisma.$transaction(async tx => {
+          await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`
+          const existing = await tx.shareLink.findFirst({ where: { userId, payloadHash: hash }, select: linkSelect })
+          if (existing) return NextResponse.json({ link: existing, existing: true })
+          const count = await tx.shareLink.count({ where: { userId } })
+          if (count >= PLAN_LIMITS[plan].shareLinks) {
+            return NextResponse.json({ error: 'Link limit reached. Delete some old links first.' }, { status: 409 })
+          }
+          const link = await tx.shareLink.create({ data: { ...data, code: newCode() }, select: linkSelect })
+          return NextResponse.json({ link })
+        }, { isolationLevel: 'ReadCommitted', timeout: 30000 })
       } catch (e) {
         if ((e as { code?: string })?.code !== 'P2002' || attempt === 2) throw e
       }
@@ -79,12 +82,14 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     const session = await auth()
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    const changed = accountChanged(request, session.user.id)
+    if (changed) return changed
     const userId = session.user.id
 
     const rl = await limit('read', userId)

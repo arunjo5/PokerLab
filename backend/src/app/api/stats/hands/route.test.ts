@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
-vi.mock('@/lib/prisma', () => ({ prisma: { search: { findMany: vi.fn(), findFirst: vi.fn() } } }))
+vi.mock('@/lib/prisma', () => ({ prisma: {
+  search: { findMany: vi.fn(), findFirst: vi.fn() }, playerDirectory: { findUnique: vi.fn() },
+} }))
 vi.mock('@/lib/rateLimit', () => ({ limit: vi.fn(async () => ({ ok: true, retryAfter: 0 })) }))
 vi.mock('@/lib/plan', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/plan')>()),
@@ -20,6 +22,11 @@ const findMany = asMock(prisma.search.findMany)
 const FREE = { plan: 'free', interval: null, expiresAt: null, saveCap: 500, limits: PLAN_LIMITS.free, hasCustomer: false }
 const PRO = { plan: 'pro', interval: 'year', expiresAt: null, saveCap: 10000, limits: PLAN_LIMITS.pro, hasCustomer: true }
 
+// imports only; a favorite from the replayer has no hand ID and is named "Replay"
+const WHERE = {
+  userId: 'user1', isReplay: true,
+  OR: [{ handId: { not: null } }, { name: null }, { name: { not: { startsWith: 'Replay' } } }],
+}
 const SELECT = { id: true, handId: true, name: true, createdAt: true, playedAt: true, replay: true }
 const AT = new Date('2026-01-15T12:00:00.000Z')
 
@@ -81,9 +88,11 @@ describe('stats hands gates', () => {
 
   it('returns basic Free statistics and excludes opponent and street data', async () => {
     asMock(getPlan).mockResolvedValue(FREE)
-    findMany.mockResolvedValue([row('h1', { stats: { ...STATS, vpip: true, pfr: true, tb: false, tbOpp: true, opp: { Bob: [] } } })])
+    findMany.mockResolvedValue([row('h1', { stats: { ...STATS, pos: 'BB', flop: false, vpip: true, pfr: true, tb: false, tbOpp: true, opp: { Bob: [] } } })])
     const h = await first()
     expect(h.stats).toMatchObject({ vpip: true, pfr: true, tb: false, tbOpp: true })
+    // The page needs both to leave walks out of VPIP and PFR.
+    expect(h.stats).toMatchObject({ pos: 'BB', flop: false })
     expect(h.stats).not.toHaveProperty('opp')
     expect(h.stats).not.toHaveProperty('agg')
     expect(h).not.toHaveProperty('replay')
@@ -112,11 +121,11 @@ describe('stats hands gates', () => {
 })
 
 describe('stats hands query', () => {
-  it("asks for the caller's replay rows, newest first, one past the page", async () => {
+  it("asks for the caller's imported rows, latest saved first, one past the page", async () => {
     await GET(req())
     expect(findMany).toHaveBeenCalledWith({
-      where: { userId: 'user1', isReplay: true },
-      orderBy: [{ playedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
+      where: WHERE,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 101,
       select: SELECT,
     })
@@ -125,8 +134,8 @@ describe('stats hands query', () => {
   it('keysets past the cursor it was given', async () => {
     await GET(req('?cursor=h42'))
     expect(findMany).toHaveBeenCalledWith({
-      where: { userId: 'user1', isReplay: true },
-      orderBy: [{ playedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
+      where: WHERE,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 101,
       cursor: { id: 'h42' },
       skip: 1,
@@ -142,6 +151,10 @@ describe('stats hands query', () => {
       expect(call[0].cursor).toBeUndefined()
       expect(call[0].skip).toBeUndefined()
     }
+  })
+
+  it('400 for a cursor that Postgres cannot read', async () => {
+    expect((await GET(req('?cursor=%00'))).status).toBe(400)
   })
 
   it('reads only the first cursor when it is repeated', async () => {
@@ -161,7 +174,7 @@ describe('stats hands paging', () => {
   it('rejects a deleted cursor instead of publishing incomplete stats', async () => {
     const res = await GET(req('?cursor=missing'))
     expect(res.status).toBe(409)
-    expect(prisma.search.findFirst).toHaveBeenCalledWith({ where: { userId: 'user1', id: 'missing', isReplay: true }, select: { id: true } })
+    expect(prisma.search.findFirst).toHaveBeenCalledWith({ where: { ...WHERE, id: 'missing' }, select: { id: true } })
   })
 
   it('limits stale backfills by response size, resuming at the last included hand', async () => {
@@ -215,6 +228,16 @@ describe('stats hands rows', () => {
     expect(h.stats).toBeNull()
     expect(h.session).toEqual(SESSION)
     expect(h.replay).toEqual(replay)
+  })
+
+  it('never counts a guessed seat when the import has no known owner', async () => {
+    for (const v of [2, 3]) {
+      findMany.mockResolvedValue([row('h1', { session: SESSION, hero: null, actions: [], stats: { ...STATS, v } })])
+      const h = await first()
+      expect(h.stats).toBeNull()
+      expect(h.session).toEqual(SESSION)
+      expect(h).not.toHaveProperty('replay')
+    }
   })
 
   it('treats a non-object stats field as missing', async () => {
@@ -286,6 +309,17 @@ describe('stats hands versioning', () => {
     const h = await first()
     expect(h.stats).toEqual({ ...STATS, v: 1 })
     expect(h.replay).toEqual(replay)
+  })
+
+  it('sends an outdated replay under its saved names, because the new counters are stored by name', async () => {
+    const ref = 'a'.repeat(64)
+    asMock(prisma.playerDirectory.findUnique).mockResolvedValue({ profiles: [{ id: 'p1', name: 'Bobby', refs: [{ ref }] }] })
+    const replay = { ...at(2), refs: [ref], setup: { seats: [{ name: 'bob' }] }, stats: { ...STATS, v: 2, opp: { bob: [1] } } }
+    findMany.mockResolvedValue([row('h1', replay)])
+    for (const plan of [PRO, FREE]) {
+      asMock(getPlan).mockResolvedValue(plan)
+      expect((await first()).replay.setup.seats).toEqual([{ name: 'bob' }])
+    }
   })
 
   it('sends the replay when the stats carry no version', async () => {

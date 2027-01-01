@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs'
 import { auth } from '@/auth'
 import { readJsonBody } from '@/lib/body'
 import { credentialVersion, SESSION_SECONDS, versionKey } from '@/lib/credentialVersion'
+import { accountChanged } from '@/lib/gate'
 import { prisma } from '@/lib/prisma'
 import { getClientIp, limit } from '@/lib/rateLimit'
 
@@ -12,7 +13,7 @@ const hashCode = (code: string) => createHash('sha256').update(code).digest('hex
 const slot = (userId: string) => 'password-recovery:' + userId
 const headers = { 'Cache-Control': 'private, no-store' }
 const error = (message: string, status = 400) => NextResponse.json({ error: message }, { status, headers })
-const invalid = () => error('Invalid username or recovery code. Check that the code hasn’t expired or been used.')
+const invalid = () => error('Invalid username or recovery code. Check that the code hasn’t expired or been used. If you have just used it, sign in with your new password.')
 
 async function throttle(key: string) {
   const result = await limit('login', 'recovery:' + key)
@@ -23,9 +24,11 @@ async function throttle(key: string) {
   }
 }
 
-async function issue(password: string) {
+async function issue(request: Request, password: string) {
   const userId = (await auth())?.user?.id
   if (!userId) return error('Sign in first.', 401)
+  const changed = accountChanged(request, userId)
+  if (changed) return changed
   const blocked = await throttle('account:' + userId)
   if (blocked) return blocked
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { password: true } })
@@ -105,7 +108,7 @@ export async function POST(request: Request) {
     if (parsed.error) return parsed.error
     const { action, username, code, password } = parsed.data ?? {}
     if (typeof password !== 'string' || !password || password.length > 200) return error('Enter a valid password.')
-    if (action === 'issue') return await issue(password)
+    if (action === 'issue') return await issue(request, password)
     if (action === 'reset' && typeof username === 'string' && typeof code === 'string') {
       return await reset(username.trim().toLowerCase(), code.trim(), password)
     }

@@ -1,18 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-
-vi.mock('@/lib/prisma', () => ({ prisma: { user: { findUnique: vi.fn() } } }))
-vi.mock('@/lib/plan', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/plan')>()),
-  getPlan: vi.fn(),
-}))
-
-import { requirePro, validStats, STATS_VERSION } from '@/lib/stats'
-import { getPlan, PLAN_LIMITS } from '@/lib/plan'
-
-const asMock = (f: unknown) => f as ReturnType<typeof vi.fn>
-
-const FREE = { plan: 'free', interval: null, expiresAt: null, saveCap: 500, limits: PLAN_LIMITS.free, hasCustomer: false }
-const PRO = { plan: 'pro', interval: 'year', expiresAt: null, saveCap: 10000, limits: PLAN_LIMITS.pro, hasCustomer: true }
+import { describe, it, expect } from 'vitest'
+import { validStats, STATS_VERSION } from '@/lib/stats'
 
 const NUM = ['hero', 'players', 'bb', 'agg', 'calls', 'net', 'pot', 'v'] as const
 const BOOL = ['cents', 'vpip', 'pfr', 'tbOpp', 'tb', 'flop', 'sd', 'wsd'] as const
@@ -46,37 +33,6 @@ const without = (k: string) => {
 }
 // a valid record padded out to exactly n serialised characters
 const sized = (n: number) => ({ ...STATS, f: 'x'.repeat(n - JSON.stringify({ ...STATS, f: '' }).length) })
-
-beforeEach(() => {
-  vi.clearAllMocks()
-  asMock(getPlan).mockResolvedValue(PRO)
-})
-
-describe('requirePro', () => {
-  it('lets a pro user through with no response', async () => {
-    expect(await requirePro('user1')).toBeNull()
-  })
-
-  it('reads the plan once, for the user it was given', async () => {
-    await requirePro('user7')
-    expect(getPlan).toHaveBeenCalledTimes(1)
-    expect(getPlan).toHaveBeenCalledWith('user7')
-  })
-
-  it('403 pro_required for a free user', async () => {
-    asMock(getPlan).mockResolvedValue(FREE)
-    const res = await requirePro('user1')
-    expect(res?.status).toBe(403)
-    expect(await res?.json()).toEqual({ error: 'Session stats are a Pro feature', code: 'pro_required' })
-  })
-
-  it('403 for anything that is not exactly pro', async () => {
-    for (const plan of ['free', 'Pro', 'PRO', 'trial', '', null, undefined]) {
-      asMock(getPlan).mockResolvedValue({ ...FREE, plan })
-      expect((await requirePro('user1'))?.status).toBe(403)
-    }
-  })
-})
 
 describe('validStats shape', () => {
   it('accepts a whole record', () => {

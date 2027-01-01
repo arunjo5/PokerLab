@@ -101,6 +101,13 @@ describe('portal POST session', () => {
     expect(h.portalCreate.mock.calls[0][0].return_url).toBe('http://localhost:5173/')
   })
 
+  it('400 when the customer was deleted in stripe', async () => {
+    h.portalCreate.mockRejectedValue(Object.assign(new Error('No such customer'), { code: 'resource_missing', param: 'customer' }))
+    const res = await POST(req() as never)
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'No billing account yet' })
+  })
+
   it('500 when the portal call throws', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     h.portalCreate.mockRejectedValue(new Error('stripe down'))

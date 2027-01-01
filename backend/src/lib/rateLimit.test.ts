@@ -4,21 +4,24 @@ import { getClientIp } from '@/lib/rateLimit'
 // upstash mocks stay inert until the UPSTASH_* env vars are stubbed (hasUpstash gate)
 const h = vi.hoisted(() => ({
   upstashLimit: vi.fn(),
-  ctors: [] as { prefix: string; n: number; window: string }[],
+  ctors: [] as { prefix: string; type: string; n: number; window: string }[],
 }))
 
 vi.mock('@upstash/ratelimit', () => {
   class Ratelimit {
     prefix: string
-    constructor(cfg: { prefix: string; limiter: { n: number; window: string } }) {
-      h.ctors.push({ prefix: cfg.prefix, n: cfg.limiter.n, window: cfg.limiter.window })
+    constructor(cfg: { prefix: string; limiter: { type: string; n: number; window: string } }) {
+      h.ctors.push({ prefix: cfg.prefix, ...cfg.limiter })
       this.prefix = cfg.prefix
     }
     limit(id: string) {
       return h.upstashLimit(this.prefix, id)
     }
     static slidingWindow(n: number, window: string) {
-      return { n, window }
+      return { type: 'sliding', n, window }
+    }
+    static fixedWindow(n: number, window: string) {
+      return { type: 'fixed', n, window }
     }
   }
   return { Ratelimit }
@@ -96,6 +99,12 @@ describe('getClientIp degenerate and adversarial headers', () => {
 
   it('ignores attacker-controlled x-forwarded-for whenever x-real-ip exists', () => {
     expect(getClientIp(req({ 'x-real-ip': '9.9.9.9', 'x-forwarded-for': 'evil, 8.8.8.8' }))).toBe('9.9.9.9')
+  })
+
+  it('reads no other header, since a caller could put any address there', () => {
+    const read: string[] = []
+    getClientIp({ headers: { get: (k: string) => { read.push(k); return null } } } as unknown as Request)
+    expect(read).toEqual(['x-real-ip', 'x-forwarded-for'])
   })
 })
 
@@ -175,10 +184,12 @@ describe('limit() dispatcher (in-memory fallback)', () => {
     const { limit } = await load()
     const KINDS = [
       ['login', 10],
-      ['signup', 8],
-      ['signupAll', 20],
+      ['signupTry', 30],
+      ['signup', 12],
+      ['signupAll', 200],
       ['save', 60],
       ['read', 120],
+      ['stats', 120],
       ['billing', 10],
       ['share', 30],
     ] as const
@@ -195,19 +206,26 @@ describe('limit() with upstash configured', () => {
     const byPrefix = Object.fromEntries(h.ctors.map((c) => [c.prefix, [c.n, c.window]]))
     expect(byPrefix).toEqual({
       'rl:login': [10, '5 m'],
-      'rl:signup': [8, '60 m'],
-      'rl:signupAll': [20, '10 m'],
+      'rl:signupTry': [30, '5 m'],
+      'rl:signup': [12, '60 m'],
+      'rl:signupAll': [200, '10 m'],
       'rl:save': [60, '1 m'],
       'rl:read': [120, '1 m'],
+      'rl:stats': [120, '1 m'],
       'rl:billing': [10, '10 m'],
       'rl:share': [30, '1 h'],
     })
   })
 
+  it('uses a fixed window only where the web app waits for Retry-After', async () => {
+    await load(true)
+    expect(h.ctors.filter((c) => c.type === 'fixed').map((c) => c.prefix)).toEqual(['rl:save', 'rl:read'])
+  })
+
   it('keeps the upstash window strings consistent with the in-memory windows', async () => {
     await load(true)
     const captured = h.ctors.map((c) => ({ kind: c.prefix.slice(3), n: c.n, window: c.window }))
-    expect(captured).toHaveLength(7)
+    expect(captured).toHaveLength(9)
     const UNIT: Record<string, number> = { s: 1_000, m: 60_000, h: 3_600_000 }
     const { limit } = await load() // fresh module, no upstash
     for (const { kind, n, window } of captured) {

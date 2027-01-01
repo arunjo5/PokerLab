@@ -43,7 +43,7 @@ export function uploadStep(batch: Batch, prior: Header[]) {
 export function encodePart(items: Measurement[]) {
   const bytes = Buffer.from(JSON.stringify(items))
   if (bytes.length > SESSION_BYTES) throw new SessionError('Upload batch too large.', 413)
-  return deflateRawSync(bytes, { level: 3 })
+  return Buffer.from(deflateRawSync(bytes, { level: 3 }))
 }
 
 export function decodePart(payload: Uint8Array): Measurement[] {

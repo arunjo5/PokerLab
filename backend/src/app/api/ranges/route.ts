@@ -4,17 +4,19 @@ import { prisma } from '@/lib/prisma'
 import { readJsonBody } from '@/lib/body'
 import { limit } from '@/lib/rateLimit'
 import { getPlan } from '@/lib/plan'
-import { userGate } from '@/lib/gate'
+import { accountChanged, userGate } from '@/lib/gate'
 import { normalizeRangeKeys, normalizeName } from '@/lib/library'
 
 const select = { id: true, name: true, keys: true, createdAt: true, updatedAt: true } as const
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     const session = await auth()
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    const changed = accountChanged(request, session.user.id)
+    if (changed) return changed
     const rl = await limit('read', session.user.id)
     if (!rl.ok) {
       return NextResponse.json({ error: 'Too many requests' }, { status: 429, headers: { 'Retry-After': String(rl.retryAfter) } })
@@ -39,14 +41,22 @@ export async function POST(request: NextRequest) {
     if (!keys) return NextResponse.json({ error: 'Invalid range' }, { status: 400 })
 
     const { plan, limits } = await getPlan(who.userId)
-    const count = await prisma.savedRange.count({ where: { userId: who.userId } })
-    if (count >= limits.ranges) {
+    // Lock the account, so parallel saves and repeats wait for each other.
+    const range = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${who.userId} FOR UPDATE`
+      // A repeated save, for example after a lost answer, returns the range it already stored.
+      const saved = await tx.savedRange.findFirst({ where: { userId: who.userId, name, keys: { equals: keys } }, select })
+      if (saved) return saved
+      const count = await tx.savedRange.count({ where: { userId: who.userId } })
+      if (count >= limits.ranges) return null
+      return tx.savedRange.create({ data: { userId: who.userId, name, keys }, select })
+    }, { isolationLevel: 'ReadCommitted', timeout: 30000 })
+    if (!range) {
       return NextResponse.json(
         { error: `Saved range limit reached (${limits.ranges} on ${plan === 'pro' ? 'Pro' : 'Free'})`, code: 'limit_reached', plan, cap: limits.ranges },
         { status: 409 }
       )
     }
-    const range = await prisma.savedRange.create({ data: { userId: who.userId, name, keys }, select })
     return NextResponse.json({ range })
   } catch (error) {
     console.error('Error saving range:', error)

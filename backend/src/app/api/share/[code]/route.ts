@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
 import { readJsonBody, cleanName } from '@/lib/body'
+import { accountChanged } from '@/lib/gate'
 import { limit, getClientIp } from '@/lib/rateLimit'
 import { CODE_RE, MAX_LINK_NAME } from '@/lib/shareLinks'
 
 // public; returns the payload, nothing about the owner
-export async function GET(request: NextRequest, { params }: { params: { code: string } }) {
+export async function GET(request: NextRequest, { params }: { params: Promise<{ code: string }> }) {
   try {
     const rl = await limit('read', `ip:${getClientIp(request)}`)
     if (!rl.ok) {
@@ -15,19 +16,24 @@ export async function GET(request: NextRequest, { params }: { params: { code: st
         { status: 429, headers: { 'Retry-After': String(rl.retryAfter) } }
       )
     }
-    const code = params.code
+    const { code } = await params
     if (!CODE_RE.test(code)) {
       return NextResponse.json({ error: 'Link not found' }, { status: 404 })
     }
     const link = await prisma.shareLink.findUnique({
       where: { code },
-      select: { kind: true, payload: true, name: true, createdAt: true },
+      select: { kind: true, payload: true, userId: true },
     })
     if (!link) {
       return NextResponse.json({ error: 'Link not found' }, { status: 404 })
     }
-    await prisma.shareLink.update({ where: { code }, data: { views: { increment: 1 } } }).catch(() => {})
-    return NextResponse.json(link)
+    const { userId, ...shared } = link
+    // the owner opens links from the library through this route too
+    const session = await auth()
+    if (session?.user?.id !== userId) {
+      await prisma.shareLink.update({ where: { code }, data: { views: { increment: 1 } } }).catch(() => {})
+    }
+    return NextResponse.json(shared)
   } catch (error) {
     console.error('Error resolving share link:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
@@ -42,6 +48,8 @@ async function owner(request: NextRequest) {
   if (!session?.user?.id) {
     return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   }
+  const changed = accountChanged(request, session.user.id)
+  if (changed) return { error: changed }
   const rl = await limit('save', session.user.id)
   if (!rl.ok) {
     return {
@@ -54,10 +62,12 @@ async function owner(request: NextRequest) {
   return { userId: session.user.id }
 }
 
-export async function PATCH(request: NextRequest, { params }: { params: { code: string } }) {
+export async function PATCH(request: NextRequest, { params }: { params: Promise<{ code: string }> }) {
   try {
     const who = await owner(request)
     if (who.error) return who.error
+    const { code } = await params
+    if (code.includes('\0')) return NextResponse.json({ error: 'Link not found' }, { status: 404 })
     const parsed = await readJsonBody(request, 4 * 1024)
     if (parsed.error) return parsed.error
     const { name } = parsed.data ?? {}
@@ -65,7 +75,7 @@ export async function PATCH(request: NextRequest, { params }: { params: { code: 
       return NextResponse.json({ error: 'Invalid name' }, { status: 400 })
     }
     const res = await prisma.shareLink.updateMany({
-      where: { code: params.code, userId: who.userId },
+      where: { code, userId: who.userId },
       data: { name: cleanName(name).trim() || null },
     })
     if (res.count === 0) {
@@ -78,11 +88,13 @@ export async function PATCH(request: NextRequest, { params }: { params: { code: 
   }
 }
 
-export async function DELETE(request: NextRequest, { params }: { params: { code: string } }) {
+export async function DELETE(request: NextRequest, { params }: { params: Promise<{ code: string }> }) {
   try {
     const who = await owner(request)
     if (who.error) return who.error
-    const res = await prisma.shareLink.deleteMany({ where: { code: params.code, userId: who.userId } })
+    const { code } = await params
+    if (code.includes('\0')) return NextResponse.json({ error: 'Link not found' }, { status: 404 })
+    const res = await prisma.shareLink.deleteMany({ where: { code, userId: who.userId } })
     if (res.count === 0) {
       return NextResponse.json({ error: 'Link not found' }, { status: 404 })
     }

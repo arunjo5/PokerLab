@@ -4,21 +4,27 @@ import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
 import { readJsonBody, cleanName } from '@/lib/body'
 import { expandHand } from '@/lib/handStorage'
+import { accountChanged } from '@/lib/gate'
 import { limit } from '@/lib/rateLimit'
 
 const MAX_NAME = 200
 
 async function ownedSearch(userId: string, id: string) {
-  return prisma.search.findFirst({ where: { id, userId } })
+  return id.includes('\0') ? null : prisma.search.findFirst({ where: { id, userId } })
 }
 
+// another request deleted the hand after the lookup
+const gone = (err: unknown) => (err as { code?: string })?.code === 'P2025'
+
 // the full row (replay actions, range lists) for opening a hand
-export async function GET(request: NextRequest, { params }: { params: { id: string } }) {
+export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const session = await auth()
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    const changed = accountChanged(request, session.user.id)
+    if (changed) return changed
     const rl = await limit('read', session.user.id)
     if (!rl.ok) {
       return NextResponse.json(
@@ -26,7 +32,8 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
         { status: 429, headers: { 'Retry-After': String(rl.retryAfter) } }
       )
     }
-    const search = await ownedSearch(session.user.id, params.id)
+    const { id } = await params
+    const search = await ownedSearch(session.user.id, id)
     if (!search) {
       return NextResponse.json({ error: 'Search not found' }, { status: 404 })
     }
@@ -39,7 +46,7 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
 
 export async function PATCH(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     if (request.headers.get('sec-fetch-site') === 'cross-site') {
@@ -49,6 +56,8 @@ export async function PATCH(
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    const changed = accountChanged(request, session.user.id)
+    if (changed) return changed
 
     const rl = await limit('save', session.user.id)
     if (!rl.ok) {
@@ -58,7 +67,8 @@ export async function PATCH(
       )
     }
 
-    const found = await ownedSearch(session.user.id, params.id)
+    const { id } = await params
+    const found = await ownedSearch(session.user.id, id)
     if (!found) {
       return NextResponse.json({ error: 'Search not found' }, { status: 404 })
     }
@@ -75,9 +85,10 @@ export async function PATCH(
       return NextResponse.json({ error: 'No valid fields to update' }, { status: 400 })
     }
 
-    const updated = await prisma.search.update({ where: { id: params.id }, data })
+    const updated = await prisma.search.update({ where: { id }, data })
     return NextResponse.json({ search: expandHand((await canonicalRows([updated], session.user.id))[0]) })
   } catch (err) {
+    if (gone(err)) return NextResponse.json({ error: 'Search not found' }, { status: 404 })
     console.error('PATCH search error:', err)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
@@ -85,7 +96,7 @@ export async function PATCH(
 
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     if (request.headers.get('sec-fetch-site') === 'cross-site') {
@@ -95,6 +106,8 @@ export async function DELETE(
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    const changed = accountChanged(request, session.user.id)
+    if (changed) return changed
 
     const rl = await limit('save', session.user.id)
     if (!rl.ok) {
@@ -104,14 +117,16 @@ export async function DELETE(
       )
     }
 
-    const found = await ownedSearch(session.user.id, params.id)
+    const { id } = await params
+    const found = await ownedSearch(session.user.id, id)
     if (!found) {
       return NextResponse.json({ error: 'Search not found or access denied' }, { status: 404 })
     }
 
-    await prisma.search.delete({ where: { id: params.id } })
+    await prisma.search.delete({ where: { id } })
     return NextResponse.json({ message: 'Search deleted successfully' })
   } catch (err) {
+    if (gone(err)) return NextResponse.json({ error: 'Search not found or access denied' }, { status: 404 })
     console.error('DELETE search error:', err)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }

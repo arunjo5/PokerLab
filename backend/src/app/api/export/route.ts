@@ -7,6 +7,9 @@ import { userGate } from '@/lib/gate'
 const MAX_BYTES = 3_500_000
 const headers = { 'Cache-Control': 'private, no-store' }
 
+// next would otherwise try this route during the build and log an error
+export const dynamic = 'force-dynamic'
+
 export async function GET(request: NextRequest) {
   try {
     const gate = await userGate(request, 'read')
@@ -37,7 +40,8 @@ export async function GET(request: NextRequest) {
     }
     const nextCursor = hands.length < rows.length ? hands[hands.length - 1].id : null
     return NextResponse.json({ hands, nextCursor, sessionHistory: true }, { headers })
-  } catch {
+  } catch (error) {
+    console.error('Error exporting hands:', error)
     return NextResponse.json({ error: 'Could not export hand history' }, { status: 500, headers })
   }
 }

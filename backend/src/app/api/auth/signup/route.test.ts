@@ -43,6 +43,12 @@ describe('signup POST', () => {
     expect(prisma.user.create).not.toHaveBeenCalled()
   })
 
+  it('400 when the body is JSON null', async () => {
+    const res = await POST(req(null))
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe('Username and password are required')
+  })
+
   it('rejects invalid username characters', async () => {
     expect((await POST(req({ username: 'bad user!', password: CRED.ok }))).status).toBe(400)
   })
@@ -74,7 +80,7 @@ describe('signup POST', () => {
 describe('signup limiters and boundaries', () => {
   const createData = (i = 0) => (prisma.user.create as ReturnType<typeof vi.fn>).mock.calls[i][0].data
 
-  it('global signupAll limiter returns 429 busy before any db read', async () => {
+  it('global signupAll limiter returns 429 busy and creates nothing', async () => {
     ;(limit as ReturnType<typeof vi.fn>).mockImplementation(async (kind: string) =>
       kind === 'signupAll' ? { ok: false, retryAfter: 600 } : { ok: true, retryAfter: 0 }
     )
@@ -82,6 +88,27 @@ describe('signup limiters and boundaries', () => {
     expect(res.status).toBe(429)
     expect(res.headers.get('Retry-After')).toBe('600')
     expect((await res.json()).error).toMatch(/busy/i)
+    expect(prisma.user.create).not.toHaveBeenCalled()
+  })
+
+  it('refused requests leave the sign-up limits alone', async () => {
+    const calls = (limit as ReturnType<typeof vi.fn>).mock.calls
+    for (const body of [{}, { username: 'ab', password: CRED.ok }, { username: 'pat@example.com', password: CRED.ok }, { username: 'gooduser', password: CRED.short }]) {
+      expect((await POST(req(body))).status).toBe(400)
+    }
+    expect(calls).toEqual([])
+    ;(prisma.user.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 'existing' })
+    expect((await POST(req({ username: 'taken', password: CRED.ok }))).status).toBe(400)
+    expect(calls).toEqual([['signupTry', '1.2.3.4']])
+  })
+
+  it('limits name lookups before any db read', async () => {
+    ;(limit as ReturnType<typeof vi.fn>).mockImplementation(async (kind: string) =>
+      kind === 'signupTry' ? { ok: false, retryAfter: 120 } : { ok: true, retryAfter: 0 }
+    )
+    const res = await POST(req({ username: 'gooduser', password: CRED.ok }))
+    expect(res.status).toBe(429)
+    expect(res.headers.get('Retry-After')).toBe('120')
     expect(prisma.user.findUnique).not.toHaveBeenCalled()
   })
 
@@ -92,12 +119,30 @@ describe('signup limiters and boundaries', () => {
     expect(res.headers.get('Retry-After')).toBe('60')
   })
 
-  it('checks the per-IP limiter first, then the global one, with exact keys', async () => {
+  it('a new account counts per IP first, then globally, with exact keys', async () => {
     await POST(req({ username: 'gooduser', password: CRED.ok }))
     expect((limit as ReturnType<typeof vi.fn>).mock.calls).toEqual([
+      ['signupTry', '1.2.3.4'],
       ['signup', '1.2.3.4'],
       ['signupAll', 'all'],
     ])
+  })
+
+  it('lets one network create twelve accounts at once, also after names that were taken', async () => {
+    const real = await vi.importActual<typeof import('@/lib/rateLimit')>('@/lib/rateLimit')
+    ;(limit as ReturnType<typeof vi.fn>).mockImplementation(real.limit)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const answers: number[] = []
+    for (let i = 0; i < 8; i++) {
+      ;(prisma.user.findUnique as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ id: 'existing' })
+      expect((await POST(req({ username: 'taken', password: CRED.ok }))).status).toBe(400)
+    }
+    for (let i = 0; i < 13; i++) answers.push((await POST(req({ username: 'player' + i, password: CRED.ok }))).status)
+    // the five minutes for tries are over, the hour for accounts is not
+    vi.setSystemTime(Date.now() + 6 * 60_000)
+    answers.push((await POST(req({ username: 'player13', password: CRED.ok }))).status)
+    vi.useRealTimers()
+    expect(answers).toEqual([...Array(12).fill(200), 429, 429])
   })
 
   it('enforces username length boundaries (3–32)', async () => {
@@ -106,9 +151,21 @@ describe('signup limiters and boundaries', () => {
     expect((await POST(req({ username: 'a'.repeat(32), password: CRED.ok }))).status).toBe(200)
   })
 
-  it('enforces password length boundaries (8–200)', async () => {
-    expect((await POST(req({ username: 'gooduser', password: 'p'.repeat(201) }))).status).toBe(400)
-    expect((await POST(req({ username: 'gooduser', password: 'p'.repeat(8) }))).status).toBe(200)
+  it('enforces password boundaries (8 characters to 72 bytes)', async () => {
+    const status = async (password: unknown) => (await POST(req({ username: 'gooduser', password }))).status
+    expect(await status('p'.repeat(7))).toBe(400)
+    expect(await status('p'.repeat(8))).toBe(200)
+    expect(await status('p'.repeat(72))).toBe(200)
+    expect(await status('p'.repeat(73))).toBe(400)
+    expect(await status('é'.repeat(36))).toBe(200)
+    expect(await status('é'.repeat(37))).toBe(400)
+  })
+
+  it('refuses a password that is not text', async () => {
+    for (const password of [{ a: 1 }, 12345678, ['long enough 1']]) {
+      expect((await POST(req({ username: 'gooduser', password }))).status).toBe(400)
+    }
+    expect(prisma.user.create).not.toHaveBeenCalled()
   })
 
   it('trims the username before validation and storage', async () => {
@@ -123,6 +180,18 @@ describe('signup limiters and boundaries', () => {
     expect(createData(1).name).toBe('n'.repeat(80))
   })
 
+  it('drops an emoji that the 80-character limit would cut in half', async () => {
+    await POST(req({ username: 'emojiuser', password: CRED.ok, name: 'n'.repeat(79) + '\u{1F0CF}' }))
+    expect(createData().name).toBe('n'.repeat(79))
+  })
+
+  it('a name taken between the lookup and the insert is a normal refusal', async () => {
+    ;(prisma.user.create as ReturnType<typeof vi.fn>).mockRejectedValue(Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }))
+    const res = await POST(req({ username: 'gooduser', password: CRED.ok }))
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'Username is already taken' })
+  })
+
   it('500 when create fails', async () => {
     ;(prisma.user.create as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('db down'))
     expect((await POST(req({ username: 'gooduser', password: CRED.ok }))).status).toBe(500)
@@ -135,7 +204,9 @@ describe('signup limiters and boundaries', () => {
     expect(JSON.stringify(body)).not.toMatch(/password|\$2[aby]\$/)
   })
 
-  it('cross-site signup is allowed (no sec-fetch-site guard on this route)', async () => {
-    expect((await POST(req({ username: 'gooduser', password: CRED.ok }, { 'sec-fetch-site': 'cross-site' }))).status).toBe(200)
+  it('refuses cross-site requests before spending any limit', async () => {
+    expect((await POST(req({ username: 'gooduser', password: CRED.ok }, { 'sec-fetch-site': 'cross-site' }))).status).toBe(403)
+    expect(limit).not.toHaveBeenCalled()
+    expect(prisma.user.create).not.toHaveBeenCalled()
   })
 })

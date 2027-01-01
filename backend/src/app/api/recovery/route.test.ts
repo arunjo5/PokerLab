@@ -147,7 +147,10 @@ describe('account recovery', () => {
 
   it('a concurrent second redemption or rotation cannot replace a password', async () => {
     tokens.deleteMany.mockResolvedValue({ count: 0 })
-    expect((await request(reset)).status).toBe(400)
+    const res = await request(reset)
+    expect(res.status).toBe(400)
+    // a browser can repeat a reset by itself when its answer was lost
+    expect((await res.json()).error).toContain('sign in with your new password')
     expect(user.update).not.toHaveBeenCalled()
     expect(tokens.upsert).not.toHaveBeenCalled()
   })

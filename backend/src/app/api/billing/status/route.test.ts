@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
-vi.mock('@/lib/prisma', () => ({ prisma: { search: { count: vi.fn(async () => 0) } } }))
+vi.mock('@/lib/prisma', () => ({ prisma: { search: { count: vi.fn(async () => 0) }, user: { findFirst: vi.fn() } } }))
+vi.mock('@/lib/billing', () => ({ syncCustomer: vi.fn() }))
 vi.mock('@/lib/rateLimit', () => ({
   limit: vi.fn(async () => ({ ok: true, retryAfter: 0 })),
   getClientIp: vi.fn(() => '1.2.3.4'),
@@ -15,6 +16,7 @@ vi.mock('@/lib/stripe', () => ({ billingEnabled: vi.fn(() => false) }))
 
 import { GET } from '@/app/api/billing/status/route'
 import { auth } from '@/auth'
+import { syncCustomer } from '@/lib/billing'
 import { prisma } from '@/lib/prisma'
 import { limit } from '@/lib/rateLimit'
 import { getPlan, PLAN_LIMITS } from '@/lib/plan'
@@ -55,6 +57,7 @@ describe('status GET anonymous', () => {
     const res = await GET(req() as never)
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({
+      signedIn: false,
       plan: 'free',
       interval: null,
       expiresAt: null,
@@ -93,6 +96,43 @@ describe('status GET signed in', () => {
   it('rate limits by user id, not ip', async () => {
     await GET(req() as never)
     expect(limit).toHaveBeenCalledWith('read', 'user1')
+  })
+})
+
+describe('status GET for a plan that ran out', () => {
+  const FREE = { ...PRO, plan: 'free', interval: null, expiresAt: null, saveCap: 500 }
+  const findFirst = asMock(prisma.user.findFirst)
+  beforeEach(() => {
+    asMock(billingEnabled).mockReturnValue(true)
+    asMock(getPlan).mockResolvedValue(FREE)
+    asMock(syncCustomer).mockResolvedValue({ userId: 'user1', plan: 'pro' })
+    findFirst.mockResolvedValue({ stripeCustomerId: 'cus_1' })
+  })
+
+  it('asks stripe and answers with the renewed plan', async () => {
+    asMock(getPlan).mockResolvedValueOnce(FREE).mockResolvedValueOnce(PRO)
+    expect(await (await GET(req() as never)).json()).toMatchObject({ plan: 'pro', expiresAt: PRO.expiresAt })
+    expect(findFirst.mock.calls[0][0].where).toEqual({ id: 'user1', plan: 'pro' })
+    expect(syncCustomer).toHaveBeenCalledWith('cus_1')
+  })
+
+  it('answers from the row when stripe cannot be asked', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    asMock(syncCustomer).mockRejectedValue(new Error('stripe down'))
+    const res = await GET(req() as never)
+    expect(res.status).toBe(200)
+    expect((await res.json()).plan).toBe('free')
+  })
+
+  it('does not ask for an ordinary free or pro account', async () => {
+    findFirst.mockResolvedValue(null)
+    await GET(req() as never)
+    asMock(getPlan).mockResolvedValue({ ...FREE, hasCustomer: false })
+    await GET(req() as never)
+    asMock(getPlan).mockResolvedValue(PRO)
+    await GET(req() as never)
+    expect(findFirst).toHaveBeenCalledTimes(1)
+    expect(syncCustomer).not.toHaveBeenCalled()
   })
 })
 

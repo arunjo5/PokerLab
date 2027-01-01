@@ -31,6 +31,17 @@ afterAll(async () => {
   await prisma.$disconnect()
 })
 
+it('resets opponents when a saved name has an emoji at the 40-character limit', async () => {
+  const userId = randomUUID(), long = 'c'.repeat(39) + '\u{1F0CF} from Friday'
+  await prisma.user.create({ data:{ id:userId } })
+  await updatePlayers(userId,{op:'identify',players:[person(1,'Me',true),{...person(2,'Jake'),name:long}]},true)
+  await prisma.search.create({data:{ userId, players:[], board:[], odds:{}, isReplay:true, replay:{ ...replay,
+    refs:[ref(1),ref(2)], setup:{seats:[{name:'Me'},{name:long}]}, stats:{opp:{['c'.repeat(39)]:[1]}} } }})
+  await updatePlayers(userId,{op:'resetAll',confirmation:'RESET'},true)
+  expect((await saved(userId)).replay).toMatchObject({hiddenOpponents:[0,1],stats:{opp:{}}})
+  await prisma.user.delete({ where:{ id:userId } })
+})
+
 it('forgets only personal links while retaining sessions, bankroll and other seats through slot reuse', async () => {
   const userId = personal
   const { profiles:[me,jake,tom] } = await updatePlayers(userId,{op:'identify',players:[person(6,'Alt',true)]},true)
@@ -74,6 +85,18 @@ it('forgets only personal links while retaining sessions, bankroll and other sea
   expect(await observations(other)).toEqual([hand])
 })
 
+it('keeps the history of a seat that was chosen as your own by mistake and then separated', async () => {
+  const userId = randomUUID()
+  await prisma.user.create({data:{id:userId}})
+  try {
+    const { profiles:[me,jake,tom] } = await updatePlayers(userId,roster,true)
+    await recordHands(userId,[hand])
+    const { profiles } = await updatePlayers(userId,{op:'unlink',profileId:me.id,ref:ref(1)},true)
+    expect(profiles).toMatchObject([jake,tom,{name:'Me',isSelf:false,tracked:true,refs:me.refs}])
+    expect(await observations(userId)).toEqual([hand])
+  } finally { await prisma.user.delete({where:{id:userId}}) }
+})
+
 it('anonymizes a full Pro library across batch boundaries and keeps every hand', async () => {
   const userId = randomUUID()
   await prisma.user.create({data:{id:userId,plan:'pro'}})
@@ -98,6 +121,54 @@ it('anonymizes a full Pro library across batch boundaries and keeps every hand',
   } finally { await prisma.user.delete({where:{id:userId}}) }
 }, 30000)
 
+it('removes the forgotten nickname from the own seat of hands saved before IDs existed', async () => {
+  const userId = randomUUID()
+  await prisma.user.create({data:{id:userId}})
+  try {
+    const { profiles:[me] } = await updatePlayers(userId,roster,true)
+    const { refs:_refs, ...old } = replay
+    const hands = [old, {...old,hero:1}, {...old,hero:null}, replay]
+    await prisma.search.createMany({data:hands.map((replay,i) => ({ userId, players:[], board:[], odds:{}, isReplay:true, replay, createdAt:new Date(i) }))})
+    await resetIdentity(userId,{op:'resetIdentity',profileId:me.id,confirmation:'RESET IDENTITY'})
+    const rows = await prisma.search.findMany({where:{userId},orderBy:{createdAt:'asc'}})
+    expect(rows.map(r => r.replay.setup.seats[0].name)).toEqual(['You','Me','Me','You'])
+    expect(rows[1].replay).toEqual(hands[1])
+  } finally { await prisma.user.delete({where:{id:userId}}) }
+})
+
+it('reads a long history only once while clearing an opponent', async () => {
+  const userId = randomUUID(), count = 10000
+  const { $transaction:transaction } = prisma
+  const rowsRead = async tx => (await tx.$queryRaw`SELECT (seq_tup_read + idx_tup_fetch)::int AS rows
+    FROM pg_stat_xact_user_tables WHERE relname = 'Observation'`)[0].rows
+  let rows
+  await prisma.user.create({data:{id:userId}})
+  try {
+    const { profiles:[,jake] } = await updatePlayers(userId,roster,true)
+    await prisma.$executeRaw`
+      INSERT INTO "Observation" ("userId", "handKey", "sessionId", format, slots, counters)
+      SELECT ${userId}, int4send(n), 'game', 'short-handed', ARRAY[0,1,2], decode('010101020103','hex')
+      FROM generate_series(1, ${count}::int) n`
+    await prisma.$executeRaw`ANALYZE "Observation"`
+    prisma.$transaction = (run,options) => transaction.call(prisma,async tx => {
+      // Keep the plan independent of the other tests that share this table.
+      await tx.$queryRaw`SELECT set_config('enable_' || name, 'off', true)
+        FROM unnest(ARRAY['seqscan','bitmapscan','sort','hashjoin','mergejoin']) name`
+      const before = await rowsRead(tx)
+      const result = await run(tx)
+      rows = await rowsRead(tx) - before
+      return result
+    },options)
+    await updatePlayers(userId,{op:'deleteOpponent',profileId:jake.id},true)
+    expect(await prisma.observation.count({where:{userId,slots:{equals:[0,-1,2]}}})).toBe(count)
+    // Once to find each hand and once to update it.
+    expect(rows).toBeLessThan(3 * count)
+  } finally {
+    prisma.$transaction = transaction
+    await prisma.user.delete({where:{id:userId}})
+  }
+}, 30000)
+
 it('keeps one observation available in every overlapping session and backfills missing dates', async () => {
   const at = '2024-02-01T04:01:00.000Z'
   const result = await recordHands(owner, ['game1','game2','game2','game3'].map(sessionId => ({...hand, sessionId, playedAt:at})))
@@ -107,6 +178,86 @@ it('keeps one observation available in every overlapping session and backfills m
   for (const session of ['game1','game2','game3']) expect(await observations(owner,session)).toEqual(history)
   expect(await observations(owner,'game4')).toEqual([])
   expect(await observations(other,'game2')).toEqual([])
+})
+
+it('stores a deal with one blank seat and keeps the counters of the other players', async () => {
+  const blank = { ...hand, handKey:ref(9), sessionId:'game9', seats:[seats[0],{ref:null,stats:[]},seats[2]] }
+  expect(await recordHands(other,[blank])).toEqual({added:1,duplicates:0})
+  expect(await observations(other,'game9')).toEqual([blank])
+  await prisma.observation.deleteMany({where:{userId:other,sessionId:'game9'}})
+})
+
+it('still refuses to merge tablemates after their statistics were reset, across batch boundaries', async () => {
+  const userId = randomUUID()
+  await prisma.user.create({data:{id:userId}})
+  try {
+    const { profiles:[,jake,tom] } = await updatePlayers(userId,roster,true)
+    await prisma.$executeRaw`
+      INSERT INTO "Observation" ("userId", "handKey", "sessionId", format, slots, counters)
+      SELECT ${userId}, int4send(n), 'game', 'short-handed', ARRAY[0,1,2], decode('010101020103','hex')
+      FROM generate_series(1, 1001) n`
+    await updatePlayers(userId,{op:'resetStats',profileId:jake.id},true)
+    expect(await prisma.observation.count({where:{userId,counters:{equals:Buffer.from('0101000103','hex')}}})).toBe(1001)
+    expect((await observations(userId))[0].seats[1]).toEqual({ref:null,stats:[]})
+    await expect(updatePlayers(userId,{op:'merge',profileId:tom.id,sourceId:jake.id},true)).rejects.toThrow(/same hand/)
+    // A deleted seat number can be given to a new ID, so it must not stay.
+    await updatePlayers(userId,{op:'deleteOpponent',profileId:jake.id},true)
+    expect(await prisma.observation.count({where:{userId,slots:{equals:[0,-1,2]}}})).toBe(1001)
+  } finally { await prisma.user.delete({where:{id:userId}}) }
+})
+
+it('replaces counters from an older parser on a later import, except in hands with a cleared seat', async () => {
+  const userId = randomUUID()
+  await prisma.user.create({data:{id:userId}})
+  try {
+    const { profiles:[,jake] } = await updatePlayers(userId,roster,true)
+    const better = {...hand,unit:'chips',seats:[2,0,1].map((n,i) => ({ref:seats[n].ref,stats:[2,i,300]}))}
+    await recordHands(userId,[hand])
+    expect(await recordHands(userId,[better])).toEqual({added:0,duplicates:1})
+    expect(await observations(userId)).toEqual([better])
+    // An older tab still sends the previous format. A review that was open
+    // during a reset can send a blank seat.
+    const blank = {...better,seats:better.seats.map((s,i) => i === 1 ? {...s,stats:[]} : s)}
+    for (const worse of [hand,blank]) await recordHands(userId,[worse])
+    expect(await observations(userId)).toEqual([better])
+    await updatePlayers(userId,{op:'resetStats',profileId:jake.id},true)
+    const cleared = await observations(userId)
+    for (const same of [better,hand]) await recordHands(userId,[same])
+    expect(await observations(userId)).toEqual(cleared)
+    // Its unit is not a read on anybody, so a corrected currency still arrives.
+    for (const unit of ['$',null]) await recordHands(userId,[{...better,unit}])
+    expect(await observations(userId)).toEqual(cleared.map(h => ({...h,unit:'$'})))
+  } finally { await prisma.user.delete({where:{id:userId}}) }
+})
+
+it('keeps the currency of a played game when its log is only watched', async () => {
+  const userId = randomUUID()
+  await prisma.user.create({data:{id:userId}})
+  try {
+    await updatePlayers(userId,roster,true)
+    await recordHands(userId,[{...hand,unit:'€'}])
+    const watched = {...hand,unit:null,seats:seats.map(s => ({...s,stats:[2,...s.stats.slice(1)]}))}
+    await recordHands(userId,[watched,{...watched,handKey:ref(5)}])
+    expect((await observations(userId)).map(h => [h.unit,h.seats[0].stats[0]])).toEqual([['€',2],[null,2]])
+    // A report comes with a unit, dollars included.
+    await recordHands(userId,[{...watched,unit:'$'}])
+    expect((await observations(userId))[0].unit).toBe('$')
+  } finally { await prisma.user.delete({where:{id:userId}}) }
+})
+
+it('drops bomb pots that an older release stored as ordinary hands', async () => {
+  const userId = randomUUID()
+  await prisma.user.create({data:{id:userId}})
+  try {
+    await updatePlayers(userId,roster,true)
+    const bombs = [5,6].map(n => ({...hand,handKey:ref(n)}))
+    await recordHands(userId,[hand,...bombs])
+    expect(await recordHands(userId,[hand],false,[ref(5),ref(7)])).toEqual({added:0,duplicates:1})
+    expect(await observations(userId)).toEqual([hand,bombs[1]])
+    // A game of nothing but bomb pots has no other hands to send.
+    expect(await recordHands(userId,[],false,[ref(6)])).toEqual({added:0,duplicates:0})
+    expect(await observations(userId)).toEqual([hand])
+  } finally { await prisma.user.delete({where:{id:userId}}) }
 })
 
 it('clears all linked seats, keeps other players and prevents old replays from restoring reads', async () => {

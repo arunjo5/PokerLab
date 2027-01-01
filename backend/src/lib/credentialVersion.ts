@@ -9,3 +9,4 @@ export const credentialVersion = (hash: string) =>
   createHash('sha256').update(bcrypt.getSalt(hash)).digest('base64url')
 
 export const versionKey = (userId: string) => 'password-session:' + userId
+export const endedKey = (session: string) => 'signed-out:' + session

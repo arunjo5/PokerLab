@@ -67,6 +67,7 @@ describe('review access', () => {
   })
 
   it('keeps failed queries private without exposing details', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     read.mockRejectedValue(new Error('storage failure'))
     write.mockRejectedValue(new Error('storage failure'))
     for (const res of [await get(), await patch(flag)]) {
@@ -74,6 +75,7 @@ describe('review access', () => {
       expect(res.headers.get('cache-control')).toBe('private, no-store')
       expect(await res.text()).not.toContain('storage failure')
     }
+    expect(log).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -94,6 +96,8 @@ describe('review data', () => {
     expect(sql).toContain('"userId" = ? AND "isReplay" = true')
     expect(sql).toContain('"handId" IS NOT NULL OR')
     expect(sql).toContain("'day:' || to_char")
+    // A bounded repeat makes this query several times slower in Postgres.
+    expect(sql).not.toContain('{1,')
     expect(sql).toContain('GROUP BY 1 ORDER BY min("playedAt") DESC NULLS LAST, latest DESC')
     expect(values).toEqual(['owner'])
   })
@@ -109,10 +113,10 @@ describe('review data', () => {
     })
     expect(getPlan).toHaveBeenCalledWith('owner')
     const { sql, values } = statement(read)
-    expect(sql).toContain("replay - 'stats' - 'opp' AS replay")
+    expect(sql).toContain(`replay - 'stats' - 'opp' AS replay FROM (SELECT * FROM "Search"`)
     expect(sql).toContain('"userId" = ? AND "isReplay" = true')
     expect(sql).toContain('END = ?')
-    expect(sql).toContain('ORDER BY "playedAt" DESC NULLS LAST, "createdAt" DESC, id DESC LIMIT ?')
+    expect(sql).toContain('ORDER BY "createdAt" DESC, id DESC LIMIT ?')
     expect(values).toEqual(['owner', 'cash', 101])
     read.mockResolvedValue([])
     expect(await (await get('?sessions=1')).json()).toEqual({ sessions: [], previewLimit: 5, sessionHistory: true })
@@ -123,7 +127,7 @@ describe('review data', () => {
     expect(res.status).toBe(409)
     expect((await res.json()).error).toContain('Refresh')
     const { sql, values } = statement(read)
-    expect(sql).toContain(`(coalesce("playedAt", '-infinity'::timestamp), "createdAt", id) < ( SELECT coalesce("playedAt", '-infinity'::timestamp), "createdAt", id FROM "Search" WHERE id = ? AND "userId" = ?`)
+    expect(sql).toContain('("createdAt", id) < ( SELECT "createdAt", id FROM "Search" WHERE id = ? AND "userId" = ?')
     expect(values).toEqual(['owner', 'day:2026-01-12', 'foreign', 'owner', 'day:2026-01-12', 101])
   })
 

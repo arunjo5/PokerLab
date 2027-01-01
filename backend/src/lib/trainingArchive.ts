@@ -1,8 +1,9 @@
 import type { Prisma } from '@prisma/client'
-import { FREE_HISTORY } from './training'
+import { FREE_REPORTS } from './training'
 
-// Old Free reports lose their individual breakdowns, but counts remain
-// available by month and mode. The reservation row keeps its daily charge
+// Free shows five reports. The others stay stored for an upgrade. Beyond
+// FREE_REPORTS only counts by month and mode remain, which Pro shows as
+// earlier sessions. The reservation row keeps its daily charge
 // and idempotency key through the current UTC day and one week of retries.
 // Only runs explicitly started under the new Free policy can be archived.
 export async function archiveTraining(tx: Prisma.TransactionClient, userId: string, now: Date) {
@@ -12,7 +13,7 @@ export async function archiveTraining(tx: Prisma.TransactionClient, userId: stri
       SELECT id, mode, "finishedAt", summary
       FROM "TrainingSession"
       WHERE "userId" = ${userId} AND free AND "finishedAt" IS NOT NULL AND summary IS NOT NULL
-      ORDER BY "finishedAt" DESC, id DESC OFFSET ${FREE_HISTORY}
+      ORDER BY "finishedAt" DESC, id DESC OFFSET ${FREE_REPORTS}
     ), archived AS (
       UPDATE "TrainingSession" s SET summary = NULL FROM old
       WHERE s."userId" = ${userId} AND s.id = old.id AND s.summary IS NOT NULL

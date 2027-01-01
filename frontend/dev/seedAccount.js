@@ -2,7 +2,7 @@
 // independent copy. Saved solves and stats come from the real study engines.
 import { sampleSessions, riverBoard } from '../src/playgroundData.js';
 import { aggregateOpponents, analyzeHand, opponentModel, PRIOR_WEIGHT } from '../src/sessionStats.js';
-import { combosFromKeys, solve } from '../src/solverEngine.js';
+import { solve } from '../src/solverEngine.js';
 
 function savedSolve(ranges, createdAt, opponent) {
   const [oop, ip] = ranges.map(r => r.keys);
@@ -22,10 +22,10 @@ function savedSolve(ranges, createdAt, opponent) {
     };
     opts.exploit = { villain: 1, model: opponentModel(opponent), priorWeight: PRIOR_WEIGHT };
   }
-  const { meta, exploit } = solve(riverBoard, oop, ip, spot, opts);
+  const { meta, exploit, oopCount, ipCount } = solve(riverBoard, oop, ip, spot, opts);
   const summary = {
     exploit: meta.exploitPctPot, evOOP: meta.evOOP, evIP: meta.evIP, iterations: meta.iterations,
-    sizes: meta.sizeCount, oopCombos: combosFromKeys(oop), ipCombos: combosFromKeys(ip),
+    sizes: meta.sizeCount, oopCombos: oopCount, ipCombos: ipCount,
   };
   if (exploit) {
     const gain = (exploit.ev.exploit - exploit.ev.gtoVsModel) / spot.pot * 100;

@@ -4,9 +4,9 @@ import { prisma } from './prisma'
 import { assertUnique, decodePart, encodePart, uploadStep } from './sessionUpload'
 import { imported, sessionKey } from './sessionSql'
 import {
-  archiveConflict, checkSeat, ledgerConflict, personalFields, progress, publicMeasurement,
-  publicSession, receipt, replaySession, SESSION_BYTES, SESSION_PAGE, sessionGroup, sessionIndex, SessionError,
-  type Batch, type Measurement, type Report, type SessionEdit,
+  archiveConflict, checkPlayer, checkSeat, countSeats, deletedSession, keepCards, ledgerConflict, personalFields, progress, publicMeasurement,
+  publicSession, READ_ROWS, receipt, replaySession, REPORT_BYTES, reportsFull, SESSION_BYTES, sessionGroup, sessionIndex, SessionError,
+  type Batch, type Measurement, type Report, type SavedSeat, type Seats, type SessionEdit,
 } from './sessionData'
 
 type Tx = Prisma.TransactionClient
@@ -21,7 +21,7 @@ function report(s: ImportSession): Report {
 // worthwhile. Size stays proportional to measurements, never to replay size.
 export function pack(item: Measurement) {
   const raw = Buffer.from(JSON.stringify([item.name, personalFields.map(k => item.stats[k]),
-    item.insight, item.observationKey]))
+    item.insight, item.observationKey, ...(item.importVersion ? [item.importVersion] : [])]))
   if (raw.length > 256) {
     const deflated = deflateRawSync(raw, { level: 3 })
     if (deflated.length < raw.length) return Buffer.concat([Buffer.from([2]), deflated])
@@ -30,15 +30,21 @@ export function pack(item: Measurement) {
 }
 export function unpack(data: Uint8Array) {
   const raw = data[0] === 2 ? inflateRawSync(data.subarray(1)) : Buffer.from(data.subarray(1))
-  const [name, values, insight, observationKey] = JSON.parse(raw.toString('utf8'))
+  const [name, values, insight, observationKey, importVersion] = JSON.parse(raw.toString('utf8'))
   const stats = Object.fromEntries(personalFields.flatMap((k, i) =>
     k === 'currency' && values[i] == null ? [] : [[k, values[i]]])) as Measurement['stats']
-  return { name, insight, stats, ...(observationKey && { observationKey }) }
+  return { name, insight, stats, ...(observationKey && { observationKey }), ...(importVersion && { importVersion }) }
 }
 
 export async function listSessions(userId: string) {
-  const [summaries, replays, ledgers, observations] = await Promise.all([
+  // One snapshot, or a merge between two reads lists a session twice.
+  const [summaries, samples, replays, ledgers, observations] = await prisma.$transaction([
     prisma.importSession.findMany({ where: { userId }, include: { _count: { select: { hands: true } } } }),
+    // The hands of one import share its version, so one per session will do.
+    prisma.$queryRaw<{ id: string; data: Uint8Array }[]>`
+      SELECT s.id, h.data FROM "ImportSession" s CROSS JOIN LATERAL (SELECT data FROM "SessionHand"
+        WHERE "userId" = s."userId" AND "sessionId" = s.id ORDER BY "handId" LIMIT 1) h
+      WHERE s."userId" = ${userId}`,
     prisma.$queryRaw<{ id: string; label: string | null; playedAt: Date | null; importedAt: Date; replays: number; favorites: number }[]>`
       SELECT ${sessionKey} AS id, max(left(replay #>> '{session,label}', 200)) AS label,
         min("playedAt") AS "playedAt", max("createdAt") AS "importedAt", count(*)::int AS replays,
@@ -51,29 +57,34 @@ export async function listSessions(userId: string) {
       SELECT k AS id, min("playedAt") AS "playedAt", count(*)::int AS observations
       FROM "Observation", unnest(array_prepend("sessionId", memberships)) k
       WHERE "userId" = ${userId} GROUP BY 1`,
-  ])
+  ], { isolationLevel: 'RepeatableRead' })
+  const versions = new Map(samples.map(r => [r.id, unpack(r.data).importVersion ?? 0]))
   return sessionIndex([
     ...replays.map(r => ({ ...r, playedAt: stamp(r.playedAt), importedAt: stamp(r.importedAt) })),
     ...ledgers.map(r => ({ ...r, ledger: true, importedAt: stamp(r.createdAt) })),
     ...observations.map(r => ({ ...r, playedAt: stamp(r.playedAt) })),
-  ], summaries.map(s => ({ ...report(s), hands: s._count.hands })))
+  ], summaries.map(s => ({ ...report(s), hands: s._count.hands, importVersion: versions.get(s.id) })))
 }
 
 export async function measurements(userId: string, sessionId: string | null, cursor: string | null, exporting = false) {
-  // A value boundary survives concurrent deletions, unlike a row cursor.
-  const rows = await prisma.sessionHand.findMany({
-    where: { userId, ...(sessionId && { sessionId }), ...(cursor && { handId: { gt: cursor } }) },
-    include: { session: true }, orderBy: { handId: 'asc' }, take: SESSION_PAGE + 1,
-  })
-  const replays = await prisma.search.findMany({
-    where: { userId, isReplay: true, handId: { in: rows.map(r => r.handId) } },
-    select: { id: true, handId: true },
-  })
+  // Prisma loads the sessions in a second query and fails if a merge removed one in between.
+  const { rows, replays } = await prisma.$transaction(async tx => {
+    // A value boundary survives concurrent deletions, unlike a row cursor.
+    const rows = await tx.sessionHand.findMany({
+      where: { userId, ...(sessionId && { sessionId }), ...(cursor && { handId: { gt: cursor } }) },
+      include: { session: true }, orderBy: { handId: 'asc' }, take: READ_ROWS + 1,
+    })
+    const replays = await tx.search.findMany({
+      where: { userId, isReplay: true, handId: { in: rows.map(r => r.handId) } },
+      select: { id: true, handId: true },
+    })
+    return { rows, replays }
+  }, { isolationLevel: 'RepeatableRead' })
   const ids = new Map(replays.map(r => [r.handId, r.id]))
   const items = []
   let bytes = 0
-  for (const r of rows.slice(0, SESSION_PAGE)) {
-    const item = { handId: r.handId, playedAt: stamp(r.playedAt), ...unpack(r.data) }
+  for (const r of rows.slice(0, READ_ROWS)) {
+    const item = { handId: r.handId, playedAt: stamp(r.playedAt), importVersion: 0, ...unpack(r.data) }
     const row = { ...(exporting ? publicMeasurement(item) : item), replayId: ids.get(r.handId) || null,
       session: publicSession(report(r.session)) }
     bytes += Buffer.byteLength(JSON.stringify(row))
@@ -114,33 +125,87 @@ async function joinSessions(tx: Tx, userId: string, target: Report, others: stri
 // The user may be restoring an archived replay from a stale browser tab.
 // Resolve its current group and label inside the same transaction that
 // inserts the replay, even if the user renamed or merged sessions meanwhile.
-export async function linkReplays(tx: Tx, userId: string, pending: Prisma.SearchCreateManyInput[]) {
+export async function linkReplays(tx: Tx, userId: string, pending: Prisma.SearchCreateManyInput[], reported = false) {
   const candidates = pending.filter(r => r.isReplay && r.handId && r.replay && typeof r.replay === 'object' && !Array.isArray(r.replay))
   if (!candidates.length) return pending
   const linked = await tx.sessionHand.findMany({
     where: { userId, handId: { in: candidates.map(r => r.handId!) } }, include: { session: true },
   })
+  if (reported && linked.length < candidates.length) throw new SessionError(deletedSession)
   const groups = new Map(linked.map(h => [h.handId, h]))
   return pending.map(row => {
     const group = row.handId && row.isReplay && groups.get(row.handId)
     if (!group) return row
     const replay = row.replay as Prisma.JsonObject
-    checkSeat(unpack(group.data), replay.hero ?? (replay.stats as Prisma.JsonObject | undefined)?.hero)
+    checkSeat(unpack(group.data), replay.hero)
     return { ...row, replay: { ...replay, session: replaySession(report(group.session)) } }
   })
 }
 
-async function publish(tx: Tx, userId: string, batch: Batch) {
+// Imports from older releases have replays but no report.
+export async function hasSession(tx: Tx, userId: string, id: string) {
+  const [row] = await tx.$queryRaw<{ found: boolean }[]>`
+    SELECT EXISTS (SELECT 1 FROM "ImportSession" WHERE "userId" = ${userId} AND id = ${id})
+      OR EXISTS (SELECT 1 FROM "Search" WHERE "userId" = ${userId} AND ${imported} AND ${sessionKey} = ${id}) AS found`
+  return row.found
+}
+
+// Checked after a write under the account lock. Too much rolls it back.
+async function checkStorage(tx: Tx, userId: string) {
+  const [{ bytes }] = await tx.$queryRaw<{ bytes: number }[]>`
+    SELECT ((SELECT coalesce(sum(octet_length(data) + 500), 0) FROM "SessionHand" WHERE "userId" = ${userId}) +
+      (SELECT coalesce(sum(octet_length(payload)), 0) FROM "SessionUploadPart" WHERE "userId" = ${userId}))::float8 AS bytes`
+  if (bytes > REPORT_BYTES) throw new SessionError(reportsFull)
+}
+
+// PokerNow logs name no currency. The one chosen for a ledger counts for the
+// whole game, so hands that this file lacks follow. Dollars have no sign.
+async function changeCurrency(tx: Tx, userId: string, id: string, unit: string) {
+  const currency = unit === '$' ? null : unit
+  const rows = await tx.sessionHand.findMany({ where: { userId, sessionId: id }, select: { handId: true, data: true } })
+  const changed = rows.flatMap(({ handId, data }) => {
+    const item = unpack(data)
+    if (item.stats.cents !== true || (item.stats.currency ?? null) === currency) return []
+    return [{ handId, data: pack({ ...item, handId, playedAt: null, stats: { ...item.stats, currency } }).toString('hex') }]
+  })
+  for (let i = 0; i < changed.length; i += 1000) await tx.$executeRaw`
+    UPDATE "SessionHand" h SET data = decode(r.data, 'hex')
+    FROM jsonb_to_recordset(${JSON.stringify(changed.slice(i, i + 1000))}::jsonb) AS r("handId" text, data text)
+    WHERE h."userId" = ${userId} AND h."handId" = r."handId"`
+  await tx.$executeRaw`
+    UPDATE "Search" SET replay = replay || (SELECT jsonb_object_agg(key, value - 'currency' || ${JSON.stringify(currency ? { currency } : {})}::jsonb)
+      FROM jsonb_each(replay) WHERE key IN ('setup', 'stats') AND jsonb_typeof(value) = 'object')
+    WHERE "userId" = ${userId} AND ${imported} AND replay #>> '{session,id}' = ${id}
+      AND replay #> '{setup,cents}' = 'true' AND replay #>> '{setup,currency}' IS DISTINCT FROM ${currency}`
+  await tx.$executeRaw`
+    UPDATE "Observation" SET unit = ${unit} WHERE "userId" = ${userId} AND ("sessionId" = ${id} OR ${id} = ANY(memberships))
+      AND unit IS DISTINCT FROM ${unit} AND unit IS DISTINCT FROM 'chips'`
+}
+
+async function publish(tx: Tx, userId: string, batch: Batch, seats: Seats = { same: 0, moved: 0 }, last = true) {
   const incoming = new Map(batch.items.map(item => [item.handId, item]))
   const ids = Array.from(incoming.keys())
-  const packed = batch.items.map(pack)
   const prior = await tx.sessionHand.findMany({ where: { userId, handId: { in: ids } } })
-  const replays = ids.length ? await tx.$queryRaw<{ handId: string; sessionId: string; hero: number | null; playedAt: Date | null }[]>`
-    SELECT "handId", ${sessionKey} AS "sessionId", coalesce(nullif(replay->'hero','null'::jsonb), replay#>'{stats,hero}') AS hero, "playedAt"
+  const replays = ids.length ? await tx.$queryRaw<{ handId: string; sessionId: string; hero: number | null; players: number | null; playedAt: Date | null }[]>`
+    SELECT "handId", ${sessionKey} AS "sessionId", replay->'hero' AS hero,
+      coalesce(replay#>'{stats,players}', to_jsonb(jsonb_array_length(replay#>'{setup,seats}'))) AS players, "playedAt"
     FROM "Search" WHERE "userId" = ${userId} AND ${imported} AND "handId" IN (${Prisma.join(ids)})` : []
-  for (const r of prior) checkSeat(incoming.get(r.handId)!, unpack(r.data).stats.hero)
-  for (const r of replays) checkSeat(incoming.get(r.handId)!, r.hero)
-  const matches = [...prior, ...replays].map(r => r.sessionId)
+  // Count each deal once. A report row can be newer than its replay. Only a
+  // recorded seat counts, statistics of old anonymous replays guessed one.
+  const heroes = new Map<string, SavedSeat>(replays.map(r => [r.handId, r]))
+  const reported = prior.map(r => ({ handId: r.handId, ...unpack(r.data) }))
+  for (const { handId, stats } of reported) heroes.set(handId, { hero: stats.hero, players: stats.players })
+  countSeats(seats, incoming, heroes)
+  if (last) checkPlayer(seats)
+  for (const row of reported) incoming.set(row.handId, keepCards(incoming.get(row.handId)!, row))
+  // Player statistics can be saved before any hand, together with a ledger.
+  // Entries with a report of their own are only joined by a hand, as above.
+  const keys = batch.items.flatMap(i => i.observationKey ? [Buffer.from(i.observationKey, 'hex')] : [])
+  const tables = keys.length ? await tx.$queryRaw<{ sessionId: string }[]>`
+    SELECT DISTINCT k AS "sessionId" FROM "Observation" o, unnest(array_prepend(o."sessionId", o.memberships)) k
+    WHERE o."userId" = ${userId} AND o."handKey" IN (${Prisma.join(keys)})
+      AND NOT EXISTS (SELECT 1 FROM "ImportSession" s WHERE s."userId" = ${userId} AND s.id = k)` : []
+  const matches = [...prior, ...replays, ...tables].map(r => r.sessionId)
   const groups = await tx.importSession.findMany({
     where: { userId, id: { in: [batch.session.id, ...matches] } },
     include: { _count: { select: { hands: true } } },
@@ -155,29 +220,43 @@ async function publish(tx: Tx, userId: string, batch: Batch) {
   // unchanged measurements or discard a date learned from a ledger.
   const dates = new Map([...replays, ...prior].filter(r => r.playedAt).map(r => [r.handId, r.playedAt]))
   const stored = new Map(prior.map(r => [r.handId, r]))
-  const changed = batch.items.flatMap(({ handId, playedAt }, i) => {
+  const changed = Array.from(incoming.values()).flatMap(item => {
+    const { handId, playedAt } = item, data = pack(item)
     const old = stored.get(handId)
     const date = stamp(dates.get(handId) ?? null) ?? playedAt ?? null
-    if (old && date === stamp(old.playedAt) && packed[i].equals(old.data)) return []
-    return [{ userId, handId, sessionId: id, data: packed[i], playedAt: date }]
+    if (old && date === stamp(old.playedAt) && data.equals(old.data)) return []
+    return [{ userId, handId, sessionId: id, data, playedAt: date }]
   })
   const replaced = changed.filter(r => stored.has(r.handId)).map(r => r.handId)
   if (replaced.length) await tx.sessionHand.deleteMany({ where: { userId, handId: { in: replaced } } })
   if (changed.length) await tx.sessionHand.createMany({ data: changed })
+  // Saving the same hands again adds nothing and works even at the limit.
+  const size = (row?: { data: Uint8Array }) => row ? row.data.length + 500 : 0
+  if (changed.reduce((n, r) => n + size(r) - size(stored.get(r.handId)), 0) > 0) await checkStorage(tx, userId)
   if (replays.length) {
-    const info = JSON.stringify(batch.items.map(({ handId, playedAt, observationKey }) => ({ handId, playedAt, observationKey })))
+    const info = JSON.stringify(batch.items.map(({ handId, name, playedAt, observationKey, stats: { cents, currency } }) =>
+      ({ handId, name, playedAt, observationKey, ...(cents === true && { money: { currency } }) })))
+    // Rename a replay together with its report, unless the user chose the name.
+    const renamed = Prisma.sql`h.name <> s.name AND s.name ~ '^Hand #[^ ]+$'`
+    // The user can choose another currency for a game. Its replays follow the report.
+    const relabeled = Prisma.sql`h.money IS NOT NULL AND s.replay #> '{setup,cents}' = 'true'
+      AND s.replay #>> '{setup,currency}' IS DISTINCT FROM h.money->>'currency'`
     await tx.$executeRaw`
       UPDATE "Search" s SET "playedAt" = coalesce(s."playedAt", (h."playedAt")::timestamp),
+        name = CASE WHEN ${renamed} THEN h.name ELSE s.name END,
         replay = s.replay || jsonb_build_object('session', ${JSON.stringify(replaySession(saved))}::jsonb)
           || jsonb_strip_nulls(jsonb_build_object(
             'playedAt', coalesce(s.replay->>'playedAt', h."playedAt"),
             'observationKey', coalesce(s.replay->>'observationKey', h."observationKey")))
-      FROM jsonb_to_recordset(${info}::jsonb) AS h("handId" text, "playedAt" text, "observationKey" text)
+          || CASE WHEN ${relabeled} THEN (SELECT jsonb_object_agg(key, value - 'currency' || h.money)
+            FROM jsonb_each(s.replay) WHERE key IN ('setup', 'stats') AND jsonb_typeof(value) = 'object') ELSE '{}' END
+      FROM jsonb_to_recordset(${info}::jsonb) AS h("handId" text, name text, "playedAt" text, "observationKey" text, money jsonb)
       WHERE s."userId" = ${userId} AND s."isReplay" AND s."handId" = h."handId"
-        AND (s.replay->'session' IS DISTINCT FROM ${JSON.stringify(replaySession(saved))}::jsonb
+        AND (s.replay->'session' IS DISTINCT FROM ${JSON.stringify(replaySession(saved))}::jsonb OR (${renamed}) OR (${relabeled})
           OR (s."playedAt" IS NULL AND h."playedAt" IS NOT NULL)
           OR (s.replay->>'observationKey' IS NULL AND h."observationKey" IS NOT NULL))`
   }
+  if (last && batch.session.currency) await changeCurrency(tx, userId, id, batch.session.currency)
   return receipt(saved, hands, batch)
 }
 
@@ -188,6 +267,7 @@ async function finishUpload(tx: Tx, userId: string, uploadId: string, batch: Bat
   const seen = new Set<string>()
   let after = -1
   let session = batch.session
+  const seats: Seats = { same: 0, moved: 0 }
   for (;;) {
     const parts = await tx.sessionUploadPart.findMany({
       where: { userId, uploadId, offset: { gt: after } }, orderBy: { offset: 'asc' },
@@ -198,7 +278,7 @@ async function finishUpload(tx: Tx, userId: string, uploadId: string, batch: Bat
     if (last) items.push(...batch.items)
     assertUnique(items, seen)
     if (last && seen.size !== batch.expected) throw new SessionError('Incomplete upload. Please reimport the whole file.')
-    const saved = await publish(tx, userId, { ...batch, items, session })
+    const saved = await publish(tx, userId, { ...batch, items, session }, seats, last)
     if (last) return saved
     after = parts[parts.length - 1].offset
     session = { ...session, id: saved.id, label: saved.label }
@@ -230,9 +310,12 @@ export async function storeBatch(userId: string, batch: Batch) {
     }
     if (step.pending) {
       if (step.restart) await tx.sessionUploadPart.deleteMany({ where })
-      if (!step.duplicate) await tx.sessionUploadPart.create({
-        data: { ...step.header, userId, payload: encodePart(batch.items) },
-      })
+      if (!step.duplicate) {
+        await tx.sessionUploadPart.create({
+          data: { ...step.header, userId, payload: encodePart(batch.items) },
+        })
+        await checkStorage(tx, userId)
+      }
       return step.pending
     }
     const saved = await finishUpload(tx, userId, uploadId, batch)
@@ -251,13 +334,17 @@ export async function editSession(userId: string, edit: SessionEdit) {
     const linked = Prisma.sql`"userId" = ${userId} AND ("sessionId" = ${id} OR ${id} = ANY(memberships))`
     const summary = await tx.importSession.findUnique({ where: { userId_id: where } })
     if (edit.op === 'archive') {
-      const missing = await tx.$queryRaw<{ id: string }[]>`
-        SELECT id FROM "Search" s WHERE ${scope} AND NOT EXISTS (
+      if (!summary?.complete) throw new SessionError(archiveConflict)
+      const chosen = edit.keepFavorites === false ? scope : Prisma.sql`${scope} AND NOT favorite`
+      // A deal without the user never gets a report row, so its replay can go.
+      // Keep a hand of the user's own if the report lacks its result.
+      await tx.$executeRaw`DELETE FROM "Search" s WHERE ${chosen} AND (
+        replay->'hero' = 'null'::jsonb OR EXISTS (
           SELECT 1 FROM "SessionHand" h WHERE h."userId" = s."userId" AND h."sessionId" = ${id}
-            AND h."handId" = s."handId") LIMIT 1`
-      if (!summary?.complete || missing.length) throw new SessionError(archiveConflict)
-      await tx.$executeRaw`DELETE FROM "Search" WHERE ${scope}
-        ${edit.keepFavorites !== false ? Prisma.sql`AND NOT favorite` : Prisma.empty}`
+            AND h."handId" = s."handId"))`
+      const [{ kept }] = await tx.$queryRaw<{ kept: number }[]>`
+        SELECT count(*)::int AS kept FROM "Search" WHERE ${chosen}`
+      if (kept) return { success: true, kept }
     } else if (edit.op === 'rename') {
       const label = edit.label
       if (summary) await tx.importSession.update({ where: { userId_id: where }, data: { label } })
@@ -271,19 +358,19 @@ export async function editSession(userId: string, edit: SessionEdit) {
       // A pending file can overlap a deleted game even if its source ID
       // differs. Do not let a late final chunk resurrect deleted history.
       await tx.sessionUploadPart.deleteMany({ where: { userId, OR: [{ publishedId: null }, { publishedId: id }] } })
-      const deleted = await tx.importSession.deleteMany({ where })
-      const replays = await tx.$executeRaw`DELETE FROM "Search" WHERE ${scope}`
-      const ledgers = await tx.ledgerEntry.deleteMany({ where: { userId, sessionId: id } })
-      const removed = await tx.$executeRaw`
+      // Nothing left to delete is fine: the browser may repeat a request whose answer was lost.
+      await tx.importSession.deleteMany({ where })
+      await tx.$executeRaw`DELETE FROM "Search" WHERE ${scope}`
+      await tx.ledgerEntry.deleteMany({ where: { userId, sessionId: id } })
+      await tx.$executeRaw`
         DELETE FROM "Observation" WHERE "userId" = ${userId} AND "sessionId" = ${id}
           AND cardinality(array_remove(memberships, ${id})) = 0`
-      const shared = await tx.$executeRaw`
+      await tx.$executeRaw`
         UPDATE "Observation" SET
           "sessionId" = CASE WHEN "sessionId" = ${id} THEN (array_remove(memberships, ${id}))[1] ELSE "sessionId" END,
           memberships = CASE WHEN "sessionId" = ${id} THEN (array_remove(memberships, ${id}))[2:]
             ELSE array_remove(memberships, ${id}) END
         WHERE ${linked}`
-      if (!deleted.count && !replays && !ledgers.count && !removed && !shared) throw new SessionError('Session not found.', 404)
     }
     return { success: true }
   }, { timeout: 30000 })
