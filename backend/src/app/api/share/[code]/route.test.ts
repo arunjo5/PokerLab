@@ -28,10 +28,9 @@ const updateMany = asMock(prisma.shareLink.updateMany)
 const deleteMany = asMock(prisma.shareLink.deleteMany)
 
 const CODE = 'aB3dEf7h'
-const CREATED = new Date('2026-01-15T12:00:00.000Z')
-const LINK = { kind: 'scenario', payload: '~N4IgzgpgTgLg', name: 'My spot', createdAt: CREATED }
+const LINK = { kind: 'scenario', payload: '~N4IgzgpgTgLg' }
 
-const ctx = (code = CODE) => ({ params: { code } })
+const ctx = (code = CODE) => ({ params: Promise.resolve({ code }) })
 
 function req(body?: unknown, headers: Record<string, string> = {}): Request {
   const json = JSON.stringify(body ?? {})
@@ -48,7 +47,7 @@ beforeEach(() => {
   asMock(auth).mockResolvedValue({ user: { id: 'user1' } })
   asMock(limit).mockResolvedValue({ ok: true, retryAfter: 0 })
   asMock(getClientIp).mockReturnValue('1.2.3.4')
-  findUnique.mockResolvedValue(LINK)
+  findUnique.mockResolvedValue({ ...LINK, userId: 'owner1' })
   update.mockResolvedValue({})
   updateMany.mockResolvedValue({ count: 1 })
   deleteMany.mockResolvedValue({ count: 1 })
@@ -59,11 +58,18 @@ afterEach(() => {
 })
 
 describe('share [code] GET resolve', () => {
-  it('serves anyone, without a session', async () => {
+  it('serves and counts anyone, without a session', async () => {
     asMock(auth).mockResolvedValue(null)
     const res = await GET(req() as never, ctx())
     expect(res.status).toBe(200)
-    expect(auth).not.toHaveBeenCalled()
+    expect(update).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not count the owner', async () => {
+    asMock(auth).mockResolvedValue({ user: { id: 'owner1' } })
+    const res = await GET(req() as never, ctx())
+    expect(res.status).toBe(200)
+    expect(update).not.toHaveBeenCalled()
   })
 
   it('429 with Retry-After, keyed on the caller ip', async () => {
@@ -99,29 +105,18 @@ describe('share [code] GET resolve', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
-  it('reads only the four public columns for that code', async () => {
+  it('reads the shared content and the owner for that code', async () => {
     await GET(req() as never, ctx())
     expect(findUnique).toHaveBeenCalledWith({
       where: { code: CODE },
-      select: { kind: true, payload: true, name: true, createdAt: true },
+      select: { kind: true, payload: true, userId: true },
     })
   })
 
   it('returns the payload and nothing about the owner', async () => {
     const res = await GET(req() as never, ctx())
-    const body = await res.json()
     expect(res.status).toBe(200)
-    expect(body).toEqual({ ...LINK, createdAt: CREATED.toISOString() })
-    expect(Object.keys(body).sort()).toEqual(['createdAt', 'kind', 'name', 'payload'])
-  })
-
-  it('keeps a null name in the body for an unnamed link', async () => {
-    findUnique.mockResolvedValue({ ...LINK, name: null })
-    expect(await (await GET(req() as never, ctx())).json()).toEqual({
-      ...LINK,
-      name: null,
-      createdAt: CREATED.toISOString(),
-    })
+    expect(await res.json()).toEqual(LINK)
   })
 
   it('bumps the view counter for that code', async () => {
@@ -133,7 +128,7 @@ describe('share [code] GET resolve', () => {
     update.mockRejectedValue(new Error('db down'))
     const res = await GET(req() as never, ctx())
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ ...LINK, createdAt: CREATED.toISOString() })
+    expect(await res.json()).toEqual(LINK)
   })
 
   it('500 when the lookup throws', async () => {

@@ -1,23 +1,28 @@
 // Shared with Local Pro. A saved performance sample is independent of the
 // optional, much larger replay. Personal measurements never carry opp data.
-import { instant, validSession } from './bankroll'
+import { currencies, instant, validSession } from './bankroll'
 import { validStats } from './statsValidation'
 import { validRef } from './players'
 
 export const SESSION_BYTES = 3_500_000
 export const SESSION_PAGE = 500
+// Rows per read. A page also ends at SESSION_BYTES.
+export const READ_ROWS = 4000
+// Reports use no replay slots. This stops one account from filling the
+// shared database. A real hand takes about 750 bytes with its indexes.
+export const REPORT_BYTES = 100 * 1024 * 1024
 export const personalFields = [
   'v', 'hero', 'pos', 'players', 'format', 'bb', 'cents', 'currency',
   'vpip', 'pfr', 'tbOpp', 'tb', 'flop', 'sd', 'wsd', 'agg', 'calls', 'net', 'pot',
 ]
 
 export type Measurement = {
-  handId: string; name: string | null; playedAt: string | null
+  handId: string; name: string | null; playedAt: string | null; importVersion?: number
   stats: Record<string, unknown> & { hero: number }; insight: unknown[] | null; observationKey?: string
 }
-type Metadata = { id: string; label: string; playedAt: string | null; importedAt: string }
+type Metadata = { id: string; label: string; playedAt: string | null; importedAt: string; importVersion?: number }
 export type Batch = {
-  op: 'save'; session: Metadata; items: Measurement[]; uploadId?: string
+  op: 'save'; session: Metadata & { currency?: string }; items: Measurement[]; uploadId?: string
   expected: number; offset: number; final: boolean
 }
 export type Report = Metadata & { expected: number; received: number; upload: string; complete: boolean }
@@ -31,16 +36,23 @@ export class SessionError extends Error {
 }
 export const archiveConflict = 'Reimport this session before archiving so all your statistics are preserved.'
 export const ledgerConflict = 'Both imports have ledgers. Remove the duplicate ledger before combining these sessions.'
+export const reportsFull = 'Your saved reports have reached the storage limit. Nothing was changed. Delete an older session in Library to make room.'
 export const staleReview = 'The saved hands changed. Refresh the review to continue.'
+export const deletedSession = 'This session was deleted or merged while it was saving. Reopen the file to import it again.'
+export const staleImport = 'PokerLab was updated. Reload this page and import the file again.'
 
 const text = (s: unknown, max: number): s is string =>
   typeof s === 'string' && !!s.trim() && s.length <= max && !s.includes('\0')
 export const validDeal = (s: unknown): s is string => text(s, 100)
 const concrete = (s: unknown) => validSession(s) && !s.startsWith('day:')
-const label = (s: unknown) => text(s, 100) && Array.from(s).every(c => c >= ' ')
+// Postgres cannot store half an emoji.
+const label = (s: unknown) => text(s, 100) && Buffer.from(s).toString() === s && Array.from(s).every(c => c >= ' ')
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 const bit = (v: unknown) => v === 0 || v === 1
 const words = (v: unknown) => v === null || text(v, 200)
+// Cash is saved in whole cents. Only a tab with an older importer sends fractions.
+export const centFractions = (cents: unknown, amounts: unknown[]) =>
+  cents === true && amounts.some(n => typeof n === 'number' && !Number.isInteger(n))
 const streets = (v: unknown) => Array.isArray(v) && v.length === 4 && v.every(count)
 
 function finding(row: unknown) {
@@ -86,20 +98,25 @@ function measurement(item: Measurement) {
   return validInsight(insight)
 }
 
-export function sessionRequest(input: unknown): SessionEdit | Batch | { op: 'check'; handIds: string[] } {
+export function sessionRequest(input: unknown): SessionEdit | Batch | { op: 'check'; handIds: string[]; id?: string } {
   const body = input as ReturnType<typeof sessionRequest>
   if (body?.op === 'check' && Array.isArray(body.handIds) && body.handIds.length <= 1000 &&
-      body.handIds.every(validDeal)) return body
+      body.handIds.every(validDeal) && (body.id === undefined || concrete(body.id))) return body
   if (body?.op === 'save') {
     const { session, expected, items, final, offset = 0 } = body
     if (concrete(session?.id) && label(session.label) && instant(session.importedAt) &&
         (session.playedAt == null || instant(session.playedAt)) && Number.isInteger(expected) &&
+        (session.importVersion === undefined || count(session.importVersion)) &&
+        (session.currency === undefined || currencies.includes(session.currency)) &&
         ((offset === 0 && final === true && body.uploadId === undefined) || concrete(body.uploadId)) &&
         expected > 0 && expected <= 2147483647 && Number.isInteger(offset) && offset >= 0 &&
         Array.isArray(items) && items.length <= SESSION_PAGE && (items.length || final) &&
         offset + items.length <= expected && typeof final === 'boolean' &&
         (!final || offset + items.length === expected) && items.every(measurement) &&
-        new Set(items.map(i => i.handId)).size === items.length) return { ...body, offset }
+        new Set(items.map(i => i.handId)).size === items.length) {
+      if (items.some(({ stats: s }) => centFractions(s.cents, [s.bb, s.net, s.pot]))) throw new SessionError(staleImport, 400)
+      return { ...body, offset, items: items.map(item => ({ ...item, importVersion: session.importVersion })) }
+    }
   }
   if (body?.op === 'rename' && concrete(body.id) && label(body.label)) return { ...body, label: body.label.trim() }
   if (body?.op === 'archive' && concrete(body.id) &&
@@ -108,10 +125,35 @@ export function sessionRequest(input: unknown): SessionEdit | Batch | { op: 'che
   throw new SessionError('Invalid session request.', 400)
 }
 
+const otherPlayer = 'This hand was saved for a different player. Select that player, or delete the saved session in Library and import the file again.'
 export function checkSeat(item: Pick<Measurement, 'stats'>, hero: unknown) {
-  if (typeof hero === 'number' && item.stats.hero !== hero) {
-    throw new SessionError('This hand was saved for a different player. Select the original player or import as an observer.')
+  if (typeof hero === 'number' && item.stats.hero !== hero) throw new SessionError(otherPlayer)
+}
+
+// Seats are counted from the button. A corrected importer can move the same
+// player in a few hands, another player differs in nearly every shared hand.
+// Where it finds more players than before, the seats say nothing.
+export type Seats = { same: number; moved: number }
+export type SavedSeat = { hero: unknown; players: unknown }
+export function countSeats(seats: Seats, incoming: Map<string, Measurement>, stored: Map<string, SavedSeat>) {
+  stored.forEach(({ hero, players }, handId) => {
+    const { stats } = incoming.get(handId)!
+    if (typeof hero !== 'number' || (players != null && Number(stats.players) > Number(players))) return
+    seats[stats.hero === hero ? 'same' : 'moved']++
+  })
+}
+export function checkPlayer({ same, moved }: Seats) {
+  if (moved && moved >= same) throw new SessionError(otherPlayer)
+}
+
+// Another player's copy of a log has no hole cards for this seat, or the
+// wrong ones. Keep the checks that were made with the saved cards.
+export function keepCards(item: Measurement, saved: Pick<Measurement, 'stats' | 'insight' | 'importVersion'>): Measurement {
+  const cards = item.insight?.[1], known = saved.insight?.[1]
+  if (cards && known && cards !== known && item.stats.hero === saved.stats.hero) {
+    throw new SessionError('This file shows different hole cards for a hand you already saved. One of the two is another player’s copy. To use this file, delete the saved session and import it again.')
   }
+  return item.insight && known && !cards ? { ...item, insight: saved.insight, importVersion: saved.importVersion } : item
 }
 
 // Stable source IDs take precedence. An older export with a random ID is
@@ -152,7 +194,7 @@ type Aggregate = {
   replays: number; favorites: number; ledger: boolean; observations: number
 }
 export type SessionPart = Partial<Aggregate> & { id: string }
-type Summary = Aggregate & { hands: number; complete: boolean; expected: number; legacy: boolean }
+type Summary = Aggregate & { hands: number; complete: boolean; expected: number; legacy: boolean; importVersion?: number }
 
 // Legacy replays, old ledger-only saves and observed tables are still
 // discoverable even if the user never stored a personal report.
@@ -161,6 +203,8 @@ export function sessionIndex(parts: SessionPart[], reports: (Report & { hands: n
   for (const part of parts) {
     const prior = rows.get(part.id)
     const replays = prior?.replays || part.replays || 0
+    // An upload day only groups old replays. Its ledger stays in Bankroll.
+    if (part.id.startsWith('day:') && !replays) continue
     rows.set(part.id, {
       id: part.id, label: prior?.label || part.label || null, playedAt: prior?.playedAt || part.playedAt || null,
       importedAt: prior?.importedAt || part.importedAt || null, hands: replays, replays,
@@ -171,7 +215,7 @@ export function sessionIndex(parts: SessionPart[], reports: (Report & { hands: n
   for (const report of reports) {
     const prior = rows.get(report.id)
     rows.set(report.id, {
-      ...publicSession(report), hands: report.hands, legacy: false,
+      ...publicSession(report), hands: report.hands, legacy: false, importVersion: report.importVersion,
       replays: prior?.replays || 0, favorites: prior?.favorites || 0,
       ledger: !!prior?.ledger, observations: prior?.observations || 0,
     })

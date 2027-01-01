@@ -63,6 +63,20 @@ describe('userGate session', () => {
   })
 })
 
+describe('userGate account', () => {
+  it('refuses a tab that still shows another account, before the rate limit', async () => {
+    const gate = await userGate(req({ 'x-pokerlab-account': 'user2' }), 'save')
+    expect(gate.error?.status).toBe(409)
+    expect((await gate.error?.json()).error).toBe('Your account changed. Refresh the page and try again.')
+    expect(limit).not.toHaveBeenCalled()
+  })
+
+  it('accepts the same account and tabs that send none', async () => {
+    expect(await userGate(req({ 'x-pokerlab-account': 'user1' }), 'save')).toEqual({ userId: 'user1' })
+    expect(await userGate(req(), 'save')).toEqual({ userId: 'user1' })
+  })
+})
+
 describe('userGate rate limit', () => {
   it('429 with Retry-After from the limiter', async () => {
     asMock(limit).mockResolvedValue({ ok: false, retryAfter: 42 })

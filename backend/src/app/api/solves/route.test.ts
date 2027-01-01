@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/prisma', () => ({
-  prisma: { savedSolve: { findMany: vi.fn(), count: vi.fn(), create: vi.fn() } },
+  prisma: { $transaction: vi.fn(), $queryRaw: vi.fn(), savedSolve: { findMany: vi.fn(), findFirst: vi.fn(), count: vi.fn(), create: vi.fn() } },
 }))
 vi.mock('@/lib/rateLimit', () => ({ limit: vi.fn(async () => ({ ok: true, retryAfter: 0 })) }))
 vi.mock('@/lib/plan', async (importOriginal) => ({
@@ -55,6 +55,7 @@ beforeEach(() => {
   asMock(auth).mockResolvedValue({ user: { id: 'user1' } })
   asMock(limit).mockResolvedValue({ ok: true, retryAfter: 0 })
   asMock(getPlan).mockResolvedValue(FREE)
+  asMock(prisma.$transaction).mockImplementation(async run => run(prisma))
   findMany.mockResolvedValue([])
   count.mockResolvedValue(0)
   create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
@@ -161,7 +162,7 @@ describe('solves POST validation', () => {
     expect((await POST(req({ ...valid, name: 'x'.repeat(60) }) as never)).status).toBe(200)
   })
 
-  it('400 Invalid solve for a missing or malformed config', async () => {
+  it('400 naming the limits for a missing or malformed config', async () => {
     const bad = [
       undefined,
       null,
@@ -179,7 +180,7 @@ describe('solves POST validation', () => {
     for (const config of bad) {
       const res = await POST(req({ ...valid, config }) as never)
       expect(res.status).toBe(400)
-      expect((await res.json()).error).toBe('Invalid solve')
+      expect((await res.json()).error).toContain('up to 8 bet sizes')
     }
   })
 
@@ -209,7 +210,7 @@ describe('solves POST validation', () => {
 
   it('checks name, then config, then summary', async () => {
     expect((await (await POST(req({ name: '', config: null, summary: null }) as never)).json()).error).toBe('Invalid name')
-    expect((await (await POST(req({ ...valid, config: null, summary: null }) as never)).json()).error).toBe('Invalid solve')
+    expect((await (await POST(req({ ...valid, config: null, summary: null }) as never)).json()).error).toContain('up to 8 bet sizes')
   })
 
   it('validates before it looks up the plan or counts rows', async () => {
@@ -232,6 +233,19 @@ describe('solves POST cap', () => {
       code: 'limit_reached',
       plan: 'free',
       cap: 10,
+    })
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('returns the stored solve for a repeated save, even at the limit', async () => {
+    const stored = { id: 's1', ...valid }
+    asMock(prisma.savedSolve.findFirst).mockResolvedValueOnce(stored)
+    count.mockResolvedValue(PLAN_LIMITS.free.solves)
+    const res = await POST(req(valid) as never)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ solve: stored })
+    expect(prisma.savedSolve.findFirst).toHaveBeenCalledWith({
+      where: { userId: 'user1', name: valid.name, config: { equals: CONFIG }, summary: { equals: SUMMARY } }, select: SELECT,
     })
     expect(create).not.toHaveBeenCalled()
   })

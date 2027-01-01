@@ -1,17 +1,26 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import Stripe from 'stripe'
 
 const h = vi.hoisted(() => ({
   customersCreate: vi.fn(),
   sessionsCreate: vi.fn(),
+  sessionsList: vi.fn(),
+  sessionsExpire: vi.fn(),
+  subsList: vi.fn(),
+  lock: vi.fn(),
 }))
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
-vi.mock('@/lib/prisma', () => ({ prisma: { user: { findUnique: vi.fn(), update: vi.fn() } } }))
+vi.mock('@/lib/prisma', () => {
+  const user = { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() }
+  return { prisma: { user, $transaction: (run: (tx: unknown) => unknown) => run({ user, $queryRaw: h.lock }) } }
+})
 vi.mock('@/lib/rateLimit', () => ({ limit: vi.fn(async () => ({ ok: true, retryAfter: 0 })) }))
 vi.mock('@/lib/stripe', () => ({
   stripe: () => ({
     customers: { create: h.customersCreate },
-    checkout: { sessions: { create: h.sessionsCreate } },
+    checkout: { sessions: { create: h.sessionsCreate, list: h.sessionsList, expire: h.sessionsExpire } },
+    subscriptions: { list: h.subsList },
   }),
   priceId: vi.fn(),
   billingEnabled: vi.fn(),
@@ -56,7 +65,10 @@ beforeEach(() => {
   asMock(appUrl).mockReturnValue('https://pokerlab.app')
   asMock(priceId).mockImplementation((i: string) => (i === 'year' ? 'price_year' : 'price_month'))
   findUnique.mockResolvedValue(FREE_USER)
+  h.lock.mockResolvedValue([{ stripeCustomerId: 'cus_new' }])
   update.mockResolvedValue({})
+  h.sessionsList.mockResolvedValue({ data: [] })
+  h.subsList.mockResolvedValue({ data: [] })
   h.customersCreate.mockResolvedValue({ id: 'cus_new' })
   h.sessionsCreate.mockResolvedValue({ id: 'cs_1', url: 'https://checkout.stripe.com/c/pay/cs_1' })
 })
@@ -165,28 +177,149 @@ describe('checkout POST interval', () => {
 })
 
 describe('checkout POST customer', () => {
-  it('lets checkout create the customer on a first purchase, with no stripe customer call', async () => {
+  it('creates and stores the customer before a first purchase', async () => {
     await POST(req() as never)
-    expect(h.customersCreate).not.toHaveBeenCalled()
-    expect(update).not.toHaveBeenCalled()
-    const args = h.sessionsCreate.mock.calls[0][0]
-    expect(args.customer).toBeUndefined()
-    expect(args.customer_email).toBeUndefined() // the column holds a username
+    // the email column holds a username here
+    expect(h.customersCreate).toHaveBeenCalledWith({ email: undefined, metadata: { userId: 'user1' } })
+    expect(prisma.user.updateMany).toHaveBeenCalledWith({
+      where: { id: 'user1', stripeCustomerId: null }, data: { stripeCustomerId: 'cus_new' },
+    })
+    expect(h.sessionsCreate.mock.calls[0][0].customer).toBe('cus_new')
   })
 
-  it('prefills a real email address', async () => {
+  it('uses the customer that another tab stored first', async () => {
+    h.lock.mockResolvedValue([{ stripeCustomerId: 'cus_first' }])
+    await POST(req() as never)
+    expect(h.sessionsCreate.mock.calls[0][0].customer).toBe('cus_first')
+  })
+
+  it('passes on a real email address', async () => {
     findUnique.mockResolvedValue({ ...FREE_USER, email: 'ada@example.com' })
     await POST(req() as never)
-    expect(h.sessionsCreate.mock.calls[0][0].customer_email).toBe('ada@example.com')
+    expect(h.customersCreate.mock.calls[0][0].email).toBe('ada@example.com')
   })
 
   it('reuses an existing stripe customer', async () => {
     findUnique.mockResolvedValue({ ...FREE_USER, stripeCustomerId: 'cus_old' })
+    h.lock.mockResolvedValue([{ stripeCustomerId: 'cus_old' }])
     await POST(req() as never)
     expect(h.customersCreate).not.toHaveBeenCalled()
-    const args = h.sessionsCreate.mock.calls[0][0]
-    expect(args.customer).toBe('cus_old')
-    expect(args.customer_email).toBeUndefined()
+    expect(h.sessionsCreate.mock.calls[0][0].customer).toBe('cus_old')
+  })
+})
+
+describe('checkout POST with a customer that was deleted in stripe', () => {
+  const missing = (param: string) => Object.assign(new Error('No such ' + param), { code: 'resource_missing', param })
+  beforeEach(() => {
+    findUnique.mockResolvedValue({ ...FREE_USER, email: 'ada@example.com', stripeCustomerId: 'cus_old' })
+    h.lock.mockResolvedValueOnce([{ stripeCustomerId: 'cus_old' }])
+  })
+
+  // stripe may refuse the customer in the first list already or only for the new page
+  it.each([['sessions.list', h.sessionsList], ['subscriptions.list', h.subsList], ['sessions.create', h.sessionsCreate]])(
+    'replaces it when %s refuses it', async (_, call) => {
+      call.mockRejectedValueOnce(missing('customer'))
+      expect((await POST(req() as never)).status).toBe(200)
+      expect(h.customersCreate).toHaveBeenCalledTimes(1)
+      expect(h.customersCreate).toHaveBeenCalledWith({ email: 'ada@example.com', metadata: { userId: 'user1' } })
+      expect(prisma.user.updateMany).toHaveBeenCalledWith({
+        where: { id: 'user1', stripeCustomerId: 'cus_old' }, data: { stripeCustomerId: 'cus_new' },
+      })
+      expect(h.sessionsCreate.mock.lastCall![0]).toMatchObject({ customer: 'cus_new', client_reference_id: 'user1' })
+    }
+  )
+
+  it('does not hide a missing price', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    h.sessionsCreate.mockRejectedValue(missing('line_items[0][price]'))
+    expect((await POST(req() as never)).status).toBe(500)
+    expect(h.sessionsCreate).toHaveBeenCalledTimes(1)
+    expect(h.customersCreate).not.toHaveBeenCalled()
+  })
+})
+
+describe('checkout POST when stripe knows more than we do', () => {
+  const live = { id: 'sub_1', status: 'active', customer: 'cus_old', metadata: {}, items: { data: [] } }
+  beforeEach(() => {
+    findUnique.mockResolvedValue({ ...FREE_USER, stripeCustomerId: 'cus_old' })
+    h.lock.mockResolvedValue([{ stripeCustomerId: 'cus_old' }])
+  })
+
+  it.each(['active', 'trialing', 'past_due'])('409 for an %s subscription, and the row becomes pro', async status => {
+    h.subsList.mockResolvedValue({ data: [{ ...live, status }] })
+    const res = await POST(req() as never)
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'Already on Pro' })
+    expect(h.subsList.mock.calls[0][0].customer).toBe('cus_old')
+    expect(h.sessionsCreate).not.toHaveBeenCalled()
+    expect(update.mock.calls[0][0]).toMatchObject({ where: { id: 'user1' }, data: { plan: 'pro', stripeSubscriptionId: 'sub_1' } })
+  })
+
+  it.each(['unpaid', 'paused', 'incomplete'])('still sells next to an %s subscription', async status => {
+    h.subsList.mockResolvedValue({ data: [{ ...live, status }] })
+    expect((await POST(req() as never)).status).toBe(200)
+  })
+
+  it('closes older checkout pages before it looks for a subscription', async () => {
+    const order: string[] = []
+    h.sessionsList.mockResolvedValue({ data: [{ id: 'cs_a' }, { id: 'cs_b' }] })
+    h.sessionsExpire.mockImplementation(async (id: string) => { order.push(id) })
+    h.subsList.mockImplementation(async () => { order.push('subscriptions'); return { data: [] } })
+    expect((await POST(req() as never)).status).toBe(200)
+    expect(h.sessionsList.mock.calls[0][0]).toMatchObject({ customer: 'cus_old', status: 'open' })
+    expect(order).toEqual(['cs_a', 'cs_b', 'subscriptions'])
+  })
+
+  it('does not sell when an older page was paid just now', async () => {
+    h.sessionsList.mockResolvedValue({ data: [{ id: 'cs_a' }] })
+    h.sessionsExpire.mockRejectedValue(Object.assign(new Error('complete'), { type: 'StripeInvalidRequestError' }))
+    h.subsList.mockResolvedValue({ data: [live] })
+    expect((await POST(req() as never)).status).toBe(409)
+  })
+
+  it('500 when an older page may still be open', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    h.sessionsList.mockResolvedValue({ data: [{ id: 'cs_a' }] })
+    h.sessionsExpire.mockRejectedValue(new Error('stripe down'))
+    expect((await POST(req() as never)).status).toBe(500)
+    expect(h.sessionsCreate).not.toHaveBeenCalled()
+  })
+})
+
+describe('checkout POST while stripe does not answer', () => {
+  // the real client on a silent connection
+  const silent = new Stripe('sk_test_x', { telemetry: false, httpClient: Stripe.createFetchHttpClient(
+    (_: string, { signal }: any) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+  ) })
+  const { subscriptions, checkout: { sessions } } = silent
+
+  it.each([
+    ['listing open pages', h.sessionsList, sessions.list.bind(sessions)],
+    ['closing a page', h.sessionsExpire, sessions.expire.bind(sessions)],
+    ['listing subscriptions', h.subsList, subscriptions.list.bind(subscriptions)],
+    ['opening a page', h.sessionsCreate, sessions.create.bind(sessions)],
+  ])('gives up %s after eight seconds, because other saves wait for the lock', async (_, call, ask) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    h.sessionsList.mockResolvedValue({ data: [{ id: 'cs_a' }] })
+    h.sessionsExpire.mockResolvedValue({})
+    call.mockImplementationOnce(ask as never)
+    let status
+    POST(req() as never).then(res => { status = res.status })
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(status).toBe(500)
+  })
+
+  it('has given up before the transaction ends when every answer is slow', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const slow = (data: unknown) => () => new Promise(resolve => setTimeout(resolve, 7600, data))
+    h.sessionsList.mockImplementation(slow({ data: [{ id: 'cs_a' }] }))
+    h.sessionsExpire.mockImplementation(slow({}))
+    h.subsList.mockImplementation(subscriptions.list.bind(subscriptions) as never)
+    let status
+    POST(req() as never).then(res => { status = res.status })
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(status).toBe(500)
+    expect(h.sessionsCreate).not.toHaveBeenCalled()
   })
 })
 
@@ -197,7 +330,7 @@ describe('checkout POST session', () => {
     expect(await res.json()).toEqual({ url: 'https://checkout.stripe.com/c/pay/cs_1' })
     expect(h.sessionsCreate).toHaveBeenCalledWith({
       mode: 'subscription',
-      customer_email: undefined,
+      customer: 'cus_new',
       line_items: [{ price: 'price_month', quantity: 1 }],
       success_url: 'https://pokerlab.app/?billing=success',
       cancel_url: 'https://pokerlab.app/?billing=cancel',
@@ -205,7 +338,7 @@ describe('checkout POST session', () => {
       metadata: { userId: 'user1' },
       subscription_data: { metadata: { userId: 'user1' } },
       allow_promotion_codes: true,
-    })
+    }, { timeout: 8000, maxNetworkRetries: 0 })
   })
 
   it('builds return urls off appUrl', async () => {

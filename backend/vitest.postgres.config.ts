@@ -10,5 +10,5 @@ if (!url || !['localhost', '127.0.0.1'].includes(url.hostname) || url.pathname !
 
 export default defineConfig({
   ...base,
-  test: { environment: 'node', env: { DATABASE_URL: source! }, include: ['integration/*.postgres.mjs'] },
+  test: { ...base.test, env: { DATABASE_URL: source! }, include: ['integration/*.postgres.mjs'] },
 })

@@ -4,6 +4,7 @@ vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     $transaction: vi.fn(),
+    $queryRaw: vi.fn(),
     search: { createManyAndReturn: vi.fn(), findMany: vi.fn(), deleteMany: vi.fn(), count: vi.fn() },
   },
 }))
@@ -79,13 +80,28 @@ describe('saving selected hands without pruning', () => {
     expect(prisma.search.deleteMany).not.toHaveBeenCalled()
   })
 
+  it('refuses cash hands with fractions of a cent from a tab with an older importer', async () => {
+    const hand = (handId: string, setup: object) => item({ handId, replay: { setup, actions: [], board: [] } })
+    const seats = (stack: number) => [{ stack }, { stack }]
+    const good = hand('a', { cents: true, sb: 50, bb: 100, seats: seats(10050) })
+    for (const setup of [{ cents: true, sb: 0.5, bb: 1, seats: seats(100) }, { cents: true, sb: 1, bb: 2, seats: seats(100.5) }]) {
+      const res = await save([good, hand('b', setup)])
+      expect(res.status).toBe(400)
+      expect(await err(res)).toContain('Reload this page')
+    }
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+    expect((await save([good, hand('b', { cents: false, sb: 0.5, bb: 1, seats: seats(100) })])).status).toBe(200)
+  })
+
   it('uses the authenticated plan and accepts 100 new hands on Pro', async () => {
     mock(getPlan).mockResolvedValue(PRO)
     mock(prisma.search.count).mockResolvedValue(9900)
     const response = await save(batch(100))
     expect(response.status).toBe(200)
     expect(getPlan).toHaveBeenCalledWith('user1')
-    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' })
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ isolationLevel: 'ReadCommitted' }))
+    expect(prisma.$queryRaw).toHaveBeenCalledWith(['SELECT id FROM "User" WHERE id = ', ' FOR UPDATE'], 'user1')
+    expect(prisma.$queryRaw).toHaveBeenCalledBefore(prisma.search.count)
     const result = await response.json()
     expect(result).toMatchObject({
       saved: 100, duplicates: 0, dropped: 0, limit: { plan: 'pro', cap: 10000, used: 10000, atCap: true },
@@ -139,6 +155,7 @@ describe('saving selected hands without pruning', () => {
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({ code: 'history_full', limit: { used: 25 } })
     expect(prisma.$transaction).toHaveBeenCalledTimes(2)
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2)
     expect(prisma.search.createManyAndReturn).toHaveBeenCalledTimes(1)
     expect(prisma.search.deleteMany).not.toHaveBeenCalled()
   })
@@ -153,6 +170,21 @@ describe('saving selected hands without pruning', () => {
     })
     expect(prisma.search.createManyAndReturn).toHaveBeenCalledTimes(1)
     expect(prisma.search.deleteMany).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { code: 'P2010', meta: { code: '40P01' } }, { code: 'P2010', meta: { code: '40001' } },
+    new Error('ConnectorError(ConnectorError { kind: QueryError(PostgresError { code: "40P01", message: "deadlock detected" }) })'),
+  ])('repeats a save that lost a deadlock %#', async lost => {
+    mock(prisma.$transaction).mockRejectedValueOnce(lost)
+    expect((await save(batch(1))).status).toBe(200)
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not repeat a save after any other database error', async () => {
+    mock(prisma.$transaction).mockRejectedValue({ code: 'P2010', meta: { code: '42601' } })
+    expect((await save(batch(1))).status).toBe(500)
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1)
   })
 
   it('stops retrying after three conflicts and never falls back to pruning', async () => {
@@ -301,7 +333,25 @@ describe('import item validation', () => {
     await reject(item({ board: [{ x: 'a'.repeat(2100) }] }), 'Field too large')
     await reject(item({ odds: { x: 'a'.repeat(17000) } }), 'Field too large')
     await reject(item({ replay: { x: 'a'.repeat(50000) } }), 'Field too large')
+    await reject(item({ replay: { x: Array(200).fill(1e308) } }), 'Field too large')
     expect((await post([item({ replay: { x: 'a'.repeat(49000) } })])).status).toBe(200)
+  })
+
+  it('400 for a hand with a card or seat name that the web app cannot draw', async () => {
+    const seats = [{ name: 'A', pos: 'BTN', cards: null }, { name: 'B', pos: 'BB', cards: [{ v: '9', s: 'd' }, { v: 'T', s: 'c' }] }]
+    await reject(item({ board: [null] }), 'Invalid hand')
+    await reject(item({ isReplay: true, replay: { setup: { seats }, board: [null] } }), 'Invalid hand')
+    await reject(item({ isReplay: true, replay: { setup: { seats: [{ name: { a: 1 } }] }, board: [] } }), 'Invalid hand')
+    expect((await post([item({ isReplay: true, replay: { setup: { seats }, board: [] } })])).status).toBe(200)
+  })
+
+  it('drops incomplete statistics, so that the hand is analysed again', async () => {
+    const complete = { v: 3, hero: 0, pos: 'BTN', players: 2, format: 'heads-up', bb: 100, cents: true, vpip: true, pfr: false, tbOpp: false,
+      tb: false, flop: true, sd: false, wsd: false, agg: 0, calls: 1, net: -100, pot: 200, opp: { Bob: [1, 0, 0, 0, 0, 0, 0] } }
+    const { net: _net, ...partial } = complete
+    const all = [{ v: 3, cents: true }, partial, { ...complete, v: 4 }, complete, undefined]
+    expect((await post(all.map(stats => item({ isReplay: true, replay: { hero: 0, stats } })))).status).toBe(200)
+    expect(rows().map(row => row.replay)).toEqual([...all.slice(0, 3).map(() => ({ hero: 0, stats: null })), { hero: 0, stats: complete }, { hero: 0 }])
   })
 
   it('one bad item anywhere blocks the whole batch', async () => {
@@ -396,8 +446,8 @@ describe('import row mapping', () => {
 })
 
 describe('import prune', () => {
-  it('blocks imports while over the downgraded cap, before any insert or prune', async () => {
-    mock(getPlan).mockResolvedValueOnce({ ...FREE, hasCustomer: true })
+  it.each([true, false])('blocks imports while over the downgraded cap, before any insert or prune (customer=%s)', async hasCustomer => {
+    mock(getPlan).mockResolvedValueOnce({ ...FREE, hasCustomer })
     mock(prisma.search.count).mockResolvedValueOnce(1200)
     const response = await post([item({ userId: 'other' })])
     expect(response.status).toBe(409)
@@ -417,14 +467,21 @@ describe('import prune', () => {
     expect(await response.json()).toMatchObject({ saved: 1, dropped: 0, duplicates: 0 })
   })
 
-  it('orders the prune scan favorites-first then by recency, skipping the cap', async () => {
+  it('orders the prune scan favorites and replays first, then by recency, skipping the cap', async () => {
     expect((await post([item()])).status).toBe(200)
     expect(mock(prisma.search.findMany).mock.calls[0][0]).toEqual({
       where: { userId: 'user1' },
-      orderBy: [{ favorite: 'desc' }, { lastAccessedAt: 'desc' }, { createdAt: 'desc' }],
+      orderBy: [{ favorite: 'desc' }, { isReplay: 'desc' }, { lastAccessedAt: 'desc' }, { createdAt: 'desc' }],
       skip: 25,
-      select: { id: true },
+      select: { id: true, favorite: true, isReplay: true },
     })
+  })
+
+  it.each([{ favorite: true }, { isReplay: true }])('drops a new hand instead of pruning %o', async kept => {
+    mock(prisma.search.findMany).mockResolvedValue([{ id: 'old1', ...kept }, { id: 'old2' }])
+    expect((await post([item(), item()])).status).toBe(200)
+    expect(prisma.search.deleteMany).toHaveBeenCalledTimes(1)
+    expect(prisma.search.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user1', id: { in: ['old2', 'new0'] } } })
   })
 
   it('deletes exactly the stale rows past the cap', async () => {
@@ -442,7 +499,7 @@ describe('import prune', () => {
     mock(prisma.search.findMany).mockResolvedValue([{ id: 'old1' }])
     expect((await post([item()])).status).toBe(200)
     expect(prisma.search.count).toHaveBeenCalledWith({ where: { userId: 'user1' } })
-    expect(mock(prisma.search.count).mock.invocationCallOrder[0]).toBeGreaterThan(
+    expect(mock(prisma.search.count).mock.invocationCallOrder[1]).toBeGreaterThan(
       mock(prisma.search.deleteMany).mock.invocationCallOrder[0]
     )
   })
@@ -474,14 +531,14 @@ describe('import response', () => {
 
   it('reports the rows the prune evicted rather than the rows inserted', async () => {
     // a history full of favorites: the batch lands, then the prune takes it back
-    mock(prisma.search.count).mockResolvedValueOnce(25).mockResolvedValueOnce(0)
+    mock(prisma.search.count).mockResolvedValueOnce(25).mockResolvedValueOnce(25).mockResolvedValueOnce(0)
     const body = await (await post([item(), item(), item()])).json()
     expect(body).toMatchObject({ saved: 0, duplicates: 0, dropped: 3 })
     expect(body.limit).toMatchObject({ cap: 25, used: 25, atCap: true })
   })
 
   it('counts only the survivors when the prune takes some of the batch', async () => {
-    mock(prisma.search.count).mockResolvedValueOnce(25).mockResolvedValueOnce(2)
+    mock(prisma.search.count).mockResolvedValueOnce(24).mockResolvedValueOnce(25).mockResolvedValueOnce(2)
     const body = await (await post([item(), item(), item()])).json()
     expect(body).toMatchObject({ saved: 2, duplicates: 0, dropped: 1 })
   })
@@ -498,7 +555,7 @@ describe('import response', () => {
   })
 
   it('returns the free limit block', async () => {
-    mock(prisma.search.count).mockResolvedValueOnce(3)
+    mock(prisma.search.count).mockResolvedValueOnce(2).mockResolvedValueOnce(3)
     const body = await (await post([item()])).json()
     expect(body.limit).toEqual({ plan: 'free', cap: 25, used: 3, atCap: false })
   })
@@ -513,9 +570,9 @@ describe('import response', () => {
   })
 
   it('flags atCap once the count reaches the cap', async () => {
-    mock(prisma.search.count).mockResolvedValueOnce(25)
+    mock(prisma.search.count).mockResolvedValueOnce(24).mockResolvedValueOnce(25)
     expect((await (await post([item()])).json()).limit.atCap).toBe(true)
-    mock(prisma.search.count).mockResolvedValueOnce(24)
+    mock(prisma.search.count).mockResolvedValueOnce(23).mockResolvedValueOnce(24)
     expect((await (await post([item()])).json()).limit.atCap).toBe(false)
   })
 

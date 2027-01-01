@@ -4,15 +4,17 @@ import { readJsonBody } from '@/lib/body'
 import { userGate } from '@/lib/gate'
 import { normalizeName } from '@/lib/library'
 
-export async function PATCH(request: NextRequest, { params }: { params: { id: string } }) {
+export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const who = await userGate(request, 'save')
     if (who.error) return who.error
+    const { id } = await params
+    if (id.includes('\0')) return NextResponse.json({ error: 'Solve not found' }, { status: 404 })
     const parsed = await readJsonBody(request, 4 * 1024)
     if (parsed.error) return parsed.error
     const name = normalizeName(parsed.data?.name)
     if (!name) return NextResponse.json({ error: 'Invalid name' }, { status: 400 })
-    const res = await prisma.savedSolve.updateMany({ where: { id: params.id, userId: who.userId }, data: { name } })
+    const res = await prisma.savedSolve.updateMany({ where: { id, userId: who.userId }, data: { name } })
     if (res.count === 0) return NextResponse.json({ error: 'Solve not found' }, { status: 404 })
     return NextResponse.json({ ok: true })
   } catch (error) {
@@ -21,11 +23,13 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
   }
 }
 
-export async function DELETE(request: NextRequest, { params }: { params: { id: string } }) {
+export async function DELETE(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const who = await userGate(request, 'save')
     if (who.error) return who.error
-    const res = await prisma.savedSolve.deleteMany({ where: { id: params.id, userId: who.userId } })
+    const { id } = await params
+    if (id.includes('\0')) return NextResponse.json({ error: 'Solve not found' }, { status: 404 })
+    const res = await prisma.savedSolve.deleteMany({ where: { id, userId: who.userId } })
     if (res.count === 0) return NextResponse.json({ error: 'Solve not found' }, { status: 404 })
     return NextResponse.json({ ok: true })
   } catch (error) {

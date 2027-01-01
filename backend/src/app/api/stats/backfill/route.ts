@@ -2,17 +2,15 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { readJsonBody } from '@/lib/body'
 import { userGate } from '@/lib/gate'
-import { requirePro, validStats } from '@/lib/stats'
+import { validStats } from '@/lib/stats'
 
 const MAX_ITEMS = 100
 
 // store client-computed stats on older imported hands; owner-scoped, replay rows only
 export async function POST(request: NextRequest) {
   try {
-    const who = await userGate(request, 'save')
+    const who = await userGate(request, 'stats')
     if (who.error) return who.error
-    const gate = await requirePro(who.userId)
-    if (gate) return gate
 
     const parsed = await readJsonBody(request, 192 * 1024)
     if (parsed.error) return parsed.error
@@ -26,12 +24,14 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const counts = await prisma.$transaction(
-      items.map((it: { id: string; stats: object }) =>
+    // Same account lock as session and player edits. They update these rows in another order.
+    const [, ...counts] = await prisma.$transaction([
+      prisma.$queryRaw`SELECT id FROM "User" WHERE id = ${who.userId} FOR UPDATE`,
+      ...items.map((it: { id: string; stats: object }) =>
         prisma.$executeRaw`UPDATE "Search" SET replay = jsonb_set(replay, '{stats}', ${JSON.stringify(it.stats)}::jsonb, true)
           WHERE id = ${it.id} AND "userId" = ${who.userId} AND "isReplay" = true AND replay IS NOT NULL`
-      )
-    )
+      ),
+    ]) as [unknown, ...number[]]
     return NextResponse.json({ updated: counts.reduce((a, b) => a + b, 0) })
   } catch (error) {
     console.error('Error backfilling stats:', error)

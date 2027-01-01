@@ -17,7 +17,7 @@ const deleteMany = asMock(prisma.savedSolve.deleteMany)
 
 const ID = 's1'
 const ZW = String.fromCharCode(0x200b)
-const ctx = (id = ID) => ({ params: { id } })
+const ctx = (id = ID) => ({ params: Promise.resolve({ id }) })
 
 function req(body?: unknown, headers: Record<string, string> = {}): Request {
   const json = JSON.stringify(body ?? {})

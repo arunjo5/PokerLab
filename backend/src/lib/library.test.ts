@@ -252,9 +252,9 @@ describe('validSolveConfig bet tree', () => {
     for (const id of [undefined, null, 42, {}]) expect(validSolveConfig(bet({ id }))).toBe(false)
   })
 
-  it('holds pct inside 1..1000', () => {
-    for (const pct of [1, 33, 1000]) expect(validSolveConfig(bet({ pct }))).toBe(true)
-    for (const pct of [0, -1, 1001, NaN, Infinity, '33', null, undefined]) {
+  it('takes the size of any real bet, but not zero or less', () => {
+    for (const pct of [100 / 120, 1, 33, 1000, 1050]) expect(validSolveConfig(bet({ pct }))).toBe(true)
+    for (const pct of [0, -1, 1e6 + 1, NaN, Infinity, '33', null, undefined]) {
       expect(validSolveConfig(bet({ pct }))).toBe(false)
     }
   })
@@ -268,6 +268,12 @@ describe('validSolveConfig bet tree', () => {
 describe('validSolveConfig shape', () => {
   it('accepts the whole config', () => {
     expect(validSolveConfig(config())).toBe(true)
+  })
+
+  it('counts extreme numbers at the length Postgres prints them', () => {
+    expect(validSolveConfig(config({ note: Array(60).fill(1e308) }))).toBe(false)
+    expect(validSolveConfig(config({ note: Array(60).fill(7) }))).toBe(true)
+    expect(validSummary({ a: 1e308, b: 1e308, c: 1e308, d: 1e308 })).toBe(false)
   })
 
   it('rejects a config that is not an object', () => {

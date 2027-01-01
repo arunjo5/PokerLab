@@ -1,12 +1,14 @@
 // Shared with the local Pro fixture. Keep this module independent of runtime
 // database and auth code. Only bounded metrics and exercise references persist.
 import type { Prisma } from '@prisma/client'
+import { instant } from './bankroll'
 
 export const TRAINING_PAGE = 50
 export const BANK_PAGE = 500
 export const FREE_DAILY = 20
 export const FREE_BANK = 25
 export const FREE_HISTORY = 5
+export const FREE_REPORTS = 1000 // stored for a later upgrade, not shown
 export const FREE_PICKS = 5
 export const MAX_TRAINING_BODY = 256 * 1024
 
@@ -20,13 +22,13 @@ const decisions = [
 const proModes = ['sizing', 'ranges', 'exploit', 'texture']
 type Reservation = { mode: string; count: number; custom: boolean }
 type Summary = Prisma.InputJsonObject & {
-  id: string; mode: string; count: number; byMode?: { label: string; count: number }[]
+  id: string; mode: string; at: string; count: number; byMode?: { label: string; count: number }[]
 }
 type DrillConfig = {
   difficulty: string; seats: number; stack: number; position: string; street: string
   decision: string; profile: string; rates: { fold: number; raise: number; bet: number }
 }
-type BankItem = Prisma.InputJsonObject & {
+export type BankItem = Prisma.InputJsonObject & {
   key: string; mode: string; due: string; ref: { handId?: string; config?: DrillConfig }
 }
 type Change = { key: string; item: BankItem | null }
@@ -69,9 +71,13 @@ function key(value: unknown): value is string {
 }
 
 // Both lists page independently. A null position means that list has ended.
-type Cursor = { history?: string | null; bank?: string | null }
+// It holds the date and ID of the last row, because the row itself may be gone.
+type Position = [at: string, id: string]
+type Cursor = { history?: Position | null; bank?: Position | null }
+const position = (value: unknown, valid: (id: unknown) => boolean) =>
+  value === null || (Array.isArray(value) && value.length === 2 && instant(value[0]) && valid(value[1]))
 
-export function nextCursor(history: string | null, bank: string | null) {
+export function nextCursor(history: Position | null, bank: Position | null) {
   return history || bank ? Buffer.from(JSON.stringify([history, bank])).toString('base64url') : null
 }
 
@@ -82,7 +88,7 @@ export function readCursor(value: string | null): Cursor | null {
     const data = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
     if (!Array.isArray(data) || data.length !== 2) return null
     const [history, bank] = data
-    if ((history !== null && !validId(history)) || (bank !== null && !key(bank)) || (!history && !bank)) return null
+    if (!position(history, validId) || !position(bank, key) || (!history && !bank)) return null
     return { history, bank }
   } catch {
     return null
@@ -166,7 +172,7 @@ function config(value: unknown) {
   if (!shape(value, ['difficulty', 'seats', 'stack', 'position', 'street', 'decision', 'profile', 'rates'])) return false
   const { rates } = value
   return oneOf(value.difficulty, ['basic', 'intermediate', 'advanced']) &&
-    (value.seats === 2 || value.seats === 6 || value.seats === 9) &&
+    (integer(value.seats, 2, 6) || value.seats === 9) &&
     typeof value.stack === 'number' && value.stack >= 5 && value.stack <= 500 &&
     text(value.position, 12) && oneOf(value.street, ['any', 'preflop', 'flop', 'turn', 'river']) &&
     text(value.decision, 20) && text(value.profile, 24) && shape(rates, ['fold', 'raise', 'bet']) &&

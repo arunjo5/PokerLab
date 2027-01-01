@@ -2,13 +2,17 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/prisma', () => ({
-  prisma: { search: { create: vi.fn(), findMany: vi.fn(), deleteMany: vi.fn(), count: vi.fn(async () => 0) } },
+  prisma: {
+    $transaction: vi.fn(), $queryRaw: vi.fn(),
+    search: { create: vi.fn(), findMany: vi.fn(), findFirst: vi.fn(), deleteMany: vi.fn(), count: vi.fn(async () => 0) },
+  },
 }))
 vi.mock('@/lib/plan', () => ({
   getPlan: vi.fn(async () => ({ plan: 'free', saveCap: 25, interval: null, expiresAt: null, hasCustomer: false })),
 }))
 vi.mock('@/lib/rateLimit', () => ({ limit: vi.fn(async () => ({ ok: true, retryAfter: 0 })) }))
 
+import { Prisma } from '@prisma/client'
 import { POST, GET, DELETE } from '@/app/api/searches/route'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
@@ -26,12 +30,21 @@ function req(body: unknown, headers: Record<string, string> = {}): Request {
 
 const valid = { players: [null, null], board: [], odds: {}, name: 'spot' }
 
+// the list query, with its nested fragments flattened
+const listQuery = () => {
+  const [strings, ...args] = (prisma.$queryRaw as ReturnType<typeof vi.fn>).mock.calls[0]
+  const { sql, values } = Prisma.sql(strings, ...args)
+  return { sql: sql.replace(/\s+/g, ' '), values }
+}
+
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   ;(auth as ReturnType<typeof vi.fn>).mockResolvedValue({ user: { id: 'user1' } })
   ;(limit as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, retryAfter: 0 })
+  ;(prisma.$transaction as unknown as ReturnType<typeof vi.fn>).mockImplementation(async work => typeof work === 'function' ? work(prisma) : Promise.all(work))
   ;(prisma.search.create as ReturnType<typeof vi.fn>).mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ id: 's1', ...data }))
   ;(prisma.search.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([])
+  ;(prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue([])
 })
 
 describe('searches POST', () => {
@@ -53,6 +66,7 @@ describe('searches POST', () => {
 
   it('400 when required fields are missing', async () => {
     expect((await POST(req({ players: [], board: [] }) as never)).status).toBe(400)
+    expect((await POST(req(null) as never)).status).toBe(400)
   })
 
   it('400 when odds is not a plain object', async () => {
@@ -67,6 +81,12 @@ describe('searches POST', () => {
     expect((await POST(req({ players: [], board: [], odds: {}, replay: { x: 'a'.repeat(60000) } }) as never)).status).toBe(400)
   })
 
+  it('400 when the hand ID is not one that the app makes', async () => {
+    for (const id of [7, 'short', 'A'.repeat(32), '0b5e2f9c-1d43-4a7e-9d51-6f0c8e2a7b34']) {
+      expect((await POST(req({ ...valid, id }) as never)).status).toBe(400)
+    }
+  })
+
   it('cleans the saved name', async () => {
     await POST(req({ players: [], board: [], odds: {}, name: 'Na' + String.fromCharCode(0x200b) + 'me' }) as never)
     expect((prisma.search.create as ReturnType<typeof vi.fn>).mock.calls[0][0].data.name).toBe('Name')
@@ -74,20 +94,29 @@ describe('searches POST', () => {
 })
 
 describe('searches POST LRU prune', () => {
-  it('orders the prune scan favorites-first then by recency, skipping the cap', async () => {
+  it('orders the prune scan favorites and replays first, then by recency, skipping the cap', async () => {
     expect((await POST(req(valid) as never)).status).toBe(200)
     expect((prisma.search.findMany as ReturnType<typeof vi.fn>).mock.calls[0][0]).toEqual({
       where: { userId: 'user1' },
-      orderBy: [{ favorite: 'desc' }, { lastAccessedAt: 'desc' }, { createdAt: 'desc' }],
+      orderBy: [{ favorite: 'desc' }, { isReplay: 'desc' }, { lastAccessedAt: 'desc' }, { createdAt: 'desc' }],
       skip: 25,
-      select: { id: true },
+      select: { id: true, favorite: true, isReplay: true },
     })
   })
 
   it('deletes exactly the stale rows past the cap', async () => {
     ;(prisma.search.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([{ id: 'old1' }, { id: 'old2' }])
     expect((await POST(req(valid) as never)).status).toBe(200)
-    expect(prisma.search.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user1', id: { in: ['old1', 'old2'] } } })
+    expect(prisma.search.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user1', favorite: false, id: { in: ['old1', 'old2'] } } })
+  })
+
+  it.each([{ favorite: true }, { isReplay: true }])('turns the new hand away instead of pruning %o', async kept => {
+    ;(prisma.search.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([{ id: 'old1', ...kept }])
+    const res = await POST(req({ ...valid, favorite: true }) as never)
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('history_full')
+    expect(prisma.search.deleteMany).toHaveBeenCalledTimes(1)
+    expect(prisma.search.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user1', id: 's1' } })
   })
 
   it('skips deleteMany when nothing is past the cap', async () => {
@@ -128,10 +157,30 @@ describe('searches POST persistence and validation', () => {
     expect(createData(1).replay).toBeNull()
   })
 
+  it('stores incomplete statistics as null', async () => {
+    await POST(req({ ...valid, isReplay: true, replay: { hero: 0, stats: { v: 3, cents: true } } }) as never)
+    expect(createData().replay).toEqual({ hero: 0, stats: null })
+  })
+
   it('400 when the board has more than 5 cards', async () => {
     const res = await POST(req({ ...valid, board: new Array(6).fill(null) }) as never)
     expect(res.status).toBe(400)
     expect((await res.json()).error).toBe('Invalid board')
+  })
+
+  it('400 for a card, percentage or seat name that the web app cannot draw', async () => {
+    const hand = [{ v: 'A', s: 's' }, { v: 'T', s: 'h' }]
+    const replay = (over = {}) => ({ isReplay: true, replay: { setup: { seats: [{ name: 'A', pos: 'BTN', cards: hand }, { cards: null }] }, board: hand, board2: null, ...over } })
+    for (const odd of [{ board: [null] }, { board: [{ v: '1', s: 's' }] }, { players: [{ kind: 'hand', hand: [null, hand[0]] }] },
+      { players: [{ kind: 'hand', hand: 'AsTh' }] }, { odds: { 0: { equity: '80' } } }, replay({ board: [null] }), replay({ board2: [null] }), replay({ board3: [null] }),
+      replay({ setup: { seats: [{ cards: [null, null] }] } }), replay({ setup: { seats: [{ name: { a: 1 } }] } })]) {
+      const res = await POST(req({ ...valid, ...odd }) as never)
+      expect(res.status, JSON.stringify(odd)).toBe(400)
+      expect((await res.json()).error).toBe('Invalid hand')
+    }
+    expect(prisma.search.create).not.toHaveBeenCalled()
+    const calculator = { players: [{ kind: 'hand', hand }, { kind: 'range', range: ['AA'] }, null], board: hand, odds: { 0: { win: 1, equity: 80.5 }, 1: null } }
+    for (const good of [calculator, replay()]) expect((await POST(req({ ...valid, ...good }) as never)).status).toBe(200)
   })
 
   it('400 for oversize or non-string name', async () => {
@@ -161,6 +210,14 @@ describe('searches POST persistence and validation', () => {
     const res = await POST(req({ ...valid, players: [{ x: 'a'.repeat(17000) }] }) as never)
     expect(res.status).toBe(400)
     expect((await res.json()).error).toBe('Field too large')
+  })
+
+  it('counts extreme numbers at the length Postgres prints them', async () => {
+    const save = (odds: number[]) => POST(req({ ...valid, odds: { 0: odds } }) as never)
+    for (const n of [1e308, -1e308, 1e-300]) expect((await save(Array(60).fill(n))).status).toBe(400)
+    expect(prisma.search.create).not.toHaveBeenCalled()
+    // 0.1 + 0.2 - 0.3 and the like are fine
+    expect((await save(Array(27).fill(5.551115123125783e-17))).status).toBe(200)
   })
 
   it('429 with Retry-After before any create, keyed on save/user', async () => {
@@ -213,19 +270,18 @@ describe('searches GET', () => {
   })
 
   it('returns only the session user\'s searches', async () => {
-    ;(prisma.search.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([{ id: 's1' }])
+    ;(prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue([{ id: 's1' }])
     const res = await GET()
     expect(res.status).toBe(200)
-    expect((prisma.search.findMany as ReturnType<typeof vi.fn>).mock.calls[0][0].where.userId).toBe('user1')
+    expect(listQuery().sql).toContain('FROM "Search" WHERE "userId" = ?')
+    expect(listQuery().values[0]).toBe('user1')
   })
 
-  it('orders newest first, keyset-ready, and over-fetches one row to detect a next page', async () => {
+  it('orders by the play date or else the save date, and over-fetches one row to detect a next page', async () => {
     await GET()
-    expect((prisma.search.findMany as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({
-      where: { userId: 'user1' },
-      orderBy: [{ playedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
-      take: 61,
-    })
+    const { sql, values } = listQuery()
+    expect(sql).toContain('ORDER BY coalesce("playedAt", "createdAt") DESC, "createdAt" DESC, id DESC LIMIT ?')
+    expect(values).toEqual(['user1', 61])
   })
 
   it('429 when rate limited', async () => {
@@ -242,7 +298,7 @@ describe('searches GET', () => {
   })
 
   it('500 when the list query fails', async () => {
-    ;(prisma.search.findMany as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('db down'))
+    ;(prisma.$queryRaw as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('db down'))
     expect((await GET()).status).toBe(500)
   })
 })
@@ -258,8 +314,8 @@ describe('searches POST plan-aware cap', () => {
     mock(prisma.search.deleteMany).mockResolvedValue({ count: 1 })
   })
 
-  it('blocks an autosave over the downgraded cap without writing or pruning any hands', async () => {
-    mock(getPlan).mockResolvedValueOnce(DOWNGRADED)
+  it.each([true, false])('blocks an autosave over the downgraded cap without writing or pruning any hands (customer=%s)', async hasCustomer => {
+    mock(getPlan).mockResolvedValueOnce({ ...DOWNGRADED, hasCustomer })
     mock(prisma.search.count).mockResolvedValue(26)
     const response = await POST(req({ ...valid, userId: 'other' }) as never)
     expect(response.status).toBe(409)
@@ -276,7 +332,7 @@ describe('searches POST plan-aware cap', () => {
     mock(prisma.search.findMany).mockResolvedValue([{ id: 'old' }])
     expect((await POST(req(valid) as never)).status).toBe(200)
     expect(prisma.search.create).toHaveBeenCalledTimes(1)
-    expect(prisma.search.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user1', id: { in: ['old'] } } })
+    expect(prisma.search.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user1', favorite: false, id: { in: ['old'] } } })
   })
 
   it.each([false, true])('does not acknowledge a newly pruned save (favorite=%s)', async favorite => {
@@ -286,7 +342,7 @@ describe('searches POST plan-aware cap', () => {
     const body = await response.json()
     expect(body.code).toBe('history_full')
     expect(body).not.toHaveProperty('search')
-    expect(prisma.search.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user1', id: { in: ['s1'] } } })
+    expect(prisma.search.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user1', id: 's1' } })
   })
 
   it('prunes at the free cap and reports the free limit', async () => {
@@ -316,7 +372,7 @@ describe('searches POST plan-aware cap', () => {
     const res = await POST(req(valid) as never)
     expect(res.status).toBe(200)
     expect(prisma.search.count).toHaveBeenCalledWith({ where: { userId: 'user1' } })
-    expect(mock(prisma.search.count).mock.invocationCallOrder[0]).toBeGreaterThan(
+    expect(mock(prisma.search.count).mock.invocationCallOrder.at(-1)).toBeGreaterThan(
       mock(prisma.search.deleteMany).mock.invocationCallOrder[0]
     )
   })
@@ -330,9 +386,9 @@ describe('searches POST plan-aware cap', () => {
 
 // GET only reads request.url, so a bare object stands in for NextRequest
 const getReq = (qs = '') => ({ url: `http://x/api/searches${qs}`, headers: { get: () => null } })
-const listArg = () => (prisma.search.findMany as ReturnType<typeof vi.fn>).mock.calls[0][0]
+const taken = () => listQuery().values.at(-1)
 const listRows = (...rows: unknown[]) =>
-  (prisma.search.findMany as ReturnType<typeof vi.fn>).mockResolvedValue(rows)
+  (prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue(rows)
 
 // a full preview row as the select returns it
 const row = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -340,7 +396,7 @@ const row = (id: string, extra: Record<string, unknown> = {}) => ({
   name: null,
   favorite: false,
   isReplay: false,
-  createdAt: '2024-03-01T00:00:00.000Z',
+  createdAt: new Date('2024-03-01T00:00:00.000Z'),
   lastAccessedAt: null,
   board: [],
   odds: {},
@@ -354,62 +410,90 @@ const row = (id: string, extra: Record<string, unknown> = {}) => ({
 describe('searches GET paging', () => {
   it('takes the default page plus one probe row when no limit is given', async () => {
     await GET(getReq() as never)
-    expect(listArg().take).toBe(61)
+    expect(taken()).toBe(61)
   })
 
   it('honours an explicit limit', async () => {
     await GET(getReq('?limit=5') as never)
-    expect(listArg().take).toBe(6)
+    expect(taken()).toBe(6)
   })
 
   it('caps the limit at 200', async () => {
     await GET(getReq('?limit=999') as never)
-    expect(listArg().take).toBe(201)
+    expect(taken()).toBe(201)
   })
 
   it('floors a fractional limit', async () => {
     await GET(getReq('?limit=5.9') as never)
-    expect(listArg().take).toBe(6)
+    expect(taken()).toBe(6)
   })
 
   it('falls back to the default for junk, zero and negative limits', async () => {
     for (const qs of ['?limit=abc', '?limit=0', '?limit=0.2', '?limit=-5', '?limit=', '?limit=1e999']) {
-      ;(prisma.search.findMany as ReturnType<typeof vi.fn>).mockClear()
+      ;(prisma.$queryRaw as ReturnType<typeof vi.fn>).mockClear()
       await GET(getReq(qs) as never)
-      expect(listArg().take, qs).toBe(61)
+      expect(taken(), qs).toBe(61)
     }
   })
 
-  it('passes a cursor as a keyset skip', async () => {
-    await GET(getReq('?limit=5&cursor=abc') as never)
-    expect(listArg()).toMatchObject({ cursor: { id: 'abc' }, skip: 1, take: 6 })
+  it('continues after the sort values in the cursor without needing that hand', async () => {
+    const played = '2026-01-02T20:00:00.000Z', saved = '2026-01-03T09:00:00.000Z'
+    await GET(getReq(`?limit=5&cursor=${played}_${saved}_abc`) as never)
+    const { sql, values } = listQuery()
+    expect(sql).toContain('AND (coalesce("playedAt", "createdAt"), "createdAt", id) < (?::timestamp, ?::timestamp, ?)')
+    expect(values).toEqual(['user1', played, saved, 'abc', 6])
+    expect(prisma.search.findFirst).not.toHaveBeenCalled()
   })
 
-  it('sends no cursor or skip on the first page', async () => {
+  it('400 for a cursor that Postgres cannot read', async () => {
+    expect((await GET(getReq('?cursor=%00') as never)).status).toBe(400)
+  })
+
+  it('409 for a cursor with a date that Postgres cannot store', async () => {
+    const never = '0000-01-01T00:00:00.000Z', saved = '2026-01-03T09:00:00.000Z'
+    for (const cursor of [`${never}_${saved}_abc`, `_${never}_abc`]) {
+      expect((await GET(getReq('?cursor=' + cursor) as never)).status).toBe(409)
+    }
+    expect(prisma.$queryRaw).not.toHaveBeenCalled()
+  })
+
+  it('continues after the save date of a hand without a play date', async () => {
+    const saved = '2026-01-03T09:00:00.000Z'
+    await GET(getReq(`?starred=1&cursor=_${saved}_abc`) as never)
+    expect(listQuery().values).toEqual(['user1', saved, saved, 'abc', 61])
+  })
+
+  it('looks up a plain ID from an older tab and refuses one that is gone', async () => {
+    const lookup = prisma.search.findFirst as ReturnType<typeof vi.fn>
+    lookup.mockResolvedValueOnce({ id: 'abc', createdAt: new Date(5), playedAt: null }).mockResolvedValueOnce(null)
+    await GET(getReq('?cursor=abc') as never)
+    expect(lookup.mock.calls[0][0].where).toEqual({ userId: 'user1', id: 'abc' })
+    expect(listQuery().values).toEqual(['user1', new Date(5).toISOString(), new Date(5).toISOString(), 'abc', 61])
+    expect((await GET(getReq('?cursor=gone') as never)).status).toBe(409)
+  })
+
+  it('sends no boundary on the first page', async () => {
     await GET(getReq('?limit=5') as never)
-    expect(listArg()).not.toHaveProperty('cursor')
-    expect(listArg()).not.toHaveProperty('skip')
+    expect(listQuery().sql).not.toContain('<')
   })
 
   it('starred=1 narrows the where to favorites', async () => {
     await GET(getReq('?starred=1') as never)
-    expect(listArg().where).toEqual({ userId: 'user1', favorite: true })
+    expect(listQuery().sql).toContain('WHERE "userId" = ? AND favorite')
   })
 
   it('any other starred value lists everything', async () => {
     for (const qs of ['?starred=0', '?starred=true', '?starred=', '']) {
-      ;(prisma.search.findMany as ReturnType<typeof vi.fn>).mockClear()
+      ;(prisma.$queryRaw as ReturnType<typeof vi.fn>).mockClear()
       await GET(getReq(qs) as never)
-      expect(listArg().where, qs).toEqual({ userId: 'user1' })
+      expect(listQuery().sql, qs).not.toContain('AND favorite')
     }
   })
 
   it('selects only the preview columns', async () => {
     await GET(getReq() as never)
-    expect(listArg().select).toEqual({
-      id: true, name: true, favorite: true, isReplay: true, createdAt: true, playedAt: true, lastAccessedAt: true,
-      board: true, odds: true, playerNames: true, scenario: true, players: true, replay: true,
-    })
+    expect(listQuery().sql).toContain('SELECT "id", "name", "favorite", "isReplay", "createdAt", "playedAt", "lastAccessedAt", ' +
+      '"board", "odds", "playerNames", "scenario", "players", "replay" FROM')
   })
 
   it('nextCursor is null when exactly a full page comes back', async () => {
@@ -419,11 +503,11 @@ describe('searches GET paging', () => {
     expect(body.nextCursor).toBeNull()
   })
 
-  it('drops the probe row and points nextCursor at the last returned id', async () => {
+  it('drops the probe row and points nextCursor at the last returned hand', async () => {
     listRows(row('a'), row('b'), row('c'))
     const body = await (await GET(getReq('?limit=2') as never)).json()
     expect(body.searches.map((s: { id: string }) => s.id)).toEqual(['a', 'b'])
-    expect(body.nextCursor).toBe('b')
+    expect(body.nextCursor).toBe('_2024-03-01T00:00:00.000Z_b')
   })
 
   it('nextCursor is null on a short page', async () => {
@@ -435,8 +519,7 @@ describe('searches GET paging', () => {
     listRows(row('a'))
     const res = await GET()
     expect(res.status).toBe(200)
-    expect(listArg()).toMatchObject({ where: { userId: 'user1' }, take: 61 })
-    expect(listArg()).not.toHaveProperty('cursor')
+    expect(listQuery().values).toEqual(['user1', 61])
     expect((await res.json()).nextCursor).toBeNull()
   })
 })
@@ -450,12 +533,17 @@ describe('searches GET previews', () => {
 
   it('replaces range key lists with a count, leaving hands and empty seats alone', async () => {
     const hand = { kind: 'hand', hand: [{ v: 'A', s: 's' }, { v: 'K', s: 'd' }] }
-    const out = await preview({ players: [{ kind: 'range', range: ['AA', 'KK', 'AKs'] }, hand, null] })
+    const out = await preview({ scenario: '~Co', players: [{ kind: 'range', range: ['AA', 'KK', 'AKs'] }, hand, null] })
     expect(out.players).toEqual([{ kind: 'range', rangeCount: 3 }, hand, null])
   })
 
+  it('keeps the ranges of a row saved without a scenario', async () => {
+    const players = [{ kind: 'range', range: ['AA', 'KK'] }, null]
+    expect((await preview({ scenario: null, players })).players).toEqual(players)
+  })
+
   it('counts a malformed range as zero', async () => {
-    const out = await preview({ players: [{ kind: 'range' }, { kind: 'range', range: 'AA' }] })
+    const out = await preview({ scenario: '~Co', players: [{ kind: 'range' }, { kind: 'range', range: 'AA' }] })
     expect(out.players).toEqual([{ kind: 'range', rangeCount: 0 }, { kind: 'range', rangeCount: 0 }])
   })
 
@@ -485,7 +573,7 @@ describe('searches GET previews', () => {
     expect(out.replay).toEqual({
       slim: true,
       setup: {
-        sb: 50, bb: 100,
+        sb: 50, bb: 100, cents: true,
         seats: [
           { name: 'p0', pos: 'BTN', cards: [{ v: 'A', s: 's' }, { v: 'K', s: 'd' }] },
           { name: 'p1', pos: 'BB', cards: null, sittingOut: true },
@@ -494,6 +582,11 @@ describe('searches GET previews', () => {
       board: [{ v: 'J', s: 'h' }],
       actionCount: 4,
     })
+  })
+
+  it('keeps the currency of a replay so the page can label its blinds', async () => {
+    const setup = { sb: 25, bb: 50, cents: true, currency: '€', seats: [] }
+    expect((await preview({ isReplay: true, replay: { setup } })).replay.setup).toEqual(setup)
   })
 
   it('preserves seat zero, absent heroes and explicit nulls without sharing the roster', async () => {

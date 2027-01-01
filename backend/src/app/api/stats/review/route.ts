@@ -44,15 +44,18 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ sessions, previewLimit, sessionHistory: true }, { headers })
     }
 
+    // Choose the page first. Only its replays are rewritten without their stats.
+    // An import can fill in a play date between two pages, so page by columns that never change.
     const rows = await prisma.$queryRaw<Hand[]>`
       SELECT id, "handId", name, "createdAt", "playedAt", favorite, replay - 'stats' - 'opp' AS replay
-      FROM "Search" WHERE "userId" = ${who.userId} AND ${imported}
+      FROM (SELECT * FROM "Search" WHERE "userId" = ${who.userId} AND ${imported}
         ${session ? Prisma.sql`AND ${sessionKey} = ${session}` : Prisma.empty}
-        ${cursor ? Prisma.sql`AND (coalesce("playedAt", '-infinity'::timestamp), "createdAt", id) < (
-          SELECT coalesce("playedAt", '-infinity'::timestamp), "createdAt", id FROM "Search" WHERE id = ${cursor} AND "userId" = ${who.userId}
+        ${cursor ? Prisma.sql`AND ("createdAt", id) < (
+          SELECT "createdAt", id FROM "Search" WHERE id = ${cursor} AND "userId" = ${who.userId}
             AND ${imported} ${session ? Prisma.sql`AND ${sessionKey} = ${session}` : Prisma.empty}
         )` : Prisma.empty}
-      ORDER BY "playedAt" DESC NULLS LAST, "createdAt" DESC, id DESC LIMIT ${pageSize + 1}`
+        ORDER BY "createdAt" DESC, id DESC LIMIT ${pageSize + 1}) page
+      ORDER BY "createdAt" DESC, id DESC`
 
     // A concurrent archive/deletion must not look like a complete review.
     if (cursor && !rows.length) {
@@ -71,7 +74,8 @@ export async function GET(request: NextRequest) {
     }
     const nextCursor = hands.length < rows.length ? hands[hands.length - 1].id : null
     return NextResponse.json({ hands, nextCursor, previewLimit, sessionHistory: true }, { headers })
-  } catch {
+  } catch (error) {
+    console.error('Error loading session review:', error)
     return NextResponse.json({ error: 'Could not load session review' }, { status: 500, headers })
   }
 }
@@ -104,7 +108,8 @@ export async function PATCH(request: NextRequest) {
         AND jsonb_typeof(replay #> ARRAY['setup','seats',${seat}::text]) = 'object'`
     if (!updated) return NextResponse.json({ error: 'Hand or seat not found' }, { status: 404, headers })
     return NextResponse.json({ id, hero, flagged }, { headers })
-  } catch {
+  } catch (error) {
+    console.error('Error updating review flag:', error)
     return NextResponse.json({ error: 'Could not update review flag' }, { status: 500, headers })
   }
 }

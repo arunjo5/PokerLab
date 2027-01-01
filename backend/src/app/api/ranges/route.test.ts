@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/prisma', () => ({
-  prisma: { savedRange: { findMany: vi.fn(), count: vi.fn(), create: vi.fn() } },
+  prisma: { $transaction: vi.fn(), $queryRaw: vi.fn(), savedRange: { findMany: vi.fn(), findFirst: vi.fn(), count: vi.fn(), create: vi.fn() } },
 }))
 vi.mock('@/lib/rateLimit', () => ({ limit: vi.fn(async () => ({ ok: true, retryAfter: 0 })) }))
 vi.mock('@/lib/plan', async (importOriginal) => ({
@@ -47,6 +47,7 @@ beforeEach(() => {
   asMock(auth).mockResolvedValue({ user: { id: 'user1' } })
   asMock(limit).mockResolvedValue({ ok: true, retryAfter: 0 })
   asMock(getPlan).mockResolvedValue(FREE)
+  asMock(prisma.$transaction).mockImplementation(async run => run(prisma))
   findMany.mockResolvedValue([])
   count.mockResolvedValue(0)
   create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
@@ -188,6 +189,19 @@ describe('ranges POST cap', () => {
       code: 'limit_reached',
       plan: 'free',
       cap: 10,
+    })
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('returns the stored range for a repeated save, even at the limit', async () => {
+    const stored = { id: 'r1', ...valid }
+    asMock(prisma.savedRange.findFirst).mockResolvedValueOnce(stored)
+    count.mockResolvedValue(PLAN_LIMITS.free.ranges)
+    const res = await POST(req(valid) as never)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ range: stored })
+    expect(prisma.savedRange.findFirst).toHaveBeenCalledWith({
+      where: { userId: 'user1', name: valid.name, keys: { equals: valid.keys } }, select: SELECT,
     })
     expect(create).not.toHaveBeenCalled()
   })

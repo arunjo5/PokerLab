@@ -4,10 +4,12 @@ import { readJsonBody } from '@/lib/body'
 import { userGate } from '@/lib/gate'
 import { normalizeRangeKeys, normalizeName } from '@/lib/library'
 
-export async function PATCH(request: NextRequest, { params }: { params: { id: string } }) {
+export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const who = await userGate(request, 'save')
     if (who.error) return who.error
+    const { id } = await params
+    if (id.includes('\0')) return NextResponse.json({ error: 'Range not found' }, { status: 404 })
     const parsed = await readJsonBody(request, 8 * 1024)
     if (parsed.error) return parsed.error
     const data: { name?: string; keys?: string[] } = {}
@@ -24,7 +26,7 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
     if (!Object.keys(data).length) {
       return NextResponse.json({ error: 'No valid fields to update' }, { status: 400 })
     }
-    const res = await prisma.savedRange.updateMany({ where: { id: params.id, userId: who.userId }, data })
+    const res = await prisma.savedRange.updateMany({ where: { id, userId: who.userId }, data })
     if (res.count === 0) return NextResponse.json({ error: 'Range not found' }, { status: 404 })
     return NextResponse.json({ ok: true })
   } catch (error) {
@@ -33,11 +35,13 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
   }
 }
 
-export async function DELETE(request: NextRequest, { params }: { params: { id: string } }) {
+export async function DELETE(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const who = await userGate(request, 'save')
     if (who.error) return who.error
-    const res = await prisma.savedRange.deleteMany({ where: { id: params.id, userId: who.userId } })
+    const { id } = await params
+    if (id.includes('\0')) return NextResponse.json({ error: 'Range not found' }, { status: 404 })
+    const res = await prisma.savedRange.deleteMany({ where: { id, userId: who.userId } })
     if (res.count === 0) return NextResponse.json({ error: 'Range not found' }, { status: 404 })
     return NextResponse.json({ ok: true })
   } catch (error) {

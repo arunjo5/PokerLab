@@ -124,7 +124,8 @@ describe('auth callbacks and session config', () => {
     expect(await config.callbacks.jwt({ token: legacy })).toEqual(legacy)
     const after = await login()
     expect(after.credentialVersion).not.toBe(before.credentialVersion)
-    query.mockResolvedValue({ identifier: after.credentialVersion })
+    query.mockImplementation(async ({ where }: any) =>
+      where.token.startsWith('password-session:') ? { identifier: after.credentialVersion } : null)
     expect(await config.callbacks.jwt({ token: before })).toBeNull()
     expect(await config.callbacks.jwt({ token: legacy })).toBeNull()
     expect(await config.callbacks.jwt({ token: after })).toEqual(after)
@@ -135,6 +136,38 @@ describe('auth callbacks and session config', () => {
     expect(query).not.toHaveBeenCalled()
   })
 
+  it('ends a signed-out session for every copy of its cookie, and only that session', async () => {
+    const { config, prisma } = await load()
+    const rows = new Map<string, object>()
+    prisma.verificationToken.deleteMany = vi.fn()
+    prisma.verificationToken.createMany = vi.fn(async ({ data }: any) => { rows.set(data.token, data) })
+    prisma.verificationToken.findUnique.mockImplementation(async ({ where }: any) => rows.get(where.token) ?? null)
+    const login = () => config.callbacks.jwt({ token: { email: 'g@example.com' }, user: { id: 'g1' } })
+    const here = await login(), elsewhere = await login()
+    const copy = { ...here }, renewed = { ...await config.callbacks.jwt({ token: { ...here } }), jti: 'new' }
+    await config.events.signOut({ token: here })
+    expect(await config.callbacks.jwt({ token: copy })).toBeNull()
+    expect(await config.callbacks.jwt({ token: renewed })).toBeNull()
+    expect(await config.callbacks.jwt({ token: elsewhere })).toMatchObject({ sub: 'g1' })
+    prisma.verificationToken.findUnique.mockRejectedValue(new Error('connection lost'))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(await config.callbacks.jwt({ token: elsewhere })).toMatchObject({ sub: 'g1' })
+    log.mockRestore()
+  })
+
+  it('keeps a password session when its version cannot be read', async () => {
+    const { config, prisma } = await load()
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const token = { sub: 'u1', email: 'player', credentialVersion: 'v1' }
+    const query = prisma.verificationToken.findUnique
+    query.mockRejectedValueOnce(new Error('connection lost'))
+    expect(await config.callbacks.jwt({ token })).toEqual(token)
+    expect(log).toHaveBeenCalledTimes(1)
+    log.mockRestore()
+    query.mockResolvedValueOnce({ identifier: 'v2' })
+    expect(await config.callbacks.jwt({ token })).toBeNull()
+  })
+
   it('session callback copies token.sub to session.user.id', async () => {
     const out = await config.callbacks.session({ session: { user: {} }, token: { sub: 'u42' } })
     expect(out.user.id).toBe('u42')
@@ -143,6 +176,10 @@ describe('auth callbacks and session config', () => {
   it('session callback leaves user.id unset when token.sub is missing', async () => {
     const out = await config.callbacks.session({ session: { user: {} }, token: {} })
     expect('id' in out.user).toBe(false)
+  })
+
+  it('sends sign-in errors back to the app instead of the built-in Auth.js pages', () => {
+    expect(config.pages).toEqual({ signIn: '/', error: '/' })
   })
 
   it('uses jwt sessions with a 7-day maxAge', () => {
@@ -162,6 +199,12 @@ describe('googleEnabled provider gating', () => {
     expect(config.providers).toHaveLength(2)
     expect(config.providers[1].id).toBe('google')
     expect(config.providers[1].clientId).toBe('gid')
+  })
+
+  it('stores no Google tokens with the account', async () => {
+    const { config } = await load({ GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsecret' })
+    const tokens = { access_token: 'access', id_token: 'id', expires_at: 1, scope: 'openid', token_type: 'bearer' }
+    expect(config.providers[1].account?.(tokens)).toEqual({})
   })
 
   it('stays credentials-only when the secret is missing', async () => {

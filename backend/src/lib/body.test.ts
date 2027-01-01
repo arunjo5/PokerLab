@@ -93,9 +93,9 @@ describe('readJsonBody', () => {
     expect(r.data).toEqual({ a: 1, b: 'x' })
   })
 
-  it('returns {} for an empty body', async () => {
-    const r = await readJsonBody(mockReq(''), 1024)
-    expect(r.data).toEqual({})
+  it('returns {} for an empty body or JSON null', async () => {
+    expect((await readJsonBody(mockReq(''), 1024)).data).toEqual({})
+    expect((await readJsonBody(mockReq('null'), 1024)).data).toEqual({})
   })
 
   it('rejects when declared content-length exceeds the cap', async () => {
@@ -114,5 +114,16 @@ describe('readJsonBody', () => {
   it('rejects invalid JSON', async () => {
     const r = await readJsonBody(mockReq('{bad json'), 1024)
     expect(r.error).toBeDefined()
+  })
+
+  it('refuses text and nesting that the database cannot store', async () => {
+    const nested = (n: number) => '{"a":' + '['.repeat(n) + ']'.repeat(n) + '}'
+    for (const text of ['{"name":"a\\ud83d"}', '{"name":"\\ude00a"}', '{"name":"a\\u0000"}', '{"a\\ud83d":1}', nested(100), nested(40000)]) {
+      const r = await readJsonBody(mockReq(text), 100000)
+      expect(r.data, text.slice(0, 20)).toBeUndefined()
+      expect(r.error?.status).toBe(400)
+    }
+    expect((await readJsonBody(mockReq('{"name":"\\ud83d\\ude00"}'), 1024)).data).toEqual({ name: '\u{1F600}' })
+    expect((await readJsonBody(mockReq(nested(20)), 1024)).error).toBeUndefined()
   })
 })

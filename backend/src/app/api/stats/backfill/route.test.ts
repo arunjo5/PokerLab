@@ -1,25 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
-vi.mock('@/lib/prisma', () => ({ prisma: { $transaction: vi.fn(), $executeRaw: vi.fn() } }))
+vi.mock('@/lib/prisma', () => ({ prisma: { $transaction: vi.fn(), $executeRaw: vi.fn(), $queryRaw: vi.fn() } }))
 vi.mock('@/lib/rateLimit', () => ({ limit: vi.fn(async () => ({ ok: true, retryAfter: 0 })) }))
-vi.mock('@/lib/plan', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/plan')>()),
-  getPlan: vi.fn(),
-}))
 
 import { POST } from '@/app/api/stats/backfill/route'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
 import { limit } from '@/lib/rateLimit'
-import { getPlan, PLAN_LIMITS } from '@/lib/plan'
 
 const asMock = (f: unknown) => f as ReturnType<typeof vi.fn>
 const transaction = asMock(prisma.$transaction)
 const executeRaw = asMock(prisma.$executeRaw)
-
-const FREE = { plan: 'free', interval: null, expiresAt: null, saveCap: 25, limits: PLAN_LIMITS.free, hasCustomer: false }
-const PRO = { plan: 'pro', interval: 'year', expiresAt: null, saveCap: 10000, limits: PLAN_LIMITS.pro, hasCustomer: true }
 
 const STATS = {
   hero: 2,
@@ -63,7 +55,6 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   asMock(auth).mockResolvedValue({ user: { id: 'user1' } })
   asMock(limit).mockResolvedValue({ ok: true, retryAfter: 0 })
-  asMock(getPlan).mockResolvedValue(PRO)
   let n = 0
   executeRaw.mockImplementation(() => ({ statement: n++ }))
   transaction.mockImplementation(async (stmts: unknown[]) => stmts.map(() => 1))
@@ -85,33 +76,15 @@ describe('stats backfill gates', () => {
     asMock(auth).mockResolvedValue(null)
     expect((await POST(req({ items: [item('h1')] }) as never)).status).toBe(401)
     expect(limit).not.toHaveBeenCalled()
-    expect(getPlan).not.toHaveBeenCalled()
   })
 
-  it('429 with Retry-After on the save bucket', async () => {
+  it('429 with Retry-After on its own bucket, not the one for saves', async () => {
     asMock(limit).mockResolvedValue({ ok: false, retryAfter: 45 })
     const res = await POST(req({ items: [item('h1')] }) as never)
     expect(res.status).toBe(429)
     expect(res.headers.get('Retry-After')).toBe('45')
-    expect(limit).toHaveBeenCalledWith('save', 'user1')
-    expect(getPlan).not.toHaveBeenCalled()
+    expect(limit).toHaveBeenCalledWith('stats', 'user1')
     expect(transaction).not.toHaveBeenCalled()
-  })
-
-  it('403 pro_required for a free user, writing nothing', async () => {
-    asMock(getPlan).mockResolvedValue(FREE)
-    const res = await POST(req({ items: [item('h1')] }) as never)
-    expect(res.status).toBe(403)
-    expect(await res.json()).toEqual({ error: 'Session stats are a Pro feature', code: 'pro_required' })
-    expect(getPlan).toHaveBeenCalledWith('user1')
-    expect(executeRaw).not.toHaveBeenCalled()
-    expect(transaction).not.toHaveBeenCalled()
-  })
-
-  it('checks the plan before it reads the body', async () => {
-    asMock(getPlan).mockResolvedValue(FREE)
-    expect((await POST(req({ items: [] }) as never)).status).toBe(403)
-    expect((await POST(req({}) as never)).status).toBe(403)
   })
 
   it('413 past the 192KB body cap', async () => {
@@ -200,12 +173,13 @@ describe('stats backfill items', () => {
 })
 
 describe('stats backfill write', () => {
-  it('runs one statement per item, in a single transaction', async () => {
+  it('locks the account, then runs one statement per item in the same transaction', async () => {
     const res = await POST(req({ items: many(3) }) as never)
     expect(res.status).toBe(200)
     expect(executeRaw).toHaveBeenCalledTimes(3)
     expect(transaction).toHaveBeenCalledTimes(1)
-    expect(transaction.mock.calls[0][0]).toHaveLength(3)
+    expect(transaction.mock.calls[0][0]).toHaveLength(4)
+    expect(prisma.$queryRaw).toHaveBeenCalledWith(['SELECT id FROM "User" WHERE id = ', ' FOR UPDATE'], 'user1')
   })
 
   it('writes the stats into the replay column, scoped to the row and its owner', async () => {
@@ -233,14 +207,14 @@ describe('stats backfill write', () => {
   })
 
   it('sums the per-statement row counts', async () => {
-    transaction.mockResolvedValue([2, 0, 3])
+    transaction.mockResolvedValue([[{ id: 'user1' }], 2, 0, 3])
     const res = await POST(req({ items: many(3) }) as never)
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ updated: 5 })
   })
 
   it('reports zero when nothing matched', async () => {
-    transaction.mockResolvedValue([0, 0])
+    transaction.mockResolvedValue([[{ id: 'user1' }], 0, 0])
     expect(await (await POST(req({ items: many(2) }) as never)).json()).toEqual({ updated: 0 })
   })
 
@@ -262,13 +236,6 @@ describe('stats backfill failures', () => {
       throw new Error('bad sql')
     })
     expect((await POST(req({ items: [item('h1')] }) as never)).status).toBe(500)
-    expect(transaction).not.toHaveBeenCalled()
-  })
-
-  it('500 when the plan lookup throws, without writing', async () => {
-    asMock(getPlan).mockRejectedValue(new Error('db down'))
-    expect((await POST(req({ items: [item('h1')] }) as never)).status).toBe(500)
-    expect(executeRaw).not.toHaveBeenCalled()
     expect(transaction).not.toHaveBeenCalled()
   })
 })

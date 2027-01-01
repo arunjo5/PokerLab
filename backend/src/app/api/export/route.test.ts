@@ -98,10 +98,12 @@ describe('export archive', () => {
   })
 
   it('returns a non-cacheable error without exposing database details', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     mock(prisma.search.findMany).mockRejectedValue(new Error('database details'))
     const response = await get()
     expect(response.status).toBe(500)
     expect(response.headers.get('cache-control')).toBe('private, no-store')
     expect(await response.json()).toEqual({ error: 'Could not export hand history' })
+    expect(log).toHaveBeenCalledTimes(1)
   })
 })

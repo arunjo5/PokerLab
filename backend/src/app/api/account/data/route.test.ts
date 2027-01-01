@@ -112,9 +112,11 @@ describe('account data controls', () => {
   })
 
   it('does not report success or expose internal errors when a write fails', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     mock.db.$transaction.mockRejectedValueOnce(new Error('private database details'))
     const res = await post(reset)
     expect(res.status).toBe(500)
     expect(await res.text()).not.toContain('private database details')
+    expect(log).toHaveBeenCalledTimes(1)
   })
 })

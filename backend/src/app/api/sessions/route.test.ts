@@ -52,21 +52,36 @@ describe('private saved reports', () => {
 
   it('checks unique deals against the authenticated account only', async () => {
     const saved = { id: 'id1', handId: 'h1', reviewFlags: { 0: true }, flaggedAt: { 0: session.importedAt } }
-    mock(prisma.$queryRaw).mockResolvedValue([saved])
+    const sessions = [{ id: 'game', label: 'Friday', legacy: false, handIds: ['h1'] }]
+    mock(prisma.$queryRaw).mockResolvedValueOnce([saved]).mockResolvedValueOnce(sessions)
     const response = await post({ ...check, userId: 'another' })
     expect(response.headers.get('cache-control')).toBe('private, no-store')
-    expect(await response.json()).toEqual({ existing: ['h1'], stored: [saved] })
+    expect(await response.json()).toEqual({ existing: ['h1'], stored: [{ ...saved, importVersion: 0 }], sessions })
     expect(mock(prisma.$queryRaw).mock.calls[0][1]).toBe('owner')
+    const values = mock(prisma.$queryRaw).mock.calls[1].slice(1)
+    expect(values).toContain('owner')
+    expect(values).not.toContain('another')
+  })
+
+  it('names the currency of a saved report without sending its hands', async () => {
+    const hand = (currency?: string) => pack({ ...row, stats: { ...stats, ...(currency && { currency }) } })
+    const found = { id: 'game', label: 'Friday', legacy: false, handIds: ['h1', 'h2'] }
+    mock(prisma.$queryRaw).mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...found, data: [hand(), hand('€')] },
+      { ...found, id: 'dollars', data: [hand()] }, { ...found, id: 'replays', legacy: true, data: null }])
+    expect((await (await post(check)).json()).sessions).toEqual([
+      { ...found, currency: '€' }, { ...found, id: 'dollars' }, { ...found, id: 'replays', legacy: true }])
   })
 
   it('rejects invalid input before attempting to read or modify private data', async () => {
     for (const query of ['?session=', '?cursor=%00', '?cursor=' + 'a'.repeat(101), '?session=not/a/group']) {
       expect((await get(query)).status).toBe(400)
     }
-    for (const body of [null, {}, { ...check, handIds: Array(1001).fill('x') },
+    for (const body of [null, {}, { ...check, handIds: Array(1001).fill('x') }, { ...check, id: 'not/an/id' },
       { op: 'delete', id: 'id' }, { op: 'delete', id: 'id', confirm: 'delete' },
       { op: 'delete', id: 'day:2026-01-01', confirm: 'DELETE' }, { op: 'archive', id: 'id', keepFavorites: 'no' },
       { op: 'rename', id: 'id', label: ' ' }, { op: 'rename', id: 'id', label: 'a'.repeat(101) },
+      { op: 'rename', id: 'id', label: 'a'.repeat(99) + '\ud83d' },
+      { ...batch, session: { ...session, label: 'a'.repeat(99) + '\ud83d' } },
       { ...batch, final: false }, { ...batch, uploadId: 'invalid/id', final: false },
       { ...batch, offset: 1, expected: 2 }, { ...batch, uploadId: null },
       { ...batch, session: { ...session, importedAt: null } }, { ...batch, expected: 0 },
@@ -100,10 +115,12 @@ describe('private saved reports', () => {
   })
 
   it('does not expose database errors', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     mock(prisma.$transaction).mockRejectedValue(new Error('private failure'))
     const res = await post(batch)
     expect(res.status).toBe(500)
     expect(await res.text()).not.toContain('private failure')
+    expect(log).toHaveBeenCalledTimes(1)
   })
 
   it('round trips short and compressed samples without retaining extra source fields', () => {

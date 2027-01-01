@@ -26,6 +26,7 @@ export async function POST(request: NextRequest) {
     if (gate.error) return gate.error
     const parsed = await readJsonBody(request, PLAYER_BYTES)
     if (parsed.error) return parsed.error
-    return playerJson(await recordHands(gate.userId, observationInputs(parsed.data)))
+    const reported = request.nextUrl.searchParams.get('reported') === '1'
+    return playerJson(await recordHands(gate.userId, observationInputs(parsed.data), reported, parsed.data.uncounted))
   } catch (error) { return playerFailure(error) }
 }

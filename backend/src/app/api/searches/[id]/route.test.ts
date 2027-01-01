@@ -19,7 +19,7 @@ function req(body: unknown, headers: Record<string, string> = {}): Request {
     text: async () => json,
   } as unknown as Request
 }
-const ctx = (id: string) => ({ params: { id } })
+const ctx = (id: string) => ({ params: Promise.resolve({ id }) })
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -108,10 +108,12 @@ describe('searches [id] PATCH fields', () => {
     expect(prisma.search.update).not.toHaveBeenCalled()
   })
 
-  it('400 on an empty body', async () => {
-    const res = await PATCH(req({}) as never, ctx('s1') as never)
-    expect(res.status).toBe(400)
-    expect((await res.json()).error).toBe('No valid fields to update')
+  it('400 on an empty or null body', async () => {
+    for (const body of [{}, null]) {
+      const res = await PATCH(req(body) as never, ctx('s1') as never)
+      expect(res.status).toBe(400)
+      expect((await res.json()).error).toBe('No valid fields to update')
+    }
     expect(prisma.search.update).not.toHaveBeenCalled()
   })
 
@@ -160,6 +162,13 @@ describe('searches [id] rate limit and errors', () => {
     expect((prisma.search.findFirst as ReturnType<typeof vi.fn>).mock.calls[0][0].where).toEqual({ id: 's1', userId: 'user1' })
   })
 
+  it('404 without a query for an id that Postgres cannot read', async () => {
+    const answers = [await GET(req({}) as never, ctx('\0') as never), await PATCH(req({ favorite: true }) as never, ctx('\0') as never),
+      await DELETE(req({}) as never, ctx('\0') as never)]
+    expect(answers.map(r => r.status)).toEqual([404, 404, 404])
+    expect(prisma.search.findFirst).not.toHaveBeenCalled()
+  })
+
   it('DELETE deletes by the route param id', async () => {
     await DELETE(req({}) as never, ctx('s7') as never)
     expect(prisma.search.delete).toHaveBeenCalledWith({ where: { id: 's7' } })
@@ -168,6 +177,14 @@ describe('searches [id] rate limit and errors', () => {
   it('PATCH 500 when update fails', async () => {
     ;(prisma.search.update as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('db down'))
     expect((await PATCH(req({ favorite: true }) as never, ctx('s1') as never)).status).toBe(500)
+  })
+
+  it('404 when another request deletes the hand after the ownership check', async () => {
+    const lost = Object.assign(new Error('No record was found'), { code: 'P2025' })
+    ;(prisma.search.update as ReturnType<typeof vi.fn>).mockRejectedValue(lost)
+    ;(prisma.search.delete as ReturnType<typeof vi.fn>).mockRejectedValue(lost)
+    expect((await PATCH(req({ favorite: true }) as never, ctx('s1') as never)).status).toBe(404)
+    expect((await DELETE(req({}) as never, ctx('s1') as never)).status).toBe(404)
   })
 
   it('DELETE 500 when delete fails', async () => {

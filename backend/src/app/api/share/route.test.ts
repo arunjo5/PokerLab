@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/prisma', () => ({
   prisma: {
+    $transaction: vi.fn(), $queryRaw: vi.fn(),
     shareLink: {
       findFirst: vi.fn(),
       count: vi.fn(),
@@ -68,6 +69,7 @@ beforeEach(() => {
   asMock(auth).mockResolvedValue({ user: { id: 'user1' } })
   asMock(limit).mockResolvedValue({ ok: true, retryAfter: 0 })
   asMock(getPlan).mockResolvedValue(PRO)
+  asMock(prisma.$transaction).mockImplementation(async run => run(prisma))
   findFirst.mockResolvedValue(null)
   count.mockResolvedValue(0)
   findMany.mockResolvedValue([])
