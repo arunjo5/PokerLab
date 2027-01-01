@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Account, ExportHands } from './Account.jsx';
+import { resetAccountData } from './api.js';
 
 const response = (data, ok = true) => ({ ok, json: async () => data });
 const code = 'A_b-9' + 'x'.repeat(38);
@@ -23,6 +24,21 @@ function generate(password) {
   fireEvent.change(screen.getByLabelText('Current password'), { target: { value: password } });
   fireEvent.click(screen.getByRole('button', { name: 'Generate recovery code' }));
 }
+
+it.each([
+  ['month', '2027-01-20T12:00:00.000Z', 'Monthly subscription'],
+  ['year', '2027-01-20T12:00:00.000Z', 'Annual subscription'],
+  [null, '2027-01-20T12:00:00.000Z', 'Pro until Jan 20, 2027. It won’t renew.'],
+  [null, null, 'Pro without a subscription'],
+])('describes Pro with interval %s ending %s', (interval, expiresAt, text) => {
+  render(<Account user={{ email: 'alex@example.com' }} plan={{ plan: 'pro', interval, expiresAt }}/>);
+  expect(screen.getByText(text)).toBeInTheDocument();
+});
+
+it('shows the username once when there is no display name', () => {
+  render(<Account user={{ name: 'casey', email: 'casey' }} plan={{ plan: 'free' }} />);
+  expect(screen.getByText('casey')).toBeInTheDocument();
+});
 
 describe('Account recovery codes', () => {
   it.each([
@@ -63,7 +79,7 @@ describe('Account recovery codes', () => {
     expect(screen.getByLabelText('Current password')).toHaveValue('');
   });
 
-  it('discards a code that arrives after the panel was closed', async () => {
+  it('discards a code that arrives after the panel was closed and says that it was made', async () => {
     let finish;
     fetch.mockReturnValue(new Promise(resolve => { finish = resolve; }));
     const summary = openRecovery();
@@ -78,6 +94,36 @@ describe('Account recovery codes', () => {
     });
     fireEvent.click(summary);
     expect(screen.queryByText(code)).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('any earlier code may no longer work');
+  });
+
+  it.each([
+    ['the connection fails', () => { throw new TypeError('Failed to fetch'); }],
+    ['an error page comes back', () => ({ ok: false, status: 504, json: async () => JSON.parse('An error occurred') })],
+  ])('warns that the earlier code may be gone when %s', async (_, answer) => {
+    fetch.mockImplementation(async () => answer());
+    openRecovery();
+    generate('test password');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Your new code could not be shown, and any earlier code may no longer work. Please generate another one.');
+  });
+});
+
+describe('Billing', () => {
+  it.each([
+    ['pro', true, ['Manage subscription']],
+    ['free', true, ['Compare plans', 'Manage subscription']],
+    ['free', false, ['Compare plans']],
+  ])('%s with customer %s', (plan, hasCustomer, actions) => {
+    const manage = vi.fn();
+    render(<Account user={{ email: 'alex@example.com' }} plan={{ plan, hasCustomer }} manage={manage}/>);
+    expect(screen.queryAllByText(/^(Compare plans|Manage subscription)$/).map(el => el.textContent)).toEqual(actions);
+    if (hasCustomer) fireEvent.click(screen.getByRole('button', { name: 'Manage subscription' }));
+    expect(manage).toHaveBeenCalledTimes(hasCustomer ? 1 : 0);
+  });
+
+  it('keeps Stripe out of the local Pro account', () => {
+    render(<Account user={{ email: 'alex', isFixture: true }} plan={{ plan: 'free', hasCustomer: true }}/>);
+    expect(screen.queryByText('Manage subscription')).toBeNull();
   });
 });
 
@@ -128,13 +174,23 @@ describe('Data & Privacy', () => {
     expect(screen.queryByText(/Guest/)).toBeNull();
   });
 
+  it('shows the stored state after a change whose answer was lost', async () => {
+    fetch.mockResolvedValueOnce(response({ profiles: [self] })).mockResolvedValueOnce(response({ profiles: [] }));
+    open(vi.fn().mockRejectedValue(new Error('Your player profile was not found. Refresh and try again.')));
+    fireEvent.click(await screen.findByRole('button', { name: 'Unlink ID …aaaaaa' }));
+    fireEvent.click(dialog().getByRole('button', { name: 'Unlink ID' }));
+    expect(await screen.findByText(/No PokerNow IDs/)).toBeInTheDocument();
+    expect(dialog().getByRole('alert')).toHaveTextContent('not found');
+  });
+
   it.each([
     ['Reset player identity', { op: 'resetIdentity', profileId: self.id, confirmation: 'RESET IDENTITY' }],
     ['Reset all poker data', { op: 'resetData', confirmation: 'RESET ALL DATA' }],
   ])('requires the exact phrase for %s and allows a retry after an error', async (label, body) => {
     let finish;
     const onReset = vi.fn().mockRejectedValueOnce(new Error('Try later')).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    fetch.mockResolvedValueOnce(response({ profiles: [self] })).mockResolvedValueOnce(response({ profiles: [] }));
+    fetch.mockResolvedValueOnce(response({ profiles: [self] })).mockResolvedValueOnce(response({ profiles: [self] }))
+      .mockResolvedValueOnce(response({ profiles: [] }));
     open(onReset);
     await screen.findByText(/Ace · Al/);
     fireEvent.click(button(label));
@@ -155,6 +211,18 @@ describe('Data & Privacy', () => {
     await act(async () => finish());
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByText(/No PokerNow IDs/)).toBeVisible();
+  });
+
+  it('names a reset without an answer in its own words', async () => {
+    fetch.mockImplementation(async url => {
+      if (url === '/api/account/data') throw new TypeError('Failed to fetch');
+      return response({ profiles: [] });
+    });
+    open(body => resetAccountData('me', body));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset all poker data' }));
+    fireEvent.change(dialog().getByRole('textbox'), { target: { value: 'RESET ALL DATA' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Reset all poker data' }));
+    expect(await dialog().findByRole('alert')).toHaveTextContent('Could not complete this action. Try again.');
   });
 
   it('allows recovery from a failed lookup and blocks changes during an active save', async () => {

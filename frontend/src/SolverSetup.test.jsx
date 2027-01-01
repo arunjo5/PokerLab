@@ -149,7 +149,8 @@ describe('SidePickerModal', () => {
     expect(confirm()).toBeEnabled();
     fireEvent.click(confirm());
     expect(document.querySelector('.picker-overlay')).toBeNull();
-    expect(sideRow(0).textContent).toContain('Specific hand · 1 combo');
+    expect(sideRow(0).textContent).toContain('Specific hand · 1 combo · solved as if the other player knew it');
+    expect(sideRow(1).textContent).not.toContain('knew it');
     expect(within(sideRow(0)).getByRole('button', { name: 'Edit hand' })).toBeInTheDocument();
   });
 
@@ -190,6 +191,20 @@ describe('SidePickerModal', () => {
     expect(document.querySelector('.picker-sub').textContent).toBe('0 / 2 cards selected');
   });
 
+  it('keeps the painted range while the Hand tab is open', () => {
+    render(<Harness ipSide={{ kind: 'range', keys: ['AA', 'KK'] }} />);
+    fireEvent.click(within(sideRow(1)).getByRole('button', { name: 'Edit range' }));
+    const tabs = document.querySelectorAll('.picker-mode .picker-tab');
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'KK' }));
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'QJs' }));
+    fireEvent.click(tabs[0]);
+    fireEvent.click(tabs[1]);
+    expect(screen.getByText(/^10 combos/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save range' }));
+    expect(sideRow(1).textContent).toContain('Range · 10 combos');
+  });
+
   it('unset SideRow offers separate Hand and Range buttons opening the right mode', () => {
     render(<Harness />);
     expect(sideRow(0).textContent).toContain('Choose a hand or range');
@@ -212,6 +227,16 @@ describe('BetSizeEditor', () => {
     expect(preset('50%')).toBeEnabled();
     fireEvent.click(preset('33%'));
     expect(sizeVals()).toEqual(['33%', '75%', '125%']);
+  });
+
+  it('stops at eight sizes, the most a saved solve can have', () => {
+    const betSizes = [10, 20, 30, 40, 60, 70, 80].map((pct, i) => ({ id: 'b' + i, pct, on: true }));
+    render(<Harness spot={mkSpot({ betSizes })} />);
+    const presets = () => Array.from(document.querySelectorAll('.sv-preset-chip'));
+    fireEvent.click(presets().find((b) => b.textContent === '50%'));
+    expect(sizeVals()).toHaveLength(8);
+    presets().forEach((b) => expect(b).toBeDisabled());
+    expect(screen.getByText('Up to 8 bet sizes')).toBeInTheDocument();
   });
 
   it('adds a preset in ascending sorted order', () => {
@@ -261,11 +286,44 @@ describe('BetSizeEditor', () => {
     expect(sizeVals()).toEqual(['33%', '60%', '125%']);
   });
 
+  it('keeps sizes apart when the same preset is added twice', () => {
+    render(<Harness />);
+    const preset = (label) => Array.from(document.querySelectorAll('.sv-preset-chip')).find((b) => b.textContent === label);
+    const remove = (label) => fireEvent.click(within(Array.from(document.querySelectorAll('.sv-size-chip'))
+      .find((ch) => ch.textContent.startsWith(label))).getByRole('button', { name: 'Remove ' + label }));
+    fireEvent.click(preset('50%'));
+    const input = openChipEditor('50%');
+    fireEvent.change(input, { target: { value: '60' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    remove('33%');
+    fireEvent.click(preset('50%'));
+    expect(sizeVals()).toEqual(['50%', '60%', '75%', '125%']);
+    remove('50%');
+    expect(sizeVals()).toEqual(['60%', '75%', '125%']);
+  });
+
+  it('merges a size edited to one that is already there', () => {
+    render(<Harness />);
+    const input = openChipEditor('33%');
+    fireEvent.change(input, { target: { value: '75' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(sizeVals()).toEqual(['75%', '125%']);
+    expect(treeSummary()).toBe('Tree · 3 bet sizes · SPR 4.0');
+  });
+
+  it('keeps the focus on the size, and Enter does not press it again', () => {
+    render(<Harness />);
+    for (const key of ['Enter', 'Escape']) {
+      expect(fireEvent.keyDown(openChipEditor('75%'), { key })).toBe(false);
+      expect(document.querySelectorAll('.sv-size-val')[1]).toHaveFocus();
+    }
+  });
+
   it('removing a chip and toggling All-in update the tree summary count', () => {
     render(<Harness />);
     expect(treeSummary()).toBe('Tree · 4 bet sizes · SPR 4.0');
     const chip = Array.from(document.querySelectorAll('.sv-size-chip')).find((ch) => ch.textContent.includes('75%'));
-    fireEvent.click(within(chip).getByRole('button', { name: 'Remove' }));
+    fireEvent.click(within(chip).getByRole('button', { name: 'Remove 75%' }));
     expect(sizeVals()).toEqual(['33%', '125%']);
     expect(treeSummary()).toBe('Tree · 3 bet sizes · SPR 4.0');
     const allIn = screen.getByRole('button', { name: 'All-in' });
@@ -274,6 +332,20 @@ describe('BetSizeEditor', () => {
     expect(allIn.className).not.toContain('on');
     expect(treeSummary()).toBe('Tree · 2 bet sizes · SPR 4.0');
   });
+});
+
+it('prints long fractions rounded and keeps a bet size that was only looked at', () => {
+  const setSpot = vi.fn(), none = { kind: 'unset' };
+  const spot = mkSpot({ pot: 20 / 3, stack: 290 / 3, betSizes: [{ id: 'b0', pct: 39.99999999999999, on: true }] });
+  render(<SetupView spot={spot} setSpot={setSpot} board={EMPTY_BOARD} setBoard={() => {}}
+    oopSide={none} setOopSide={() => {}} ipSide={none} setIpSide={() => {}} onSolve={() => {}} />);
+  expect(document.querySelector('.sv-pot-val').textContent).toBe('6.67 bb');
+  expect(screen.getByLabelText('Pot size')).toHaveValue(6.6667);
+  expect(screen.getByLabelText('Effective stack')).toHaveValue(96.6667);
+  expect(sizeVals()).toEqual(['40%']);
+  fireEvent.blur(openChipEditor('40%'));
+  expect(sizeVals()).toEqual(['40%']);
+  expect(setSpot).not.toHaveBeenCalled();
 });
 
 describe('EquityReadout', () => {

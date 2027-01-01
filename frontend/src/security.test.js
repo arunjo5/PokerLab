@@ -35,6 +35,11 @@ describe('frontend vercel.json', () => {
     expect(rw.destination).toBe('https://pokerlab-backend.vercel.app/api/:path*');
   });
 
+  // rewrite sources match exact paths only, so /calculator/ would be the host's 404
+  it('redirects a trailing slash away', () => {
+    expect(feVercel.trailingSlash).toBe(false);
+  });
+
   it('keeps the hardening headers on every path', () => {
     const h = headerMap(feVercel);
     expect(h['X-Content-Type-Options']).toBe('nosniff');
@@ -42,6 +47,13 @@ describe('frontend vercel.json', () => {
     expect(h['Strict-Transport-Security']).toBe('max-age=63072000; includeSubDomains; preload');
     expect(h['Referrer-Policy']).toBe('strict-origin-when-cross-origin');
     expect(h['Permissions-Policy']).toBe('camera=(), microphone=(), geolocation=()');
+  });
+
+  it('lets browsers keep hashed files for a day, and nothing else', () => {
+    const cached = feVercel.headers.flatMap(({ source, headers }) => headers
+      .filter(({ key }) => key === 'Cache-Control').map(({ value }) => [source, value]));
+    // the 404 of a removed file gets this header too, so a long life would outlast a rollback
+    expect(cached).toEqual([['/assets/(.*)', 'public, max-age=86400']]);
   });
 
   it('locks down the CSP fetch directives', () => {

@@ -1,32 +1,35 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Bookmark, CircleAlert, RotateCcw, Settings, Share2 } from 'lucide-react';
 import { Home, DemoPage, Footer, SiteHeader, AccessPage } from './Site.jsx';
-import { Account } from './Account.jsx';
+import { Account, proEnd } from './Account.jsx';
 import { Information } from './Information.jsx';
-import { clearWorkspace, coachingViews, keepWorkspace, pendingWorkspace, useNavigation } from './navigation.js';
+import { clearWorkspace, coachingViews, keepPractice, keepWorkspace, keptPractice, pendingWorkspace, useNavigation } from './navigation.js';
 import { invalidateStatsHands } from './statsHands.js';
 import { clearStudyGoal } from './trainingProgress.js';
 import { PlayingCard, EmptyCardSlot, SUIT_GLYPH, BoardStrip, ThemeIcon, Chevron } from './Cards.jsx';
 import { CardGrid, CardPicker, PickerDialog, RangePicker } from './Pickers.jsx';
+import { Backdrop } from './Backdrop.jsx';
 import { PlayerSeat } from './Seat.jsx';
 import { sampleHand } from './sampleHand.js';
+import { isCard, simulate } from './pokerEngine.js';
 import { useAuth } from './AuthContext.jsx';
 import { useLibrary } from './LibraryContext.jsx';
-import { resetAccountData } from './api.js';
+import { fetchBatch, resetAccountData } from './api.js';
 import { useFlash } from './hooks.js';
-import { historyHero } from './handFormat.js';
+import { dealtCount, historyHero } from './handFormat.js';
 import { ConfirmDialog } from './ConfirmDialog.jsx';
 import { SessionsLibrary } from './SessionsLibrary.jsx';
 import { HistoryDrawer } from './HistoryDrawer.jsx';
 import { ShareModal } from './ShareModal.jsx';
 import { UploadModal } from './UploadModal.jsx';
-import { ReplayerView, readReplayFromUrl } from './Replayer.jsx';
+import { ReplayerView, blindsLabel, readReplayFromUrl, stepFor } from './Replayer.jsx';
 import { decodeReplay } from './replayShare.js';
 import { readShareCodeFromUrl, shortLinkUrl, createShareLink, fetchShareLink, listShareLinks, deleteShareLink, renameShareLink } from './shareLinks.js';
 import { useSessionImport } from './useSessionImport.js';
 import { SolverView } from './SolverView.jsx';
 import { PlansView } from './PlansView.jsx';
 import { UpgradePrompt } from './UpgradePrompt.jsx';
+import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { StatsView } from './StatsView.jsx';
 import './review.css';
 import {
@@ -34,10 +37,26 @@ import {
   decodeScenario,
   readScenarioFromUrl,
   buildShareUrl,
+  validNames,
 } from './scenario.js';
 
 const NAMES_KEY = 'holdem_player_names_v1';
 const THEME_KEY = 'holdem_theme_v1';
+
+// The user's own seat names on this device. Links and saved hands bring their own.
+function rememberedNames() {
+  try {
+    const names = JSON.parse(localStorage.getItem(NAMES_KEY));
+    if (validNames(names)) return names;
+  } catch { /* storage blocked or damaged */ }
+  return Array(9).fill(null);
+}
+function rememberNames(names) {
+  try {
+    if (names.some(Boolean)) localStorage.setItem(NAMES_KEY, JSON.stringify(names));
+    else localStorage.removeItem(NAMES_KEY);
+  } catch {}
+}
 
 const safeJson = async (r) => { try { return await r.json(); } catch { return null; } };
 
@@ -46,8 +65,16 @@ const TrainingView = React.lazy(() => import('./TrainingView.jsx'));
 const ReviewView = React.lazy(() => import('./ReviewView.jsx'));
 const CoachingView = React.lazy(() => import('./CoachingView.jsx'));
 const BankrollView = React.lazy(() => import('./BankrollView.jsx'));
-const safeFetchJson = async (url) => { try { const r = await fetch(url, { credentials: 'include' }); return r.ok ? await safeJson(r) : null; } catch { return null; } };
+const safeFetchJson = async (url) => { try { const r = await fetchBatch(url, { credentials: 'include' }); return r.ok ? await safeJson(r) : null; } catch { return null; } };
 const HISTORY_PAGE = 60;
+
+// The history row that a save of this hand belongs to. A hand keeps its row while cards are
+// only added. An opened or starred row holds one exact spot, so a change to it needs a new row.
+function historyRow(row, { players, board, scenario }) {
+  const same = row && (row.scenario === scenario || (!row.fixed &&
+    row.players.every((p, i) => !p || p === players[i]) && row.board.every((c, i) => c === board[i])));
+  return { ...(same ? row : { id: crypto.randomUUID?.().replaceAll('-', '') }), players, board, scenario };
+}
 
 // 9 seats arranged around the felt with EQUAL ARC LENGTH between neighbours
 // (not equal angle) — keeps them evenly spaced even on an elongated felt.
@@ -111,10 +138,7 @@ const SEAT_POSITIONS_COMPACT = (() => {
 export default function App() {
   const [players, setPlayers] = useState(() => Array(9).fill(null));
   const [board, setBoard] = useState([]);
-  const [playerNames, setPlayerNames] = useState(() => {
-    try { return JSON.parse(localStorage.getItem(NAMES_KEY) || 'null') || Array(9).fill(null); }
-    catch { return Array(9).fill(null); }
-  });
+  const [playerNames, setPlayerNames] = useState(rememberedNames);
   const [picker, setPicker] = useState(null);
   const [boardDeal, setBoardDeal] = useState(null);
   const [theme, setTheme] = useState(() => {
@@ -124,6 +148,8 @@ export default function App() {
   const [callAmt, setCallAmt] = useState('');
   const [oddsMode, setOddsMode] = useState('potOdds');
   const [results, setResults] = useState({ perPlayer: {}, sims: 0 });
+  // The equities still belong to the previous cards. Never save them with the new ones.
+  const stale = !!results.players && (results.players !== players || results.board !== board);
   const [calculating, setCalculating] = useState(false);
   const calcVersion = useRef(0);
   const inFlightWorkersRef = useRef([]);
@@ -132,6 +158,10 @@ export default function App() {
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [saveError, setSaveError] = useState(null);
   const lastSavedScenarioRef = useRef(null);
+  const rowRef = useRef(null);
+  const replayRow = useRef(null);
+  // A hand that left the table before its save failed. The next save point sends it again.
+  const unsavedRef = useRef(null);
   const pendingFavorite = useRef(null);
   const [favorite, setFavorite] = useState(null);
   // Latest committable hand state, kept fresh without saving. Auto-save
@@ -146,6 +176,8 @@ export default function App() {
   const [historyError, setHistoryError] = useState(null);
   const [historyCursor, setHistoryCursor] = useState(null);
   const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
+  const [starredLoading, setStarredLoading] = useState(false);
+  const [starredFailed, setStarredFailed] = useState(false);
   const historyLoadedRef = useRef(false);
   const historyInflightRef = useRef(null);
   const starredLoadedRef = useRef(false);
@@ -161,6 +193,7 @@ export default function App() {
   const [training, setTraining] = useState({});
   const [coaching, setCoaching] = useState({});
   const [ledgerDraft, setLedgerDraft] = useState(null);
+  const ledgerForm = useRef(null);
   const savedImports = useRef(null);
   const playerCache = useRef(null);
   const practiceImport = useRef(false);
@@ -170,9 +203,16 @@ export default function App() {
     return session && view === 'review' ? { session, saved: true, section: 'report' } : {};
   });
   const [replayHand, setReplayHand] = useState(null);
+  const [ownHand, setOwnHand] = useState(false); // New hand was pressed on a replay from review
+  // The saved hand or link chosen last. A slower answer for an earlier one is dropped.
+  const opening = useRef(null);
+  const [openingHand, setOpeningHand] = useState(false);
+  const choose = useCallback(id => { opening.current = id; setOpeningHand(!!id); }, []);
   function loadReplay(hand) {
     setReviewOrigin(null);
-    replayDraft.current = null;
+    // Keep an unfinished hand for the next New hand.
+    const builder = replayDraft.current?.builder;
+    replayDraft.current = builder ? { hand, builder } : null;
     setReplayHand(hand);
   }
   const [importAfterLogin, setImportAfterLogin] = useState(false);
@@ -181,7 +221,7 @@ export default function App() {
   const [sharedToast, flashShared] = useFlash(3600, false);
   const [replaceReview, setReplaceReview] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [importToast, flashImport, setImportToast] = useFlash(3200);
+  const [importToast, flashImport, setImportToast] = useFlash(3200); // good news; problems use noticeToast
 
   // ── Billing: plan gate, upgrade prompt, return from checkout ──
   // Only offer account billing actions when Stripe is available.
@@ -190,6 +230,7 @@ export default function App() {
   const [limitPrompt, setLimitPrompt] = useState(false);
   const [upgradeBusy, setUpgradeBusy] = useState(false);
   const limitShownRef = useRef(false);
+  const fullShownRef = useRef(false);
   const [noticeToast, flashNotice, setNoticeToast] = useFlash(3600);
   const [activating, setActivating] = useState(() => {
     try { return new URLSearchParams(window.location.search).get('billing') === 'success'; } catch { return false; }
@@ -198,29 +239,47 @@ export default function App() {
   const accountId = user?.id || user?.email;
   const overCap = user && plan.saved > plan.saveCap;
   const previousOwner = useRef(null);
+  useEffect(() => {
+    const kept = accountId && keptPractice(accountId);
+    if (kept) setTraining(prev => prev.run ? prev : { ...prev, ...kept });
+  }, [accountId]);
   const { start: startReview, close: closeReview, temporary } = useSessionImport(plan, onSaved);
   // Keep only a saved report reference in this tab's history entry. Never
   // write a temporary log, the player's name or the ledger into the URL.
+  const openReport = (reviewSelection.saved ? reviewSelection.session :
+    reviewSelection.session === temporary?.session.id ? temporary?.receipt?.session?.id : null) || null;
   useEffect(() => {
-    if (view !== 'review') return;
-    const reportId = reviewSelection.saved ? reviewSelection.session :
-      reviewSelection.session === temporary?.session.id ? temporary?.receipt?.session?.id : null;
-    if ((window.history.state?.reportId || null) !== (reportId || null)) {
-      window.history.replaceState({ ...window.history.state, reportId: reportId || null }, '');
-    }
-  }, [view, reviewSelection, temporary?.receipt?.session?.id, temporary?.session.id]);
+    if (view !== 'review' || (window.history.state?.reportId || null) === openReport) return;
+    window.history.replaceState({ ...window.history.state, reportId: openReport }, '');
+  }, [view, openReport]);
+  // Back and Forward return to the report of that entry. Read the event's state: the effect
+  // above can already have written the previous report into window.history.state.
+  useEffect(() => {
+    const onPop = ({ state }) => {
+      if (state?.reportId && state.reportId !== openReport) {
+        setReviewSelection({ session: state.reportId, saved: true, section: 'report' });
+      }
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [openReport]);
   // Discard reads from an older session or a superseded history refresh.
   const historyVersion = useRef(0);
   const linksVersion = useRef(0);
   const resumed = useRef(false);
+  const [openedLink] = useState(() => /^#[rs]=/.test(window.location.hash) || !!readShareCodeFromUrl());
+  const [restored, setRestored] = useState(0);
   useEffect(() => {
     if (authLoading || resumed.current) return;
     resumed.current = true;
     const draft = pendingWorkspace();
     clearWorkspace();
-    if (!draft || (draft.accountId && draft.accountId !== accountId) || !['home', 'plans'].includes(view)) return;
+    // Google and Stripe return to home or plans, browser Back to the page we left.
+    if (!draft || openedLink || (draft.accountId && draft.accountId !== accountId) ||
+        !['home', 'plans', draft.view].includes(view)) return;
     solverDraft.current = draft.solver;
     replayDraft.current = draft.replay;
+    setRestored(n => n + 1); // these two read their draft only when they mount
     if (draft.scenario) {
       const sc = decodeScenario(draft.scenario);
       if (sc) {
@@ -233,7 +292,13 @@ export default function App() {
     setImportAfterLogin(Boolean(draft.importing && user));
     lastTool.current = draft.lastTool || null;
     setView(activating && draft.view === 'plans' && draft.lastTool ? draft.lastTool : draft.view, { replace: true });
-  }, [authLoading, accountId, user, view, setView, activating]);
+  }, [authLoading, accountId, user, view, setView, activating, openedLink]);
+  // A page restored from the browser's memory still has everything.
+  useEffect(() => {
+    const shown = e => { if (e.persisted) clearWorkspace(); };
+    window.addEventListener('pageshow', shown);
+    return () => window.removeEventListener('pageshow', shown);
+  }, []);
 
   useEffect(() => {
     const save = () => {
@@ -253,12 +318,15 @@ export default function App() {
   // could otherwise rebuild a profile the user just removed.
   const clearAccountState = useCallback((keepCalculator = false) => {
     clearWorkspace();
+    keepPractice(null);
     historyVersion.current++;
     linksVersion.current++;
     setHistoryLoading(false); setHistoryLoadingMore(false); setLinksLoading(false);
-    closeReview(); setImportToast(null); setNoticeToast(null);
+    setStarredLoading(false); setStarredFailed(false); setLinksError(null);
+    closeReview(); setImportToast(null); setNoticeToast(null); choose(null);
     setSaveModalOpen(false); setLimitPrompt(false); setShareUrl('');
-    solverDraft.current = replayDraft.current = null;
+    setLeaving(null); setUpgradeBusy(false);
+    solverDraft.current = replayDraft.current = ledgerForm.current = null;
     reviewTool.current = null;
     setReviewOrigin(null); setReviewSelection({});
     setTraining({}); setCoaching({}); setLedgerDraft(null); practiceImport.current = false;
@@ -266,24 +334,26 @@ export default function App() {
     invalidateStatsHands();
     setReplayHand(null); setHistory([]); setHistoryCursor(null); setLinks(null);
     setShowHistory(false); setReplaceReview(false); setUploadOpen(false); setShowShare(false);
-    historyLoadedRef.current = starredLoadedRef.current = limitShownRef.current = false;
+    historyLoadedRef.current = starredLoadedRef.current = limitShownRef.current = fullShownRef.current = false;
     historyInflightRef.current = null;
     if (!keepCalculator) {
       setFavorite(null); pendingFavorite.current = null;
-      currentSnapshotRef.current = lastSavedScenarioRef.current = null;
+      currentSnapshotRef.current = lastSavedScenarioRef.current = rowRef.current = unsavedRef.current = null;
       setPlayers(Array(9).fill(null)); setBoard([]); setPlayerNames(Array(9).fill(null));
       setPot(''); setCallAmt(''); setIntervalChoice(null);
+      rememberNames([]);
     }
-  }, [setImportToast, setNoticeToast, closeReview]);
+  }, [setImportToast, setNoticeToast, closeReview, choose]);
   // Clear the previous account's workspace before painting the signed-out page.
   React.useLayoutEffect(() => {
     if (authLoading) return;
     if (previousOwner.current && previousOwner.current !== accountId) {
       clearAccountState();
       setView('home');
+      if (accountId) flashNotice('Another account signed in. Unsaved work in this tab was cleared.');
     }
     previousOwner.current = accountId;
-  }, [accountId, authLoading, setView, clearAccountState]);
+  }, [accountId, authLoading, setView, clearAccountState, flashNotice]);
 
   const resetChannel = useRef(null);
   const resetting = useRef(false);
@@ -333,7 +403,10 @@ export default function App() {
       setReviewOrigin(null);
     }
     setShowHistory(false); setBoardDeal(null); setPicker(null); setShowShare(false);
-  }, [view, reviewOrigin]);
+    choose(null);
+    // a running save still needs the dialog to show its error
+    if (view !== 'calc' && !pendingFavorite.current) setSaveModalOpen(false);
+  }, [view, reviewOrigin, choose]);
   // the save response says when a free account is full; prompt once per session
   function noteLimit(data) {
     const lim = data && data.limit;
@@ -344,7 +417,7 @@ export default function App() {
 
   async function upgradeNow() {
     setUpgradeBusy(true);
-    const res = await startCheckout('year');
+    const res = await toStripe(() => startCheckout('year'));
     setUpgradeBusy(false);
     if (res && res.error) flashNotice(res.error);
     else setLimitPrompt(false);
@@ -375,17 +448,19 @@ export default function App() {
     let cancelled = false;
     let timer;
     let tries = 0;
-    setNoticeToast('Activating Pro…');
+    setImportToast('Activating Pro…');
     const tick = async () => {
+      // don't depend on the webhook: have the server ask Stripe once
+      if (!tries) await fetchBatch('/api/billing/sync', { method: 'POST', credentials: 'include' }).catch(() => {});
       const p = await refreshPlan();
       if (cancelled) return;
-      if (p.plan === 'pro') { setActivating(false); flashNotice('You’re on Pro'); return; }
-      if (++tries >= 12) { setActivating(false); flashNotice('Payment received. Pro switches on in a moment.'); return; }
+      if (p.plan === 'pro') { setActivating(false); flashImport('You’re on Pro'); return; }
+      if (++tries >= 12) { setActivating(false); flashImport('Payment received. Pro switches on in a moment.'); return; }
       timer = setTimeout(tick, 1500);
     };
     tick();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [activating, authLoading, user, refreshPlan, flashNotice, setNoticeToast]);
+  }, [activating, authLoading, user, refreshPlan, flashImport, setImportToast]);
 
   // load a shared scenario; mark it saved so only edits persist
   function applySharedScenario(sc) {
@@ -405,12 +480,19 @@ export default function App() {
 
   // resolve a /s/<code> link and load it
   async function loadShareCode(code, fromLibrary = false) {
+    if (fromLibrary) choose(code);
     const res = await fetchShareLink(code);
-    if (fromLibrary && previousOwner.current !== accountId) return false;
+    if (fromLibrary) {
+      if (previousOwner.current !== accountId || opening.current !== code) return false;
+      choose(null);
+    }
     if (!res.ok) {
-      flashNotice(res.status === 404 ? 'This link no longer exists' : res.error);
+      flashNotice(res.status === 404 ? 'This link no longer exists' :
+        fromLibrary ? res.error : 'Could not load this link. Reload the page to try again.');
       return false;
     }
+    // strip the path so a refresh doesn't re-load
+    if (readShareCodeFromUrl()) window.history.replaceState(null, '', '/calculator' + window.location.search);
     if (res.kind === 'replay') {
       const rep = decodeReplay(res.payload);
       if (!rep) { flashNotice('This link is broken'); return false; }
@@ -426,52 +508,67 @@ export default function App() {
     return true;
   }
 
+  // Open the hand in a #r= or #s= link, saving the one it replaces.
+  function openHashLink() {
+    if (!/^#[rs]=/.test(window.location.hash)) return;
+    const rep = readReplayFromUrl();
+    const sc = rep ? null : readScenarioFromUrl();
+    // strip hash so refreshes don't re-load
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    if (!rep && !sc) { flashNotice('This link is broken'); return; }
+    commitToHistory();
+    choose(null); // a saved hand that is still loading must not replace this one
+    // these belong to the hand that was on the table
+    setShowHistory(false); setBoardDeal(null); setPicker(null); setShowShare(false);
+    // a running save still needs the dialog to show its error
+    if (!pendingFavorite.current) setSaveModalOpen(false);
+    if (sc) { applySharedScenario(sc); return; }
+    loadReplay(rep);
+    setView('replayer');
+  }
+
   // ── Auto-load from the URL on first mount (/s/<code>, #r=, #s=) ──
   useEffect(() => {
     const code = readShareCodeFromUrl();
-    if (code) {
-      // strip the path so a refresh doesn't re-load
-      window.history.replaceState(null, '', '/calculator' + window.location.search);
-      loadShareCode(code);
-      return;
-    }
-    const rep = readReplayFromUrl();
-    if (rep) {
-      loadReplay(rep);
-      setView('replayer');
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
-      return;
-    }
-    const sc = readScenarioFromUrl();
-    if (!sc) return;
-    // strip hash so refreshes don't re-load
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    applySharedScenario(sc);
+    if (code) { loadShareCode(code); return; }
+    openHashLink();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ── Persist custom player names locally ──
+  // A link pasted into this tab only changes the hash, so the page doesn't load again.
   useEffect(() => {
-    try {
-      if (playerNames.some(Boolean)) localStorage.setItem(NAMES_KEY, JSON.stringify(playerNames));
-      else localStorage.removeItem(NAMES_KEY);
-    } catch {}
-  }, [playerNames]);
+    window.addEventListener('hashchange', openHashLink);
+    return () => window.removeEventListener('hashchange', openHashLink);
+  });
 
   // ── History API ──
+  // Every request that changes saved hands. The list below is only read between them.
+  const handWrites = useRef(null);
+  const writeHand = useCallback((url, options) => {
+    const request = fetchBatch(url, { credentials: 'include', ...options });
+    handWrites.current = Promise.allSettled([handWrites.current, request]);
+    return request;
+  }, []);
   const fetchHistoryPage = useCallback(async (params) => {
     const q = new URLSearchParams({ limit: String(HISTORY_PAGE), ...params });
-    const r = await fetch(`/api/searches?${q}`, { credentials: 'include' });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const data = await r.json();
-    return { items: (data.searches || []).map(toHistoryItem), nextCursor: data.nextCursor || null };
+    for (;;) {
+      const writes = handWrites.current;
+      await writes;
+      const r = await fetchBatch(`/api/searches?${q}`, { credentials: 'include', retryLimit: 2 });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const data = await safeJson(r);
+      if (!data) throw new Error(); // cut off
+      if (writes !== handWrites.current) continue; // read before a change, so read again
+      return { items: (data.searches || []).map(toHistoryItem), nextCursor: data.nextCursor || null };
+    }
   }, []);
 
   // first page. the spinner only shows when nothing is loaded yet; otherwise the
-  // list stays up while it refreshes underneath
-  const refreshHistory = useCallback(async () => {
+  // list stays up while it refreshes underneath. `changed`: hands have just been added
+  // or removed in bulk, so a request that is already running is out of date
+  const refreshHistory = useCallback(async (changed) => {
     if (!user) { setHistory([]); setHistoryCursor(null); historyLoadedRef.current = false; return; }
-    if (historyInflightRef.current) return historyInflightRef.current;
+    if (historyInflightRef.current && !changed) return historyInflightRef.current;
     const version = ++historyVersion.current;
     setHistoryLoadingMore(false);
     if (!historyLoadedRef.current) setHistoryLoading(true);
@@ -484,11 +581,13 @@ export default function App() {
         setHistoryCursor(nextCursor);
         historyLoadedRef.current = true;
         starredLoadedRef.current = false;
+        setStarredFailed(false);
       } catch (e) {
         if (version === historyVersion.current) setHistoryError(e.message || 'Network error');
       } finally {
         if (version === historyVersion.current) {
           setHistoryLoading(false);
+          setStarredLoading(false);
           historyInflightRef.current = null;
         }
       }
@@ -531,6 +630,8 @@ export default function App() {
     if (starredLoadedRef.current || !historyCursor) return;
     const version = historyVersion.current;
     starredLoadedRef.current = true;
+    setStarredLoading(true);
+    setStarredFailed(false);
     try {
       let cursor;
       do {
@@ -543,29 +644,34 @@ export default function App() {
     } catch {
       if (version === historyVersion.current) {
         starredLoadedRef.current = false;
+        setStarredFailed(true);
         flashNotice('Could not load favorites. Please try again.');
       }
+    } finally {
+      if (version === historyVersion.current) setStarredLoading(false);
     }
   }
 
   // ── Pro short links ──
   const [links, setLinks] = useState(null); // null = not loaded yet
   const [linksLoading, setLinksLoading] = useState(false);
+  const [linksError, setLinksError] = useState(null);
   const refreshLinks = useCallback(async () => {
     if (!user) { setLinks(null); return; }
     const version = ++linksVersion.current;
     setLinksLoading(true);
     const res = await listShareLinks();
     if (version !== linksVersion.current || accountId !== previousOwner.current) return;
-    setLinks(res.ok ? res.links || [] : []);
+    if (res.ok) setLinks(res.links || []);
+    setLinksError(res.ok ? null : res.error);
     setLinksLoading(false);
   }, [user, accountId]);
   useEffect(() => { if (!user) setLinks(null); }, [user]);
 
   async function deleteLink(code) {
-    setLinks(prev => (prev || []).filter(l => l.code !== code));
     const res = await deleteShareLink(code);
-    if (!res.ok) { flashNotice(res.error); refreshLinks(); }
+    if (res.ok) setLinks(prev => (prev || []).filter(l => l.code !== code));
+    else { flashNotice(res.error); refreshLinks(); }
   }
   async function renameLink(code, name) {
     setLinks(prev => (prev || []).map(l => (l.code === code ? { ...l, name: name || null } : l)));
@@ -577,14 +683,22 @@ export default function App() {
     loadShareCode(code, true);
   }
 
+  // the full hand, or null if another hand or page was chosen meanwhile
+  async function fetchHand(id) {
+    choose(id);
+    const res = await safeFetchJson(`/api/searches/${id}`);
+    if (accountId !== previousOwner.current || opening.current !== id) return null;
+    choose(null);
+    if (!res?.search?.replay) flashNotice('Could not load that hand');
+    return res?.search?.replay ? res.search : null;
+  }
+
   // a replay by row id (the stats page's biggest-pot lists)
   async function openSavedHand(id) {
-    const res = await safeFetchJson(`/api/searches/${id}`);
-    if (accountId !== previousOwner.current) return;
-    const replay = res && res.search && res.search.replay;
-    if (!replay) { flashNotice('Could not load that hand'); return; }
+    const search = await fetchHand(id);
+    if (!search) return;
     commitToHistory();
-    loadReplay({ ...replay, fromStats: true, savedId: id, favorited: !!res.search.favorite });
+    loadReplay({ ...search.replay, fromStats: true, savedId: id, favorited: !!search.favorite });
     setView('replayer');
   }
 
@@ -610,45 +724,65 @@ export default function App() {
     if (billingOn) refreshLinks();
   }
 
-  async function toggleFavorite(id, favorite) {
-    setHistory(prev => prev.map(h => h.id === id ? { ...h, starred: favorite } : h));
-    try {
-      const r = await fetch(`/api/searches/${id}`, {
-        method: 'PATCH',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ favorite }),
-      });
-      if (!r.ok) throw new Error('save failed');
-      if (!favorite) setFavorite(saved => saved?.id === id ? null : saved);
-      return true;
-    } catch {
-      if (view !== 'replayer' || showHistory) flashNotice('Could not update favorite.');
-      setHistory(prev => prev.map(h => h.id === id ? { ...h, starred: !favorite } : h));
-      return false;
-    }
+  // One request per hand at a time. Another click only changes the value that is sent next.
+  const starring = useRef(new Map());
+  function toggleFavorite(id, favorite) {
+    // Autosaves never change a starred row, so the next change to this hand needs a new one.
+    if (favorite && rowRef.current?.id === id) rowRef.current.fixed = true;
+    const show = starred => setHistory(prev => prev.map(h => h.id === id ? { ...h, starred } : h));
+    show(favorite);
+    const running = starring.current.get(id);
+    if (running) { running.want = favorite; return running.done; }
+    const star = { want: favorite, saved: !favorite };
+    starring.current.set(id, star);
+    star.done = (async () => {
+      try {
+        while (star.saved !== star.want) {
+          const next = star.want;
+          const r = await writeHand(`/api/searches/${id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ favorite: next }),
+          });
+          if (!r.ok) throw new Error('save failed');
+          star.saved = next;
+        }
+        if (!star.saved) setFavorite(saved => saved?.id === id ? null : saved);
+        return true;
+      } catch {
+        if (view !== 'replayer' || showHistory) flashNotice('Could not update favorite.');
+        show(star.saved);
+        return false;
+      } finally {
+        starring.current.delete(id);
+      }
+    })();
+    return star.done;
   }
 
   async function deleteHistoryItem(id) {
-    const prev = history;
+    const at = history.findIndex(h => h.id === id), row = history[at];
     setHistory(h => h.filter(x => x.id !== id));
     try {
-      const r = await fetch(`/api/searches/${id}`, { method: 'DELETE', credentials: 'include' });
-      if (!r.ok) throw new Error('delete failed');
+      const r = await writeHand(`/api/searches/${id}`, { method: 'DELETE' });
+      if (!r.ok && r.status !== 404) throw new Error('delete failed'); // 404: already gone
       temporary?.forget(savedId => savedId === id);
       setFavorite(saved => saved?.id === id ? null : saved);
       invalidateStatsHands(); refreshPlan();
     } catch {
       if (accountId !== previousOwner.current) return;
-      setHistory(prev); flashNotice('Could not delete hand.');
+      // Put back this row only. Others may have been deleted since.
+      setHistory(h => h.some(x => x.id === id) ? h : [...h.slice(0, at), row, ...h.slice(at)]);
+      flashNotice('Could not delete hand.');
     }
   }
 
   async function clearAllUnfavorited() {
+    if (historyCursor && !history.some(h => h.starred)) setHistoryLoading(true); // starred hands may be on later pages
     setHistory(h => h.filter(x => x.starred));
     setHistoryCursor(null);
     try {
-      const r = await fetch('/api/searches', { method: 'DELETE', credentials: 'include' });
+      const r = await writeHand('/api/searches', { method: 'DELETE' });
       if (!r.ok) throw new Error();
       if (temporary?.stored.size) {
         const favorites = new Set(history.filter(h => h.starred).map(h => h.id));
@@ -657,14 +791,14 @@ export default function App() {
       invalidateStatsHands(); refreshPlan();
     } catch {
       flashNotice('Could not clear history');
-      refreshHistory();
     }
+    if (accountId === previousOwner.current) refreshHistory(true);
   }
 
   function touchHistoryItem(id) {
     // LRU: mark this hand as recently used so it survives the cap
     if (!user || !id) return;
-    fetch(`/api/searches/${id}`, {
+    fetchBatch(`/api/searches/${id}`, {
       method: 'PATCH',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
@@ -674,15 +808,15 @@ export default function App() {
 
   async function loadHistoryItem(item) {
     touchHistoryItem(item.id);
+    choose(null);
     // Replays reopen in the replayer instead of loading into the calculator.
     if (item.isReplay && item.replay) {
       let replay = item.replay;
       if (replay.slim) {
         // the list only carries a preview; pull the full hand now
-        const res = await safeFetchJson(`/api/searches/${item.id}`);
-        if (accountId !== previousOwner.current) return;
-        if (!res || !res.search || !res.search.replay) { flashNotice('Could not load that hand'); return; }
-        replay = res.search.replay;
+        const search = await fetchHand(item.id);
+        if (!search) return;
+        replay = search.replay;
       }
       commitToHistory();
       loadReplay({ ...replay, fromLibrary: view === 'library', savedId: item.id, favorited: !!item.starred });
@@ -691,7 +825,7 @@ export default function App() {
       return;
     }
     const sc = decodeScenario(item.scenario);
-    if (!sc) return;
+    if (!sc) { flashNotice('Could not load that hand'); return; }
     commitToHistory(); // save whatever hand was in progress before replacing it
     setView('calc'); // a calculator scenario opens in the calculator, even from the replayer
     setPlayers(sc.players);
@@ -699,12 +833,13 @@ export default function App() {
     setPlayerNames(sc.playerNames);
     setPot(sc.pot);
     setCallAmt(sc.callAmt);
-    if (item.starred) setFavorite({ id: item.id, scenario: item.scenario });
+    // Encoded again, because old rows hold the v1 text.
+    const scenario = encodeScenario(sc);
+    if (item.starred) setFavorite({ id: item.id, scenario });
+    // An older API sends a row without scenario text with empty ranges. Never save those over the row.
+    rowRef.current = sc.players.some(p => p?.range?.length === 0) ? null : { id: item.id, scenario, fixed: true };
     // Don't re-save the item we just loaded unless the user changes it.
-    lastSavedScenarioRef.current = encodeScenario({
-      players: sc.players, board: sc.board, playerNames: sc.playerNames,
-      pot: sc.pot, callAmt: sc.callAmt,
-    });
+    lastSavedScenarioRef.current = scenario;
     setShowHistory(false);
   }
 
@@ -728,6 +863,7 @@ export default function App() {
   function reviewInTool(tool, draft) {
     returnView.current = view;
     reviewTool.current = draft;
+    setOwnHand(false);
     setReviewOrigin(tool);
     setView(tool);
   }
@@ -741,17 +877,23 @@ export default function App() {
   // Persist a replay to history (DB-backed, like a normal saved hand but with
   // isReplay + the full replay payload). hand = { setup, actions, board }.
   async function saveReplayToHistory(hand, summary) {
-    if (!user) { signIn(); return null; }
+    // while the page loads, the server knows whether someone is signed in
+    if (!user && !authLoading) { signIn(); return undefined; }
+    // Pressing Favorite again after a lost answer must not store the hand twice.
+    if (replayRow.current?.actions !== hand.actions) {
+      replayRow.current = { actions: hand.actions, id: crypto.randomUUID?.().replaceAll('-', '') };
+    }
     const seats = (hand.setup && hand.setup.seats) || [];
     const playersForRow = seats.map(s =>
       s.cards && s.cards.length === 2 ? { kind: 'hand', hand: s.cards } : null
     );
     try {
-      const r = await fetch('/api/searches', {
+      const r = await writeHand('/api/searches', {
         method: 'POST',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          id: replayRow.current.id,
+          // /api/stats/hands leaves these hands out by this name
           name: summary && summary.blindsLabel ? `Replay · ${summary.blindsLabel}` : 'Replay',
           players: playersForRow,
           board: hand.board || [],
@@ -761,18 +903,34 @@ export default function App() {
           favorite: true,
         }),
       });
+      const data = await safeJson(r);
       if (r.ok) {
-        const data = await safeJson(r);
         noteLimit(data);
         refreshPlan();
         if (data?.limit?.atCap) invalidateStatsHands();
         if (showHistory || view === 'library') refreshHistory();
         return data && data.search ? data.search.id : null;
       }
+      if (r.status === 401 && !user) { signIn(); return undefined; }
+      // a refusal the user can act on
+      if (r.status < 500 && r.status !== 401) return { error: data?.error };
     } catch {
       /* swallow — replayer shows its own optimistic toast */
     }
     return null;
+  }
+
+  // A game of nothing but bomb pots has no replays. It is safe once its report is saved.
+  const unsavedHands = temporary && !temporary.receipt?.complete && !(temporary.scan.observe && temporary.directory) &&
+    (temporary.scan.rows.length ? temporary.stored.size < temporary.scan.rows.length : !temporary.receipt?.session);
+  // A set started from the open import ends when that import is replaced or closed.
+  const practising = !!training.run?.entries.some(entry => entry.local);
+  // Stripe replaces this page. Unsaved hands, their practice and ledgers exist only in its memory.
+  const [leaving, setLeaving] = useState(null);
+  function toStripe(open) {
+    const lost = [unsavedHands ? 'your unsaved review and its flags' : temporary?.missing && 'what is not saved yet (' + temporary.missing + ')',
+      ledgerDraft && 'your unsaved ledger', practising && 'your practice set'].filter(Boolean).join(', ');
+    return lost ? new Promise(done => setLeaving({ lost, open, done })) : open();
   }
 
   function openUpload() {
@@ -781,9 +939,15 @@ export default function App() {
       openReview(temporary.session.id);
       return;
     }
-    if (temporary && !temporary.receipt?.complete && temporary.stored.size < temporary.scan.rows.length &&
-        !(temporary.scan.observe && temporary.directory)) setReplaceReview(true);
+    if (unsavedHands || temporary?.missing || practising) setReplaceReview(true);
     else setUploadOpen(true);
+  }
+
+  // The same file again, so ask only if flags, a failed step or a practice set would be lost.
+  function chooseSeat() {
+    const { flags, missing, scan } = temporary;
+    if (flags.size || missing || practising) setReplaceReview(scan.file);
+    else setUploadOpen(scan.file);
   }
 
   function startPractice(source) {
@@ -797,7 +961,7 @@ export default function App() {
   }
 
   function discardTemporaryPractice() {
-    setTraining(prev => prev.source?.temporary || prev.run?.entries.some(item => item.local) ||
+    setTraining(prev => prev.source?.temporary || (prev.run || prev.starting)?.entries.some(item => item.local) ||
       prev.report?.records.some(record => record.entry.local)
       ? {} : { ...prev, localBank: [] });
   }
@@ -827,7 +991,7 @@ export default function App() {
 
   function onSaved(result) {
     invalidateStatsHands();
-    refreshHistory();
+    refreshHistory(true);
     refreshPlan();
     if (result.report) {
       playerCache.current = null;
@@ -879,6 +1043,7 @@ export default function App() {
       const BATCH_SIZE = 5000;
       const SE_THRESHOLD = 0.0005;
       const MIN_SIMS_FOR_CHECK = 10_000;
+      const MIN_DEALS = 1000; // fewer legal deals say nothing about the equity
       const maxPerWorker = Math.ceil(MAX_SIMS_TOTAL / N);
 
       const workers = [];
@@ -886,14 +1051,16 @@ export default function App() {
       let aggValid = 0;
       let stopped = false;
       let doneCount = 0;
+      let failCount = 0;
 
       function buildPerPlayer() {
         const perPlayer = {};
+        if (aggValid < MIN_DEALS) return perPlayer;
         for (const idx of Object.keys(aggWins)) {
           perPlayer[idx] = {
-            win: aggValid ? (aggWins[idx] / aggValid) * 100 : 0,
-            tie: aggValid ? (aggTies[idx] / aggValid) * 100 : 0,
-            equity: aggValid ? ((aggWins[idx] + aggTieShares[idx]) / aggValid) * 100 : 0,
+            win: (aggWins[idx] / aggValid) * 100,
+            tie: (aggTies[idx] / aggValid) * 100,
+            equity: ((aggWins[idx] + aggTieShares[idx]) / aggValid) * 100,
           };
         }
         return perPlayer;
@@ -902,7 +1069,7 @@ export default function App() {
       function finalize() {
         if (myVer !== calcVersion.current) return;
         workers.forEach(w => w.terminate());
-        setResults({ perPlayer: buildPerPlayer(), sims: aggValid });
+        setResults({ perPlayer: buildPerPlayer(), sims: aggValid, tooFewDeals: aggValid < MIN_DEALS, players, board });
         setCalculating(false);
       }
 
@@ -920,24 +1087,43 @@ export default function App() {
         }
       }
 
+      function addBatch({ wins, ties, tieShares, valid }) {
+        aggValid += valid;
+        for (const idx of Object.keys(wins)) {
+          aggWins[idx] = (aggWins[idx] || 0) + wins[idx];
+          aggTies[idx] = (aggTies[idx] || 0) + ties[idx];
+          aggTieShares[idx] = (aggTieShares[idx] || 0) + tieShares[idx];
+        }
+        setResults({ perPlayer: buildPerPlayer(), sims: aggValid, players, board });
+        checkConvergence();
+      }
+
+      // The worker file can't be loaded: no connection, or a release replaced it.
+      function runHere() {
+        if (stopped || inFlightWorkersRef.current !== workers) return;
+        const batch = simulate(players, board, 2000);
+        addBatch(batch);
+        if (!batch.valid || aggValid >= MAX_SIMS_TOTAL) finalize();
+        else setTimeout(runHere, 0);
+      }
+
       for (let i = 0; i < N; i++) {
         const worker = new Worker(new URL('./equityWorker.js', import.meta.url), { type: 'module' });
         workers.push(worker);
         worker.onmessage = (e) => {
           if (e.data.jobId !== myVer || stopped) return;
           if (e.data.type === 'batch') {
-            aggValid += e.data.deltaValid;
-            for (const idx of Object.keys(e.data.deltaWins)) {
-              aggWins[idx] = (aggWins[idx] || 0) + e.data.deltaWins[idx];
-              aggTies[idx] = (aggTies[idx] || 0) + e.data.deltaTies[idx];
-              aggTieShares[idx] = (aggTieShares[idx] || 0) + e.data.deltaTieShares[idx];
-            }
-            setResults({ perPlayer: buildPerPlayer(), sims: aggValid });
-            checkConvergence();
+            addBatch({ wins: e.data.deltaWins, ties: e.data.deltaTies, tieShares: e.data.deltaTieShares, valid: e.data.deltaValid });
           } else if (e.data.type === 'done') {
             doneCount++;
-            if (doneCount === N) finalize();
+            if (doneCount + failCount === N) finalize();
           }
+        };
+        worker.onerror = () => {
+          failCount++;
+          if (stopped || doneCount + failCount < N) return;
+          if (doneCount) finalize();
+          else runHere();
         };
         worker.postMessage({
           jobId: myVer,
@@ -988,11 +1174,10 @@ export default function App() {
   }
 
   function renamePlayer(seatIdx, newName) {
-    setPlayerNames(prev => {
-      const n = [...prev];
-      n[seatIdx] = newName;
-      return n;
-    });
+    if (newName === playerNames[seatIdx]) return;
+    const rename = names => names.map((name, i) => i === seatIdx ? newName : name);
+    setPlayerNames(rename);
+    rememberNames(rename(rememberedNames()));
   }
 
   // Board entry by street: flop deals 3 at once, turn/river 1 each.
@@ -1030,7 +1215,11 @@ export default function App() {
     setPot(''); setCallAmt('');
     setPlayers(Array(9).fill(null));
     setBoard([]);
-    setPlayerNames(Array(9).fill(null));
+    // After someone else's hand the user's own names come back.
+    const own = rememberedNames();
+    const borrowed = own.some((name, i) => name !== playerNames[i]);
+    setPlayerNames(borrowed ? own : Array(9).fill(null));
+    if (!borrowed) rememberNames([]);
   }
 
   const alreadyFavorite = favorite && favorite.scenario === encodeScenario({ players, board, playerNames, pot, callAmt });
@@ -1047,18 +1236,19 @@ export default function App() {
     setSaveError(null);
     const scenario = encodeScenario({ players, board, playerNames, pot, callAmt });
     pendingFavorite.current = scenario;
+    rowRef.current = { ...historyRow(rowRef.current, { players, board, scenario }), fixed: true };
     try {
-      const r = await fetch('/api/searches', {
+      const r = await writeHand('/api/searches', {
         method: 'POST',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          id: rowRef.current.id,
           name: name || null,
           players,
           board,
           playerNames,
           scenario,
-          odds: results.perPlayer || {},
+          odds: stale ? {} : results.perPlayer,
           favorite: true,
         }),
       });
@@ -1068,7 +1258,7 @@ export default function App() {
       noteLimit(response);
       if (response?.limit?.atCap) invalidateStatsHands();
       setFavorite({ scenario, id: response?.search?.id });
-      flashNotice('Hand saved to favorites');
+      flashImport('Hand saved to favorites');
       refreshPlan();
       // Mark as already-committed so the boundary auto-save won't duplicate it.
       lastSavedScenarioRef.current = scenario;
@@ -1097,52 +1287,69 @@ export default function App() {
       playerNames,
       pot,
       callAmt,
-      odds: results.perPlayer || {},
+      odds: stale ? {} : results.perPlayer,
       scenario: encodeScenario({ players, board, playerNames, pot, callAmt }),
     };
-  }, [results, players, board, playerNames, pot, callAmt, validBoard]);
+  }, [results, stale, players, board, playerNames, pot, callAmt, validBoard]);
 
   // ── Commit the current hand to history (once per distinct hand) ──
   // Called at hand boundaries; deduped so the same spot isn't saved twice.
   const commitToHistory = useCallback((useBeacon = false) => {
     if (!user || overCap || resetting.current || accountId !== previousOwner.current) return;
-    const snap = currentSnapshotRef.current;
+    const send = snap => {
+      const body = JSON.stringify({
+        account: user.id, // a beacon has no headers
+        id: snap.id,
+        name: null,
+        players: snap.players,
+        board: snap.board,
+        playerNames: snap.playerNames,
+        scenario: snap.scenario,
+        odds: snap.odds,
+      });
+      if (useBeacon && navigator.sendBeacon?.('/api/searches', new Blob([body], { type: 'application/json' }))) return;
+      writeHand('/api/searches', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        keepalive: true,
+      }).then(async r => {
+        const data = await safeJson(r);
+        if (accountId !== previousOwner.current) return;
+        if (!r.ok) throw Object.assign(new Error(data?.error), { full: data?.code === 'history_full' });
+        fullShownRef.current = false;
+        if (data?.limit?.atCap) invalidateStatsHands();
+        noteLimit(data);
+        refreshPlan();
+      }).catch(e => {
+        if (accountId !== previousOwner.current) return;
+        if (lastSavedScenarioRef.current === snap.scenario) lastSavedScenarioRef.current = null;
+        // Keep a hand that left the table. The next save covers one that was only edited.
+        if (!snap.old && snap.players.some((p, i) => p && p !== currentSnapshotRef.current?.players[i])) unsavedRef.current = snap;
+        // A full library turns every calculator hand away. Say so once, while the tab is in view.
+        if (e.full && (fullShownRef.current || document.hidden)) return;
+        fullShownRef.current = !!e.full;
+        flashNotice(e.message || 'Could not save hand.');
+      });
+    };
+    const snap = currentSnapshotRef.current, unsaved = unsavedRef.current;
+    unsavedRef.current = null;
+    if (unsaved && unsaved.scenario !== snap?.scenario) send(unsaved);
     if (!snap || snap.scenario === pendingFavorite.current || snap.scenario === lastSavedScenarioRef.current) return;
     lastSavedScenarioRef.current = snap.scenario;
-    const body = JSON.stringify({
-      name: null,
-      players: snap.players,
-      board: snap.board,
-      playerNames: snap.playerNames,
-      scenario: snap.scenario,
-      odds: snap.odds,
-    });
-    if (useBeacon && navigator.sendBeacon?.('/api/searches', new Blob([body], { type: 'application/json' }))) return;
-    fetch('/api/searches', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body,
-      keepalive: true,
-    }).then(async r => {
-      const data = await safeJson(r);
-      if (accountId !== previousOwner.current) return;
-      if (!r.ok) throw new Error(data?.error);
-      if (data?.limit?.atCap) invalidateStatsHands();
-      noteLimit(data);
-      refreshPlan();
-    }).catch(e => {
-      if (accountId !== previousOwner.current) return;
-      if (lastSavedScenarioRef.current === snap.scenario) lastSavedScenarioRef.current = null;
-      flashNotice(e.message || 'Could not save hand.');
-    });
-  }, [user, overCap, accountId, refreshPlan, flashNotice]);
+    const row = rowRef.current = historyRow(rowRef.current, snap);
+    // Never send the previous state of this hand again. It would replace this one.
+    if (row.sent) row.sent.old = true;
+    row.sent = { ...snap, id: row.id };
+    send(row.sent);
+  }, [user, overCap, accountId, refreshPlan, flashNotice, writeHand]);
 
   // ── Commit on page exit (tab close / navigate away / backgrounded) ──
   useEffect(() => {
     if (!user) return;
     const onHide = () => commitToHistory(true);
-    const onVis = () => { if (document.visibilityState === 'hidden') commitToHistory(true); };
+    // A hidden tab usually comes back, so use fetch: a beacon never says that the save failed.
+    const onVis = () => { if (document.visibilityState === 'hidden') commitToHistory(); };
     window.addEventListener('pagehide', onHide);
     document.addEventListener('visibilitychange', onVis);
     return () => {
@@ -1150,6 +1357,24 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [user, commitToHistory]);
+
+  // Save the hand on the table while the session still exists. The server refuses it
+  // after the sign-out, so wait for the answer, but no longer than two seconds.
+  const [signingOut, setSigningOut] = useState(false);
+  const busyOut = useRef(false);
+  async function leaveAccount() {
+    if (busyOut.current) return;
+    busyOut.current = true;
+    setSigningOut(true);
+    try {
+      commitToHistory();
+      await Promise.race([handWrites.current, new Promise(resolve => setTimeout(resolve, 2000))]);
+      await signOut();
+    } finally {
+      busyOut.current = false;
+      setSigningOut(false);
+    }
+  }
 
   function sampleSpot() {
     if (hasEntry) return;
@@ -1176,14 +1401,14 @@ export default function App() {
     <UserChip
       user={user}
       plan={billingOn ? plan : null}
-      onSignOut={signOut}
+      onSignOut={leaveAccount}
       onOpenHistory={openHistory}
       onSettings={() => setView('account')}
       onOpenShare={ctx === 'calc' ? openShare : undefined}
       onOpenUpload={openUpload}
       onUpgrade={billingOn ? () => setView('plans') : undefined}
       onOpenStats={() => { setShowHistory(false); setView('stats'); }}
-      onManage={billingOn && !user.isFixture ? async () => { const res = await openPortal(); if (res && res.error) flashNotice(res.error); } : undefined}
+      onManage={billingOn && !user.isFixture ? async () => { const res = await toStripe(openPortal); if (res && res.error) flashNotice(res.error); } : undefined}
     />
   ) : accountPending ? <span className="user-chip-pending" aria-hidden="true" /> : signInEl;
   const themeToggleEl = (
@@ -1213,8 +1438,9 @@ export default function App() {
         setView('review');
       }} onChange={change => {
         if (previousOwner.current !== accountId) return;
-        if (temporary?.receipt?.session?.id === change.id || temporary?.session.id === change.id) {
-          if (change.op === 'rename') temporary.rename(change.label);
+        const own = temporary?.receipt?.session?.id === change.id || temporary?.session.id === change.id;
+        if (own || temporary?.receipt?.sessions?.some(s => s.id === change.id)) {
+          if (change.op === 'rename') own && temporary.rename(change.label);
           else {
             discardTemporaryPractice();
             closeReview();
@@ -1222,7 +1448,7 @@ export default function App() {
         }
         playerCache.current = savedImports.current = null;
         invalidateStatsHands();
-        refreshHistory();
+        refreshHistory(true);
         refreshPlan();
       }}/>}
       onImport={openUpload}
@@ -1240,9 +1466,14 @@ export default function App() {
       hasMore={!!historyCursor}
       loadingMore={historyLoadingMore}
       onLoadMore={loadMoreHistory}
+      onRetry={() => refreshHistory()}
+      starredLoading={starredLoading}
+      starredFailed={starredFailed}
       onNeedStarred={loadStarredHistory}
-      links={billingOn && (isPro || (links && links.length > 0)) ? links || [] : undefined}
+      links={billingOn && (isPro || linksError || (links && links.length > 0)) ? links || [] : undefined}
       linksLoading={linksLoading}
+      linksError={linksError}
+      onRetryLinks={refreshLinks}
       linkUrl={shortLinkUrl}
       onOpenLink={openLink}
       onDeleteLink={deleteLink}
@@ -1258,10 +1489,18 @@ export default function App() {
       <ShareModal open={showShare} onClose={() => setShowShare(false)} url={shareUrl} short={shareShort} />
       {replaceReview && <ConfirmDialog title="Start a new import?" action="Continue to import"
         onCancel={() => { practiceImport.current = false; setReplaceReview(false); }}
-        onConfirm={() => { setReplaceReview(false); setUploadOpen(true); }}>
-        Opening another hand history will replace this review. Unsaved hands and flags will be lost.
+        onConfirm={() => { setReplaceReview(false); setUploadOpen(replaceReview); }}>
+        Opening another hand history will replace this review.
+        {unsavedHands && ' Unsaved hands and flags will be lost.'}
+        {temporary?.missing && ' Not saved yet: ' + temporary.missing + '.'}
+        {practising && ' Your current practice set will end.'}
       </ConfirmDialog>}
-      {uploadOpen && <UploadModal open account={accountId} onClose={() => { practiceImport.current = false; setUploadOpen(false); }} onScreen={onScreen}
+      {leaving && <ConfirmDialog title="Continue to Stripe?" action="Continue without saving"
+        onCancel={() => { setLeaving(null); leaving.done({ ok: false }); }}
+        onConfirm={() => { setLeaving(null); leaving.done(leaving.open()); }}>
+        Billing opens in this tab. You will lose {leaving.lost}. Cancel to save or finish first.
+      </ConfirmDialog>}
+      {uploadOpen && <UploadModal open file={uploadOpen === true ? null : uploadOpen} account={accountId} onClose={() => { practiceImport.current = false; setUploadOpen(false); }} onScreen={onScreen}
         replacing={temporary && temporary.stored.size < temporary.scan.rows.length} />}
       <UpgradePrompt
         open={limitPrompt}
@@ -1272,45 +1511,50 @@ export default function App() {
         onCompare={() => { setLimitPrompt(false); setView('plans'); }}
         onUpgrade={upgradeNow}
       />
-      {(sharedToast || importToast || noticeToast) && (
+      {signingOut ? <div className="shared-toast pending" role="status">Signing out…</div> : sharedToast || importToast || noticeToast ? (
         <div className="shared-toast" role="status">
-          {noticeToast && !noticeToast.startsWith('Hand saved') ? <CircleAlert size={15}/> : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          {noticeToast ? <CircleAlert size={15}/> : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M20 6L9 17l-5-5" />
           </svg>}
           {noticeToast || importToast || 'Loaded shared scenario'}
         </div>
-      )}
+      ) : openingHand && <div className="shared-toast pending" role="status">Opening hand…</div>}
     </>
   );
 
+  // Used inside App, so an unsaved import survives a page that didn't load.
+  const pageError = { page: view, header, text: 'This page didn’t load. Reload PokerLab to try again.' +
+    (!unsavedHands && !temporary?.missing ? '' : view === 'review' ? ' You’ll need to import your file again.'
+      : ' Save your open session under Analytics → Review first.') };
   if (view === 'replayer') return <>
-    <ReplayerView header={header} draftRef={reviewOrigin === view ? reviewTool : replayDraft} onImport={openUpload}
+    <ErrorBoundary {...pageError}><ReplayerView key={restored} header={header} draftRef={reviewOrigin === view && !ownHand ? reviewTool : replayDraft} onImport={openUpload}
+      ownDraft={replayDraft} onNew={() => setOwnHand(true)}
       initialHand={reviewOrigin === view ? null : replayHand} onExit={backFromTool} onSaveToHistory={saveReplayToHistory}
-      onSetFavorite={toggleFavorite} shareShort={shareShort}/>
+      onSetFavorite={toggleFavorite} shareShort={shareShort}/></ErrorBoundary>
     {sharedOverlays}
   </>;
   if (view === 'solver') return <>
-    <SolverView header={header} draftRef={reviewOrigin === view ? reviewTool : solverDraft} onExit={backFromTool} theme={theme}/>
+    <ErrorBoundary {...pageError}><SolverView key={restored} header={header} draftRef={reviewOrigin === view ? reviewTool : solverDraft} onExit={backFromTool} theme={theme}/></ErrorBoundary>
     {sharedOverlays}
   </>;
   if (view === 'stats' && user) return <>
-    <StatsView header={header} user={user} plan={plan} onImport={openUpload} onUpgrade={() => setView('plans')} onOpenHand={openSavedHand}
-      onNavigate={navigate} onReview={openReview}/>
+    <ErrorBoundary {...pageError}><StatsView header={header} user={user} plan={plan} onImport={openUpload} onUpgrade={() => setView('plans')} onOpenHand={openSavedHand}
+      onNavigate={navigate} onReview={openReview}/></ErrorBoundary>
     {sharedOverlays}
   </>;
   if (view === 'bankroll' && user) return <>
-    <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading bankroll…</div></>}>
-      <BankrollView key={accountId} header={header} pro={isPro} draft={ledgerDraft}
+    <ErrorBoundary {...pageError}><React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading bankroll…</div></>}>
+      <BankrollView key={accountId} header={header} pro={isPro} draft={ledgerDraft} formRef={ledgerForm}
         clearDraft={() => setLedgerDraft(current => current === ledgerDraft ? null : current)}
         navigate={navigate} onImport={openUpload} temporary={temporary} onReview={session => {
           setReviewSelection({ session, section: 'report', saved: session !== temporary?.session.id });
           setView('review');
         }}/>
-    </React.Suspense>
+    </React.Suspense></ErrorBoundary>
     {sharedOverlays}
   </>;
   if (coachingViews.includes(view) && user) return <>
-    <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading analytics…</div></>}>
+    <ErrorBoundary {...pageError}><React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading analytics…</div></>}>
       <CoachingView playerCache={playerCache} key={accountId} header={header} view={view} account={accountId} pro={isPro} temporary={temporary}
         selection={coaching} update={setCoaching} navigate={navigate} onImport={openUpload} savedImports={savedImports}
         onReplay={(row, frame) => reviewInTool('replayer', {
@@ -1318,55 +1562,57 @@ export default function App() {
         })}
         onSolver={draft => reviewInTool('solver', draft)}
         onPractice={showPractice} trainingActive={!!training.run}/>
-    </React.Suspense>
+    </React.Suspense></ErrorBoundary>
     {sharedOverlays}
   </>;
   if (view === 'training' && user) return <>
-    <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading training…</div></>}>
-      <TrainingView key={accountId} header={header} account={accountId} isPro={isPro} navigate={navigate}
+    <ErrorBoundary {...pageError}><React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading training…</div></>}>
+      <TrainingView key={accountId} header={header} account={accountId} isPro={isPro} refreshPlan={refreshPlan} navigate={navigate}
         workspace={training} update={setTraining} temporary={temporary} savedImports={savedImports}
         onImport={() => { if (!temporary?.progress) practiceImport.current = true; openUpload(); }}
         onSolver={draft => reviewInTool('solver', draft)}/>
-    </React.Suspense>
+    </React.Suspense></ErrorBoundary>
     {sharedOverlays}
   </>;
   if (view === 'review' && user) return <>
-    <React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading review…</div></>}>
+    <ErrorBoundary {...pageError}><React.Suspense fallback={<>{header}<div className="demo-loader" role="status">Loading review…</div></>}>
       <ReviewView playerCache={playerCache} header={header} account={accountId} onPractice={startPractice} trainingActive={!!training.run}
         onTarget={showPractice}
-        temporary={temporary && { ...temporary, close: () => { discardTemporaryPractice(); closeReview(); } }}
+        temporary={temporary && { ...temporary, practising, close: () => { discardTemporaryPractice(); closeReview(); } }}
         isPro={isPro} selection={reviewSelection} select={setReviewSelection}
+        onChooseSeat={chooseSeat}
         onImport={openUpload} navigate={navigate} onReplay={replayDecision} onSolver={draft => reviewInTool('solver', draft)}/>
-    </React.Suspense>
+    </React.Suspense></ErrorBoundary>
     {sharedOverlays}
   </>;
   if (view !== 'calc') {
     let page;
     if (view === 'home') page = <Home navigate={navigate} onSample={hasEntry ? null : sampleSpot}/>;
     else if (view === 'plans') page = <PlansView header={header} user={user} plan={plan} onNavigate={navigate}
-      onGetPro={startCheckout} onCreateAccount={() => signIn({ mode: 'signup' })} onManage={openPortal}
+      onGetPro={period => toStripe(() => startCheckout(period))} onCreateAccount={() => signIn({ mode: 'signup' })} onManage={() => toStripe(openPortal)}
       interval={interval || plan.interval || 'year'} onInterval={setIntervalChoice}/>;
     else if (view === 'demo') page = <DemoPage navigate={navigate}/>;
     else if (!user && ['stats','review','training','library','account', ...coachingViews].includes(view)) page = authLoading ? <div className="demo-loader">Loading…</div> : <AccessPage view={view} signIn={signIn} navigate={navigate}/>;
     else if (view === 'library') page = <main className="site-width library-page">{historyPanel(true)}</main>;
     else if (view === 'account') page = <Account key={accountRevision} user={user} plan={plan} navigate={navigate}
       onReset={submitReset} saving={saving || !!temporary?.progress || temporary?.sync?.done != null}
-      manage={async () => { const r = await openPortal(); if (r?.error) flashNotice(r.error); }}
-      signOut={signOut} theme={theme} toggle={() => setTheme(theme === 'dark' ? 'light' : 'dark')}/>;
+      manage={async () => { const r = await toStripe(openPortal); if (r?.error) flashNotice(r.error); }}
+      signOut={leaveAccount} theme={theme} toggle={() => setTheme(theme === 'dark' ? 'light' : 'dark')}/>;
     else page = <Information view={view} navigate={navigate}/>;
-    return <>{view !== 'plans' && header}{page}<Footer navigate={navigate}/>{sharedOverlays}</>;
+    return <>{view !== 'plans' && header}<ErrorBoundary {...pageError} header={view === 'plans' && header}>{page}</ErrorBoundary><Footer navigate={navigate}/>{sharedOverlays}</>;
   }
   return (
-    <div className="app calculator">
+    <div className={'app calculator' + (stale ? ' equity-stale' : '')}>
       {header}
+      <ErrorBoundary {...pageError} header={null}>
       <div className="calc-tools">
         <h1>Equity calculator</h1>
-        {calculating && <span className="status-bar">{results.sims.toLocaleString()} simulations</span>}
+        {calculating && <span className="status-bar">{(stale ? 0 : results.sims).toLocaleString()} simulations</span>}
         <div className="calc-actions">
           {hasEntry ? <button className="btn btn-ghost" onClick={clearAll}><RotateCcw size={14}/>Clear all</button> :
             <button className="btn btn-ghost" onClick={sampleSpot}>Try sample hand</button>}
           {hasEntry && <button className="btn btn-ghost" aria-label="Share this hand" onClick={openShare}><Share2 size={15}/></button>}
-          {user && <button className="btn" onClick={saveHand} disabled={!canFavorite} title={canFavorite || alreadyFavorite ? undefined : 'Deal two hands and complete the current street first'}><Bookmark size={15} fill={alreadyFavorite ? 'currentColor' : 'none'}/>{saving ? 'Saving…' : alreadyFavorite ? 'Favorited' : 'Favorite'}</button>}
+          {(user || accountPending) && <button className="btn" onClick={saveHand} disabled={!user || !canFavorite} title={canFavorite || alreadyFavorite ? undefined : 'Deal two hands and complete the current street first'}><Bookmark size={15} fill={alreadyFavorite ? 'currentColor' : 'none'}/>{saving ? 'Saving…' : alreadyFavorite ? 'Favorited' : 'Favorite'}</button>}
         </div>
       </div>
 
@@ -1417,6 +1663,7 @@ export default function App() {
         players={players}
         playerNames={playerNames}
         results={results}
+        tooFewDeals={results.tooFewDeals && !stale}
         boardLen={board.length}
         validBoard={validBoard}
         pot={pot} setPot={setPot}
@@ -1438,7 +1685,7 @@ export default function App() {
         />
       )}
       {boardDeal && (
-        <div className="picker-overlay" onClick={(e) => { if (e.target === e.currentTarget) setBoardDeal(null); }}>
+        <Backdrop onClose={() => setBoardDeal(null)}>
           <CardPicker
             title={'Deal ' + boardDeal.street}
             usedCards={usedCards}
@@ -1449,7 +1696,7 @@ export default function App() {
             onClear={() => setBoardDeal(d => ({ ...d, selectedCards: [] }))}
             onClose={() => setBoardDeal(null)}
           />
-        </div>
+        </Backdrop>
       )}
 
       <SaveModal
@@ -1459,6 +1706,7 @@ export default function App() {
         onClose={() => setSaveModalOpen(false)}
         onSave={doSave}
       />
+      </ErrorBoundary>
       {sharedOverlays}
     </div>
   );
@@ -1479,8 +1727,8 @@ function SaveModal({ open, busy, error, onClose, onSave }) {
   if (!open) return null;
 
   return (
-    <div className="picker-overlay" onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
-      <div className="share-modal" role="dialog" aria-label="Save hand">
+    <Backdrop onClose={() => { if (!busy) onClose(); }}>
+      <PickerDialog className="share-modal" label="Save hand" onClose={() => { if (!busy) onClose(); }}>
         <div className="share-head">
           <div>
             <div className="auth-title">Favorite hand</div>
@@ -1502,7 +1750,7 @@ function SaveModal({ open, busy, error, onClose, onSave }) {
             placeholder="Name (optional)"
             maxLength={80}
           />
-          {error && <div style={{ color: 'var(--red)', fontSize: 12 }}>{error}</div>}
+          {error && <div role="alert" style={{ color: 'var(--red)', fontSize: 12 }}>{error}</div>}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
             <button type="submit" className="btn btn-primary" disabled={busy}>
@@ -1510,8 +1758,8 @@ function SaveModal({ open, busy, error, onClose, onSave }) {
             </button>
           </div>
         </form>
-      </div>
-    </div>
+      </PickerDialog>
+    </Backdrop>
   );
 }
 
@@ -1536,6 +1784,12 @@ function UserChip({ user, plan, onSettings, onSignOut, onOpenHistory, onOpenShar
       document.removeEventListener('keydown', onEscape);
     };
   }, [open]);
+  // The menu item is gone when a dialog closes, so leave the focus on the chip.
+  function openDialog(show) {
+    setOpen(false);
+    ref.current.querySelector('button').focus();
+    show();
+  }
   const initial = (user.name || user.email || '?')[0].toUpperCase();
   const isPro = !!plan && plan.plan === 'pro';
   const avatar = user.image
@@ -1555,17 +1809,17 @@ function UserChip({ user, plan, onSettings, onSignOut, onOpenHistory, onOpenShar
               <span>{user.name || 'Account'}</span>
               {isPro && <span className="pro-badge">PRO</span>}
             </div>
-            <div className="user-menu-email">{user.email}</div>
+            {user.email !== user.name && <div className="user-menu-email">{user.email}</div>}
             {plan && (
               <div className="user-menu-plan">
                 {user.isFixture ? 'Local Pro · Billing disabled' : isPro
-                  ? `Pro plan · ${plan.interval === 'year' ? 'annual' : 'monthly'}`
+                  ? ['Pro plan', { month: 'monthly', year: 'annual' }[plan.interval], proEnd(plan) && 'until ' + proEnd(plan)].filter(Boolean).join(' · ')
                   : `Free plan · ${plan.saved} of ${plan.saveCap} hands saved`}
               </div>
             )}
           </div>
           {onOpenUpload && (
-            <button className="user-menu-item" onClick={() => { setOpen(false); onOpenUpload(); }}>
+            <button className="user-menu-item" onClick={() => openDialog(onOpenUpload)}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M12 16V4" /><path d="M7 9l5-5 5 5" /><path d="M5 16v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2" />
               </svg>
@@ -1573,7 +1827,7 @@ function UserChip({ user, plan, onSettings, onSignOut, onOpenHistory, onOpenShar
             </button>
           )}
           {onOpenHistory && (
-            <button className="user-menu-item" onClick={() => { setOpen(false); onOpenHistory(); }}>
+            <button className="user-menu-item" onClick={() => openDialog(onOpenHistory)}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" />
               </svg>
@@ -1589,7 +1843,7 @@ function UserChip({ user, plan, onSettings, onSignOut, onOpenHistory, onOpenShar
             </button>
           )}
           {onOpenShare && (
-            <button className="user-menu-item" onClick={() => { setOpen(false); onOpenShare(); }}>
+            <button className="user-menu-item" onClick={() => openDialog(onOpenShare)}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
                 <path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" />
@@ -1605,7 +1859,7 @@ function UserChip({ user, plan, onSettings, onSignOut, onOpenHistory, onOpenShar
               Upgrade to Pro
             </button>
           )}
-          {onManage && isPro && (
+          {onManage && (isPro || plan?.hasCustomer) && (
             <button className="user-menu-item" onClick={() => { setOpen(false); onManage(); }}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                 <rect x="2" y="5" width="20" height="14" rx="2" /><path d="M2 10h20" />
@@ -1626,13 +1880,18 @@ function UserChip({ user, plan, onSettings, onSignOut, onOpenHistory, onOpenShar
   );
 }
 
+// A stored hand can come from another client or an edited link. Skip what
+// cannot be drawn, so that one row never takes the whole list with it.
+const drawable = cards => Array.isArray(cards) ? cards.filter(isCard) : [];
+const percent = result => Number.isFinite(result?.equity) ? result.equity : null;
+
 // ─── Map a Search row from /api/searches to a HistoryRow item ───
 function toHistoryItem(s) {
   // Replay rows map straight from the stored replay payload (no equity recompute).
   if (s.isReplay && s.replay) {
     const rep = s.replay;
     const seats = (rep.setup && rep.setup.seats) || [];
-    const repBoard = Array.isArray(rep.board) ? rep.board : [];
+    const repBoard = drawable(rep.board);
     const heroSeat = historyHero(rep);
     const nameOf = (i) => (seats[i] && (seats[i].name || seats[i].pos)) || `Player ${i + 1}`;
     return {
@@ -1644,36 +1903,38 @@ function toHistoryItem(s) {
       isReplay: true,
       replay: rep,
       scenario: null,
-      playerCount: seats.length,
+      playerCount: dealtCount(rep),
       boardLen: repBoard.length,
       boardPreview: repBoard.slice(0, 5),
-      heroCards: heroSeat >= 0 ? seats[heroSeat].cards : null,
+      heroCards: heroSeat >= 0 ? drawable(seats[heroSeat].cards) : null,
       heroLabel: null,
       heroName: heroSeat >= 0 ? nameOf(heroSeat) : null,
       heroEquity: null,
       topName: null,
       topEquity: null,
-      blindsLabel: rep.setup ? `${rep.setup.sb}/${rep.setup.bb}` : null,
+      blindsLabel: rep.setup ? blindsLabel(rep.setup) : null,
       actionCount: rep.actionCount ?? (Array.isArray(rep.actions) ? rep.actions.length : 0),
       starred: !!s.favorite,
     };
   }
 
-  const players = Array.isArray(s.players) ? s.players : [];
-  const board = Array.isArray(s.board) ? s.board : [];
+  const players = (Array.isArray(s.players) ? s.players : [])
+    .map(p => p?.kind === 'hand' ? { ...p, hand: drawable(p.hand) } : p);
+  const board = drawable(s.board);
   const odds = s.odds || {};
   const playerNames = Array.isArray(s.playerNames) ? s.playerNames : [];
 
   const activeIdx = players.map((p, i) => p ? i : -1).filter(i => i >= 0);
   const heroIdx = activeIdx.find(i => players[i] && players[i].kind === 'hand') ?? activeIdx[0] ?? 0;
   const hero = players[heroIdx];
-  const heroEq = odds[heroIdx];
+  const heroEq = percent(odds[heroIdx]);
+  const rangeSize = hero?.kind === 'range' ? hero.rangeCount ?? hero.range?.length ?? 0 : null;
 
   let topIdx = activeIdx[0] ?? 0;
   let topEq = -1;
   activeIdx.forEach(i => {
-    const e = odds[i];
-    if (e && e.equity > topEq) { topEq = e.equity; topIdx = i; }
+    const e = percent(odds[i]) ?? -1;
+    if (e > topEq) { topEq = e; topIdx = i; }
   });
 
   const nameOf = (i) => playerNames[i] || `Player ${i + 1}`;
@@ -1692,9 +1953,9 @@ function toHistoryItem(s) {
     boardLen: board.length,
     boardPreview: board.slice(0, 5),
     heroCards: hero && hero.kind === 'hand' ? hero.hand : null,
-    heroLabel: hero && hero.kind === 'range' ? `${hero.rangeCount ?? hero.range?.length ?? 0} combos` : null,
+    heroLabel: rangeSize == null ? null : rangeSize + (rangeSize === 1 ? ' hand' : ' hands'),
     heroName: nameOf(heroIdx),
-    heroEquity: heroEq ? heroEq.equity : null,
+    heroEquity: heroEq,
     topName: nameOf(topIdx),
     topEquity: topEq >= 0 ? topEq : null,
     starred: !!s.favorite,
@@ -1710,7 +1971,8 @@ function StageScaler({ children }) {
   const ref = useRef(null);
   const [scale, setScale] = useState(1);
   const [compact, setCompact] = useState(false);
-  useEffect(() => {
+  // measure before the first paint, or the full-size table flashes
+  React.useLayoutEffect(() => {
     function update() {
       const el = ref.current;
       if (!el) return;
@@ -1753,6 +2015,7 @@ function StageScaler({ children }) {
 }
 
 function SeatPickerModal({ picker, setPicker, usedCards, existingPlayer, onCancel, onCommitHand, onCommitRange }) {
+  const painted = useRef(null);
   function setMode(m) { setPicker(p => ({ ...p, mode: m })); }
   function pickHandCard(c) {
     setPicker(p => {
@@ -1773,7 +2036,7 @@ function SeatPickerModal({ picker, setPicker, usedCards, existingPlayer, onCance
   const usedForPicker = usedCards.filter(c => !ownSet.has(c.v + c.s));
 
   return (
-    <div className="picker-overlay" onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
+    <Backdrop onClose={onCancel}>
       <PickerDialog label={`Player ${picker.seat + 1}`} onClose={onCancel} style={{ width: 760 }}>
         <div className="picker-head">
           <div>
@@ -1785,8 +2048,8 @@ function SeatPickerModal({ picker, setPicker, usedCards, existingPlayer, onCance
             </div>
           </div>
           <div className="picker-mode">
-            <button className={'picker-tab ' + (picker.mode === 'hand' ? 'active' : '')} onClick={() => setMode('hand')}>Hand</button>
-            <button className={'picker-tab ' + (picker.mode === 'range' ? 'active' : '')} onClick={() => setMode('range')}>Range</button>
+            <button aria-pressed={picker.mode === 'hand'} className={'picker-tab ' + (picker.mode === 'hand' ? 'active' : '')} onClick={() => setMode('hand')}>Hand</button>
+            <button aria-pressed={picker.mode === 'range'} className={'picker-tab ' + (picker.mode === 'range' ? 'active' : '')} onClick={() => setMode('range')}>Range</button>
           </div>
         </div>
 
@@ -1817,16 +2080,17 @@ function SeatPickerModal({ picker, setPicker, usedCards, existingPlayer, onCance
         ) : (
           <RangePicker
             initial={picker.initialRange}
+            draftRef={painted}
             onCancel={onCancel}
             onSave={onCommitRange}
           />
         )}
       </PickerDialog>
-    </div>
+    </Backdrop>
   );
 }
 
-function ResultsPanel({ players, playerNames, results, boardLen, validBoard, pot, setPot, callAmt, setCallAmt, potOddsPct, mdfPct, oddsMode, setOddsMode }) {
+function ResultsPanel({ players, playerNames, results, tooFewDeals, boardLen, validBoard, pot, setPot, callAmt, setCallAmt, potOddsPct, mdfPct, oddsMode, setOddsMode }) {
   const active = players.map((p, i) => ({ p, i })).filter(x => x.p);
   const nameOf = (i) => (playerNames && playerNames[i]) || `Player ${i + 1}`;
   const haveResults = Object.keys(results.perPlayer).length > 0;
@@ -1835,7 +2099,7 @@ function ResultsPanel({ players, playerNames, results, boardLen, validBoard, pot
     if (!p) return null;
     if (p.kind === 'hand') return p.hand.map(c => (c.v === 'T' ? '10' : c.v) + SUIT_GLYPH[c.s]).join(' ');
     // phones drop the prefix so the row fits
-    if (p.kind === 'range') return <><span className="holding-pre">Range · </span>{p.range.length} hands</>;
+    if (p.kind === 'range') return <><span className="holding-pre">Range · </span>{p.range.length} {p.range.length === 1 ? 'hand' : 'hands'}</>;
   }
 
   return (
@@ -1846,11 +2110,13 @@ function ResultsPanel({ players, playerNames, results, boardLen, validBoard, pot
           <div className="results-meta">
             {!validBoard
               ? `board needs 0, 3, 4, or 5 cards · currently ${boardLen}`
-              : haveResults && oddsMode === 'potOdds' && potOddsPct != null
-                ? `pot odds threshold: ${potOddsPct.toFixed(1)}%`
-                : haveResults && oddsMode === 'mdf' && mdfPct != null
-                  ? `min defense frequency: ${mdfPct.toFixed(1)}%`
-                  : ''}
+              : tooFewDeals
+                ? 'too few deals found for these hands, ranges and board'
+                : haveResults && oddsMode === 'potOdds' && potOddsPct != null
+                  ? `pot odds threshold: ${potOddsPct.toFixed(1)}%`
+                  : haveResults && oddsMode === 'mdf' && mdfPct != null
+                    ? `min defense frequency: ${mdfPct.toFixed(1)}%`
+                    : ''}
           </div>
         </div>
         {active.length < 2 ? (
@@ -1901,19 +2167,19 @@ function ResultsPanel({ players, playerNames, results, boardLen, validBoard, pot
       <div className={"pot-odds" + ((oddsMode === 'mdf' ? mdfPct : potOddsPct) == null ? ' pot-odds-empty' : '')}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <h4>{oddsMode === 'mdf' ? 'MDF' : 'Pot Odds'}</h4>
-          <div className="odds-toggle" role="tablist">
-            <button type="button" className={'odds-toggle-btn ' + (oddsMode === 'potOdds' ? 'active' : '')} onClick={() => setOddsMode('potOdds')}>Pot Odds</button>
-            <button type="button" className={'odds-toggle-btn ' + (oddsMode === 'mdf' ? 'active' : '')} onClick={() => setOddsMode('mdf')}>MDF</button>
+          <div className="odds-toggle">
+            <button type="button" aria-pressed={oddsMode === 'potOdds'} className={'odds-toggle-btn ' + (oddsMode === 'potOdds' ? 'active' : '')} onClick={() => setOddsMode('potOdds')}>Pot Odds</button>
+            <button type="button" aria-pressed={oddsMode === 'mdf'} className={'odds-toggle-btn ' + (oddsMode === 'mdf' ? 'active' : '')} onClick={() => setOddsMode('mdf')}>MDF</button>
           </div>
         </div>
         <div className="pot-input-row">
           <div className="pot-input-wrap">
             <label htmlFor="pot-size">Pot (before bet)</label>
-            <input id="pot-size" className="pot-input" type="number" min="0" placeholder="0" value={pot} onChange={e => setPot(e.target.value)} />
+            <input id="pot-size" className="pot-input" type="number" min="0" step={stepFor(pot)} placeholder="0" value={pot} onChange={e => setPot(e.target.value)} />
           </div>
           <div className="pot-input-wrap">
             <label htmlFor="call-size">{oddsMode === 'mdf' ? 'Bet' : 'To call'}</label>
-            <input id="call-size" className="pot-input" type="number" min="0" placeholder="0" value={callAmt} onChange={e => setCallAmt(e.target.value)} />
+            <input id="call-size" className="pot-input" type="number" min="0" step={stepFor(callAmt)} placeholder="0" value={callAmt} onChange={e => setCallAmt(e.target.value)} />
           </div>
         </div>
         {oddsMode === 'mdf' ? (
@@ -1935,7 +2201,7 @@ function ResultsPanel({ players, playerNames, results, boardLen, validBoard, pot
             <div style={{ fontSize: 10.5, color: 'var(--text-faint)', lineHeight: 1.5, letterSpacing: 0.01, marginTop: 4 }}>
               {mdfPct == null
                 ? ''
-                : 'Defend at least this share of your continuing range to remain unexploitable to bluffs.'}
+                : 'Defend at least this share of the range facing the bet so that bluffs do not profit automatically.'}
             </div>
           </>
         ) : (
@@ -1950,7 +2216,7 @@ function ResultsPanel({ players, playerNames, results, boardLen, validBoard, pot
                 <span className="val" style={{ fontSize: 13 }}>
                   {potOddsPct == null
                     ? 'N/A'
-                    : <>{callAmt}<span style={{ color: 'var(--text-dim)', margin: '0 4px' }}>to win</span>{(parseFloat(pot) || 0) + (parseFloat(callAmt) || 0)}</>}
+                    : <>{callAmt}<span style={{ color: 'var(--text-dim)', margin: '0 4px' }}>to win</span>{Number((parseFloat(pot) + parseFloat(callAmt)).toFixed(6))}</>}
                 </span>
               </div>
             </div>

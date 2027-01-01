@@ -39,13 +39,14 @@ function available(key, known) {
 // unblocked pocket pair. Accumulating counts also keeps split pots exact.
 export function exactRangeEquity(hand, keys, board, limit = Infinity) {
   const known = new Set(hand.concat(board).map(cardToId));
-  const groups = [];
+  const groups = [], hands = [];
   const stats = { wins: 0, ties: 0, total: 0 };
   for (const key of new Set(keys)) {
     const pairs = available(key, known);
     if (!pairs.length) continue;
     for (const pair of pairs) {
-      const { wins, ties, total } = exactEquity(hand, pair, board);
+      const { wins, ties, total, equity } = exactEquity(hand, pair, board);
+      hands.push(equity);
       stats.wins += wins;
       stats.ties += ties;
       stats.total += total;
@@ -54,7 +55,7 @@ export function exactRangeEquity(hand, keys, board, limit = Infinity) {
     if (groups.length === limit) break;
   }
   if (!groups.length) throw new Error('No legal opponent combinations');
-  return { ...stats, groups, equity: share(stats) };
+  return { ...stats, groups, hands, equity: share(stats) };
 }
 
 export function riverShare(hand, board, keys) {
@@ -115,13 +116,14 @@ export function percentage(value, difficulty, detail) {
 }
 
 export function sizingTask({ plan, fraction, note, street }, stack, pot, difficulty) {
-  let prompt, amount, detail;
+  let prompt, amount, exact, detail;
   if (plan === 'plan') {
     const next = street === 'flop' ? 'turn' : 'river';
     // Keep a legal bet available even with only five big blinds behind.
     const ratio = Math.min(fraction, Math.floor((stack - 1) * 100 / (pot + 2)) / 100);
     prompt = 'Size a bet so a call leaves a ' + Math.round(ratio * 100) + '% pot shove on the ' + next + '.';
-    amount = round((stack - ratio * pot) / (1 + 2 * ratio));
+    exact = (stack - ratio * pot) / (1 + 2 * ratio);
+    amount = round(exact);
     detail = 'After a call the stack is ' + round(stack - amount) + ' bb and the pot is ' +
       round(pot + 2 * amount) + ' bb. Dividing gives about ' +
       round(100 * (stack - amount) / (pot + 2 * amount)) + '% of the pot.';
@@ -139,5 +141,5 @@ export function sizingTask({ plan, fraction, note, street }, stack, pot, difficu
   }
   const tolerance = plan === 'plan' ? ({ basic: .05, intermediate: .025, advanced: 0 }[difficulty] * amount) : 0;
   const target = 'Bet ' + amount + ' bb';
-  return { prompt, solution: { category: 'math', value: 'bet', size: amount, tolerance, target, detail: detail + ' ' + note } };
+  return { prompt, solution: { category: 'math', value: 'bet', size: amount, exact, tolerance, target, detail: detail + ' ' + note } };
 }

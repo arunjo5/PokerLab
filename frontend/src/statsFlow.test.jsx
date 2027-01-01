@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import App from './App.jsx';
 import { AuthProvider } from './AuthContext.jsx';
@@ -41,10 +41,10 @@ const callsTo = (substr, method) =>
 const proStatus = ok({ plan: 'pro', interval: 'year', saveCap: 25, saved: 0, billingEnabled: true });
 // a fresh identity per test: StatsView caches its hands per user for the module's lifetime
 let seq = 0;
-const nextUser = () => ({ name: 'Arun', email: `a${++seq}@b.c` });
+const nextUser = () => ({ name: 'user_test01', email: `a${++seq}@b.c` });
 
 const renderApp = () => render(<AuthProvider><App /></AuthProvider>);
-const findChip = () => screen.findByRole('button', { name: /Arun/ });
+const findChip = () => screen.findByRole('button', { name: /user_test01/ });
 const toastText = () => document.querySelector('.shared-toast')?.textContent;
 
 // ── PokerNow fixtures ──
@@ -164,7 +164,7 @@ describe('an import tags every hand with one session and its own stats', () => {
     const posts = await saveHands([1, 2], 'friday-cash.json');
 
     const sessions = posts.map(p => p.replay.session);
-    expect(sessions[0].id).toMatch(/^s[0-9a-z]+$/);
+    expect(sessions[0].id).toMatch(/^table-[0-9a-f]{64}$/); // nobody acts, so there is no report
     expect(sessions[1]).toEqual(sessions[0]); // one import, one session
     expect(sessions[0].label).toBe('friday-cash');
     expect(sessions[0].at).toBeNull();
@@ -176,6 +176,40 @@ describe('an import tags every hand with one session and its own stats', () => {
       expect(p.replay.stats).toMatchObject({ v: 3, hero: 0, pos: 'BTN', players: 2, bb: 100, cents: true, net: 100 });
       expect(p.replay.setup).toBeTruthy(); // the replay itself still rides along
     }
+  });
+
+  it('says that hands saved without a seat do not count and opens the same file again to choose one', async () => {
+    const log = pnAbLog([1, 2]);
+    delete log.playerId;
+    for (const hand of log.hands) hand.events = [
+      { payload: { type: 8, seat: 0, value: 250 } }, { payload: { type: 11, seat: 1 } }, { payload: { type: 10, seat: 0, value: 200 } },
+    ];
+    vi.stubGlobal('Worker', undefined);
+    mockFetch({
+      '/api/auth/session': ok({ user: nextUser() }),
+      '/api/billing/status': ok({ plan: 'free', saveCap: 25, saved: 0 }),
+      '/api/players': ok({ profiles: [] }),
+      '/api/searches': ok({ searches: [] }),
+    });
+    renderApp();
+    fireEvent.click(await findChip());
+    fireEvent.click(screen.getByRole('button', { name: 'Import hand history' }));
+    dropPnLog(screen.getByRole('dialog', { name: 'Import hand history' }), log);
+    fireEvent.click((await screen.findByText('All hands', { selector: '.upload-player-name' })).closest('button'));
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Review as' }));
+    fireEvent.click(screen.getByRole('option', { name: /alice/ }));
+    expect(await screen.findByText(/hands saved from this review won’t count in your stats/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save session' })).toBeNull();
+    // Nothing is lost by choosing the seat, unless a hand was flagged.
+    fireEvent.click(screen.getByRole('button', { name: 'Choose your seat' }));
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Import hand history' })).getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getAllByRole('button', { name: /^Flag / })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Choose your seat' }));
+    expect(screen.queryByRole('dialog', { name: 'Import hand history' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to import' }));
+    fireEvent.click((await screen.findByText('alice', { selector: '.upload-player-name' })).closest('button'));
+    expect(await screen.findByRole('button', { name: 'Save session' })).toBeEnabled();
+    expect(screen.queryByText(/won’t count in your stats/)).toBeNull();
   });
 
   it('labels the session null when the log arrived without a usable name', async () => {
@@ -239,6 +273,24 @@ describe('the stats page inside the app', () => {
     expect(screen.getByText('Blinds posted')).toBeInTheDocument();
     expect(callsTo('/api/searches/h1', 'GET')).toHaveLength(1);
     expect(screen.getByRole('button', { name: '✓ Favorited' })).toBeInTheDocument(); // the row's saved star came along
+  });
+
+  it('a biggest-pot hand that loads late does not pull the user off another page', async () => {
+    let answer;
+    signedInPro({
+      '/api/stats/hands': ok({ hands: [statsRow('h1')] }),
+      '/api/searches/h1': () => new Promise((resolve) => { answer = resolve; }),
+      '/api/searches': ok({ searches: [] }),
+    });
+    renderApp();
+    fireEvent.click(await findChip());
+    fireEvent.click(screen.getByText('Session stats'));
+    fireEvent.click(await screen.findByRole('button', { name: /PokerNow #h1/ }));
+    expect(toastText()).toBe('Opening hand…');
+    fireEvent.click(screen.getByRole('button', { name: 'Solver' }));
+    expect(toastText()).toBeUndefined();
+    await act(async () => { answer(ok({ search: { id: 'h1', replay: REPLAY } })); });
+    expect(window.location.pathname).toBe('/solver');
   });
 
   it('flashes a notice and stays put when that hand cannot be fetched', async () => {

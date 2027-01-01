@@ -1,8 +1,10 @@
 import { ConfirmDialog } from './ConfirmDialog.jsx';
-import React, { useRef, useEffect, useState } from 'react';
-import { SuitGlyph, SUIT_RED } from './Cards.jsx';
+import React, { useRef, useEffect, useState, useId } from 'react';
+import { SuitGlyph, SUIT_RED, cardName } from './Cards.jsx';
 import { HistoryFilters, filterHistory } from './HistoryFilters.jsx';
-import { useFlash } from './hooks.js';
+import { playedDay } from './historyDates.js';
+import { useFlash, useReturnFocus } from './hooks.js';
+import { PickerDialog } from './Pickers.jsx';
 
 function relTime(d) {
   const diff = (Date.now() - d.getTime()) / 1000;
@@ -24,7 +26,7 @@ function stageLabel(boardLen) {
 function HistCard({ card }) {
   const red = SUIT_RED[card.s];
   return (
-    <span className={'hist-card ' + (red ? 'red' : 'ink')}>
+    <span className={'hist-card ' + (red ? 'red' : 'ink')} role="img" aria-label={cardName(card)}>
       <span className="hist-card-rank">{card.v === 'T' ? '10' : card.v}</span>
       <SuitGlyph suit={card.s} size={10} color="currentColor" />
     </span>
@@ -36,9 +38,10 @@ function HistoryRow({ item, onLoad, onToggleFavorite, onDelete }) {
   const heroIsRange = !heroCards && item.heroLabel;
   const board = item.boardPreview || [];
   const isReplay = !!item.isReplay;
+  const id = useId();
   return (
     <div className={'hist-row ' + (item.starred ? 'starred ' : '') + (isReplay ? 'is-replay' : '')}>
-      <button className="hist-load" onClick={onLoad}>
+      <button id={id} className="hist-load" onClick={onLoad}>
         <div className="hist-row-top">
           <div className="hist-row-stage">
             {isReplay && <span className="hist-replay-badge"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3" /></svg>REPLAY</span>}
@@ -56,7 +59,7 @@ function HistoryRow({ item, onLoad, onToggleFavorite, onDelete }) {
             )}
           </div>
           <span className="hist-time" title={item.importedAt ? 'Added ' + new Date(item.importedAt).toLocaleString() : undefined}>
-            {isReplay && (item.playedAt ? 'Played ' : 'Added ')}{item.playedAt ? item.playedAt.slice(0,10) : relTime(new Date(item.ts))}
+            {isReplay && (item.playedAt ? 'Played ' : 'Added ')}{item.playedAt ? playedDay(item.playedAt) : relTime(new Date(item.ts))}
           </span>
         </div>
         <div className="hist-row-cards">
@@ -96,6 +99,7 @@ function HistoryRow({ item, onLoad, onToggleFavorite, onDelete }) {
           className={'hist-star ' + (item.starred ? 'on' : '')}
           onClick={onToggleFavorite}
           aria-label={item.starred ? 'Unfavorite' : 'Favorite'}
+          aria-describedby={id}
           title={item.starred ? 'Unfavorite' : 'Favorite'}
         >
           <svg width="14" height="14" viewBox="0 0 24 24"
@@ -104,7 +108,7 @@ function HistoryRow({ item, onLoad, onToggleFavorite, onDelete }) {
             <path d="M12 2.5l2.9 6.3 6.9.8-5.1 4.7 1.4 6.7L12 17.7l-6.1 3.3 1.4-6.7L2.2 9.6l6.9-.8z" />
           </svg>
         </button>
-        <button className="hist-del" onClick={onDelete} aria-label="Delete" title="Delete">
+        <button className="hist-del" onClick={onDelete} aria-label="Delete" aria-describedby={id} title="Delete">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
             <path d="M4 7h16" />
             <path d="M9 7V4h6v3" />
@@ -126,6 +130,7 @@ function LinkRow({ link, url, onOpen, onDelete, onRename }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(link.name || '');
   const doneRef = useRef(false);
+  const [renameButton, returnFocus] = useReturnFocus(editing);
 
   async function copy() {
     try {
@@ -167,8 +172,8 @@ function LinkRow({ link, url, onOpen, onDelete, onRename }) {
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') { e.preventDefault(); finishRename(true); }
-              else if (e.key === 'Escape') finishRename(false);
+              if (e.key === 'Enter') { e.preventDefault(); returnFocus(); finishRename(true); }
+              else if (e.key === 'Escape') { e.preventDefault(); returnFocus(); finishRename(false); }
             }}
             onBlur={() => finishRename(true)}
             autoFocus
@@ -179,7 +184,7 @@ function LinkRow({ link, url, onOpen, onDelete, onRename }) {
         ) : (
           <>
             <button className="link-act" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
-            <button className="link-act" onClick={startRename}>Rename</button>
+            <button ref={renameButton} className="link-act" onClick={startRename}>Rename</button>
           </>
         )}
         <button className="hist-del" onClick={onDelete} aria-label="Delete link" title="Delete link">
@@ -213,9 +218,14 @@ export function HistoryDrawer({
   hasMore,
   loadingMore,
   onLoadMore,
+  onRetry,
+  starredLoading,
+  starredFailed,
   onNeedStarred,
   links,
   linksLoading,
+  linksError,
+  onRetryLinks,
   linkUrl,
   onOpenLink,
   onDeleteLink,
@@ -232,12 +242,6 @@ export function HistoryDrawer({
   const showHands = !showSessions && filter !== 'links';
   useEffect(() => { if (!open) { setFilter('all'); setConfirmation(null); } }, [open]);
 
-  useEffect(() => {
-    if (!open || inline || confirmation) return;
-    const close = e => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', close);
-    return () => document.removeEventListener('keydown', close);
-  }, [open, inline, onClose, confirmation]);
   const keyword = query.trim().toLowerCase();
   const [paused, setPaused] = useState(false);
   const [visible, setVisible] = useState(60);
@@ -255,11 +259,24 @@ export function HistoryDrawer({
     setPaused(false);
     setConfirmation(null);
   }, [keyword, filter, dates]);
+  // Ask again when a refresh replaces the list while the tab is open.
+  useEffect(() => {
+    if (filter === 'starred' && hasMore) onNeedStarred?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filter, hasMore, history]);
   if (!open) return null;
 
-  const total = hasMore || loading ? Math.max(saved || 0, history.length) : history.length;
+  const failed = showHands && error ? { title: "Couldn't load history", detail: error, retry: onRetry }
+    : filter === 'starred' && starredFailed ? { title: "Couldn't load your favorites", retry: onNeedStarred }
+    : filter === 'links' && linksError && !linksLoading ? { title: "Couldn't load your links", detail: linksError, retry: onRetryLinks }
+    : null;
+  const total = hasMore || loading || error ? Math.max(saved || 0, history.length) : history.length;
+  const unloaded = (error || loading) && !history.length;
+  const count = total || !unloaded ? total.toLocaleString('en-US') : null; // unknown is not 0
   const remaining = Math.max(0, cap - total);
   const starredCount = history.filter(h => h.starred).length;
+  // Only loaded rows can be counted.
+  const starredKnown = !unloaded && !starredFailed && (!hasMore || (filter === 'starred' && !starredLoading));
   const list = !showHands ? [] : filterHistory(history, dates).filter(h => {
     if (filter === 'starred' && !h.starred) return false;
     if (!keyword) return true;
@@ -269,21 +286,25 @@ export function HistoryDrawer({
       .join(' ').toLowerCase().includes(keyword);
   });
 
+  const Panel = inline ? 'aside' : PickerDialog;
+  const panel = inline ? { className: 'history-library', role: 'region', 'aria-label': 'Hand history' } :
+    { className: 'drawer', label: 'Hand history', onClose };
+
   return (
     <>
       {!inline && <div className="drawer-overlay" onClick={onClose} />}
-      <aside className={inline ? "history-library" : "drawer"} role={inline ? "region" : "dialog"} aria-label="Hand history">
+      <Panel {...panel}>
         <div className="drawer-head">
           <div>
             {inline ? <h1>Hand library</h1> : <div className="drawer-title">Hand history</div>}
             <div className="drawer-sub">
-              {inline ? <>{total.toLocaleString('en-US')} of {cap?.toLocaleString('en-US')} hands saved</> : user
-                ? <>Signed in as <span style={{ color: 'var(--text)' }}>{user.name || user.email}</span> · {history.length} hand{history.length === 1 ? '' : 's'}</>
+              {inline ? count ? <>{count} of {cap?.toLocaleString('en-US')} hands saved</> : '\u00a0' : user
+                ? <>Signed in as <span style={{ color: 'var(--text)' }}>{user.name || user.email}</span>{count && <> · {count} hand{total === 1 ? '' : 's'}</>}</>
                 : 'Sign in to sync across devices'}
             </div>
             {user && !inline && (
               <div className="drawer-sub" style={{ marginTop: 2, fontSize: 11, opacity: 0.7 }}>
-                Keeps your latest {(cap || 500).toLocaleString('en-US')} hands, favorites first
+                Up to {(cap || 500).toLocaleString('en-US')} hands. Replays and favorites stay.
               </div>
             )}
           </div>
@@ -298,7 +319,7 @@ export function HistoryDrawer({
         )}
         <div className="drawer-tabs">
           <button className={'drawer-tab ' + (filter === 'all' ? 'active' : '')} aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
-            All<span className="drawer-tab-count">{(inline ? total : history.length).toLocaleString('en-US')}</span>
+            All{count && <span className="drawer-tab-count">{count}</span>}
           </button>
           {inline && sessions && <button className={'drawer-tab ' + (showSessions ? 'active' : '')}
             aria-pressed={showSessions} onClick={() => setFilter('sessions')}>Sessions</button>}
@@ -306,14 +327,14 @@ export function HistoryDrawer({
             <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style={{ marginRight: 4 }}>
               <path d="M12 2.5l2.9 6.3 6.9.8-5.1 4.7 1.4 6.7L12 17.7l-6.1 3.3 1.4-6.7L2.2 9.6l6.9-.8z" />
             </svg>
-            Starred{(!inline || !hasMore || filter === 'starred') && <span className="drawer-tab-count">{starredCount.toLocaleString('en-US')}</span>}
+            Starred{starredKnown && <span className="drawer-tab-count">{starredCount.toLocaleString('en-US')}</span>}
           </button>
           {showLinks && (
             <button className={'drawer-tab ' + (filter === 'links' ? 'active' : '')} aria-pressed={filter === 'links'} onClick={() => setFilter('links')}>
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ marginRight: 4 }}>
                 <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.5 1.5" /><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5" />
               </svg>
-              Links<span className="drawer-tab-count">{links.length}</span>
+              Links{(links.length > 0 || !linksError) && <span className="drawer-tab-count">{links.length}</span>}
             </button>
           )}
           {history.length > 0 && filter === 'all' && !filtering && (
@@ -324,15 +345,20 @@ export function HistoryDrawer({
           )}
         </div>
 
-        {inline && showHands && (total > 0 || filtering) && <HistoryFilters value={dates} change={setDates}/>}
+        {inline && showHands && (loading || total > 0 || filtering) && <HistoryFilters value={dates} change={setDates}/>}
         {inline && showHands && <input type="search" className="library-search share-link" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search by hand, player or card" aria-label="Search hand history"/>}
         {showSessions ? sessions : <div className="drawer-body">
+          {failed && <div className="drawer-empty" role="alert">
+            <div className="drawer-empty-title">{failed.title}</div>
+            {failed.detail && <div className="drawer-empty-sub">{failed.detail}</div>}
+            <button className="btn btn-ghost" onClick={() => failed.retry()}>Try again</button>
+          </div>}
           {showLinks && filter === 'links' ? (
             linksLoading ? (
               <div className="drawer-empty">
                 <div className="drawer-empty-sub">Loading links…</div>
               </div>
-            ) : links.length === 0 ? (
+            ) : links.length === 0 ? !failed && (
               <div className="drawer-empty">
                 <div className="drawer-empty-title">No short links yet</div>
                 <div className="drawer-empty-sub">Open Share on a spot or replay and create a permanent link.</div>
@@ -354,14 +380,14 @@ export function HistoryDrawer({
             <div className="drawer-empty">
               <div className="drawer-empty-sub">Loading hand history…</div>
             </div>
-          ) : error ? (
+          ) : filter === 'starred' && starredLoading && !list.length ? (
             <div className="drawer-empty">
-              <div className="drawer-empty-title">Couldn't load history</div>
-              <div className="drawer-empty-sub">{error}</div>
+              <div className="drawer-empty-sub">Loading favorites…</div>
             </div>
-          ) : list.length === 0 && filtering ? (
+          ) : list.length === 0 && failed ? null
+          : list.length === 0 && filtering ? (
             !hasMore && <div className="drawer-empty">No matching hands.</div>
-          ) : list.length === 0 ? (
+          ) : list.length === 0 && (filter !== 'all' || !hasMore) ? (
             <div className="drawer-empty">
               <div className="drawer-empty-icon">
                 <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
@@ -402,8 +428,8 @@ export function HistoryDrawer({
           {showHands && !error && !loading && (
             inline && list.length > visible
               ? <button className="btn btn-ghost drawer-more" onClick={() => setVisible(n => n + 60)}>Show more</button>
-              : filter === 'all' && hasMore && !filtering && list.length > 0 &&
-                <button className="btn btn-ghost drawer-more" onClick={() => onLoadMore()} disabled={loadingMore}>
+              : filter === 'all' && hasMore && !filtering &&
+                <button className="btn btn-ghost drawer-more" onClick={() => { setVisible(list.length + 60); onLoadMore(); }} disabled={loadingMore}>
                   {loadingMore ? 'Loading…' : 'Load more'}
                 </button>
           )}
@@ -413,7 +439,7 @@ export function HistoryDrawer({
             setConfirmation(null);
             confirmation.run();
           }}>{confirmation.description}</ConfirmDialog>}
-      </aside>
+      </Panel>
     </>
   );
 }

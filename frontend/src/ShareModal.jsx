@@ -4,6 +4,7 @@ import { decodeReplay, encodeReplay } from './replayShare.js';
 import { decodeScenario, encodeScenario } from './scenario.js';
 import { PlayingCard } from './Cards.jsx';
 import { PickerDialog } from './Pickers.jsx';
+import { Backdrop } from './Backdrop.jsx';
 import { useFlash } from './hooks.js';
 
 // Derive the preview and anonymous payload from the actual link. The original
@@ -19,7 +20,7 @@ function previewOf(url) {
   const known = seats.filter(s => (replay ? s.cards : s.hand)?.length === 2).length;
   const encode = replay ? encodeReplay : encodeScenario;
   const anonymous = hasNames ? url.slice(0, url.indexOf('#') + 3) + encode(data, { hideNames: true }) : url;
-  return { replay, hasNames, known, anonymous, count: seats.length, boards: [data.board, data.board2].filter(b => b?.length) };
+  return { replay, hasNames, known, anonymous, count: seats.length, boards: [data.board, data.board2, data.board3].filter(b => b?.length) };
 }
 
 async function copyText(text, inputEl) {
@@ -45,7 +46,7 @@ export function ShareModal({ open, onClose, url, short = null }) {
 function ShareContent({ onClose, originalUrl, short }) {
   const preview = useMemo(() => previewOf(originalUrl), [originalUrl]);
   const [hideNames, setHideNames] = useState(true);
-  const url = hideNames && preview ? preview.anonymous : originalUrl;
+  const url = hideNames ? preview?.anonymous : originalUrl;
   const [copied, flashCopied, setCopied] = useFlash(1800, false);
   const [shortUrl, setShortUrl] = useState('');
   const [shortBusy, setShortBusy] = useState(false);
@@ -77,7 +78,6 @@ function ShareContent({ onClose, originalUrl, short }) {
 
   async function createShort() {
     const parts = splitShareUrl(url);
-    if (!parts) { setShortError('Nothing to shorten yet.'); return; }
     setShortBusy(true);
     setShortError(null);
     try {
@@ -91,8 +91,23 @@ function ShareContent({ onClose, originalUrl, short }) {
     }
   }
 
+  // Nobody could open such a link, and the player names in it could not be hidden.
+  if (!preview) return (
+    <Backdrop onClose={onClose}>
+      <PickerDialog className="share-modal" label="Share scenario" onClose={onClose}>
+        <div className="share-head">
+          <div>
+            <div className="auth-title">This hand can’t be shared</div>
+            <div className="auth-sub">A link can’t show it. Check that no card is used twice.</div>
+          </div>
+          <button className="modal-x" onClick={onClose} aria-label="Close">×</button>
+        </div>
+      </PickerDialog>
+    </Backdrop>
+  );
+
   return (
-    <div className="picker-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <Backdrop onClose={onClose}>
       <PickerDialog className="share-modal share-preview-dialog" label="Share scenario" onClose={onClose}>
         <div className="share-head">
           <div>
@@ -200,6 +215,6 @@ function ShareContent({ onClose, originalUrl, short }) {
           {copyError && <div className="share-error" role="alert">Couldn’t access your clipboard. Copy the selected link manually.</div>}
         </div>
       </PickerDialog>
-    </div>
+    </Backdrop>
   );
 }

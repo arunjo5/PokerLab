@@ -97,17 +97,24 @@ function Method({ hands }) {
       We check first-in decisions, responses to a single 2–4 bb open, the opener’s response to a single 3-bet
       up to five times the open, and big blind play against a heads-up limp. This requires at least
       12 bb effective heads up or 20 bb at larger tables. We grade preflop only when both blinds
-      are posted in full, with no antes, straddles or extra posts.</p>
+      are posted in full, with no antes, straddles, extra posts or cash drops.</p>
     <p>Matching the action earns 100. A different way of continuing, a fold or play near the cutoff,
       or a matching raise outside the usual size range earns 50. Clear disagreements earn 0.
-      Open raises above 4 bb, 3-bets above five times the open and 4-bets above four times the 3-bet
-      are sizing exceptions. Other strategies may also be reasonable.</p>
+      Other strategies may also be reasonable.</p>
+    <p>With only the big blind left, limping and raising a hand that the guide plays count the same. Heads-up
+      at 30 bb or more, limping a hand that it raises earns 50. At larger tables, following the range picker’s
+      opening preset for your seat also earns 100.</p>
+    <p>Open raises above 4 bb, 3-bets above five times the open and 4-bets above four times the 3-bet
+      are sizing exceptions. Moving in is fine for a 3-bet of up to 12 times the open, a 4-bet of up to
+      seven times the 3-bet and, heads-up with a middling hand, for up to 15 bb first in or 20 bb over a limp.</p>
     <p><b>Flop and turn.</b> For heads-up all-in calls or folds, compare the price before rake with equity
       over every legal runout against each example range. Both must favor the same choice by at least three
-      percentage points. That choice earns 100 points, the other earns 0. Other prices are for review only.</p>
+      percentage points. Players who move in hold few weak hands, so a call must also be right against the half of the
+      wider range that does best against your hand. That choice earns 100 points, the other earns 0. Other prices are for review only.</p>
     <p><b>River.</b> We solve the first supported heads-up decision in each hand, excluding solves with
       exploitability above 1% of the pot. A gap within 1% of the pot
       (minimum 0.10 bb) earns 100 points, within 5% (minimum 0.50 bb) earns 50, larger gaps earn 0.
+      Against a bet of at least 75% of the pot, hands that only beat bluffs stay ungraded.
       Estimated EV loss adds the gaps for solved decisions before rake. The solver compares only the sizes shown.</p>
     <p><b>Example ranges.</b> Every legal combination has equal weight. On the river, your range includes the wider
       set plus your hand. The opponent uses the narrower set when you face a bet and the wider set otherwise.</p>

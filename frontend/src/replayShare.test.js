@@ -9,9 +9,9 @@ const HAND = {
   setup: {
     sb: 50, bb: 100, ante: 0, cents: true,
     seats: [
-      { name: 'rex', stack: 10000, pos: 'BTN', cards: null },
-      { name: 'Pranad', stack: 8000, pos: 'SB', cards: [card('2c'), card('2h')] },
-      { name: 'luc', stack: 12000, pos: 'BB', cards: [card('As'), card('Js')] },
+      { name: 'player_test01', stack: 10000, pos: 'BTN', cards: null },
+      { name: 'player_test02', stack: 8000, pos: 'SB', cards: [card('2c'), card('2h')] },
+      { name: 'player_test03', stack: 12000, pos: 'BB', cards: [card('As'), card('Js')] },
     ],
   },
   actions: [
@@ -42,7 +42,7 @@ describe('replay encode/decode round-trip', () => {
     expect(out.setup.seats.map((s) => s.pos)).toEqual(['BTN', 'SB', 'BB']);
     expect(out.setup.seats[0].cards).toBe(null);
     expect(out.setup.seats[1].cards).toEqual([card('2c'), card('2h')]);
-    expect(out.setup.seats[2].name).toBe('luc');
+    expect(out.setup.seats[2].name).toBe('player_test03');
     expect(out.actions).toEqual(HAND.actions);
     expect(out.board).toEqual(HAND.board);
   });
@@ -58,6 +58,9 @@ describe('replay encode/decode round-trip', () => {
     expect(out.board2).toEqual(twice.board2);
     expect(out.won).toEqual(twice.won);
     expect(out.runResults).toEqual(twice.runResults);
+    expect(out).not.toHaveProperty('board3');
+    const board3 = [card('Qc'), card('7h'), card('5d'), card('4c'), card('8s')];
+    expect(decodeReplay(encodeReplay({ ...twice, board3 })).board3).toEqual(board3);
   });
 
   it('preserves the actual BB, skipped SB, spectators and dead money in anonymous links', () => {
@@ -136,6 +139,25 @@ describe('codec edge branches', () => {
   it('rejects v2 payloads with empty or corrupt seat lists', () => {
     expect(decodeReplay(packV2({ sb: 1, bb: 2, st: [], ac: [], bd: [] }))).toBeNull();
     expect(decodeReplay(packV2({ sb: 1, bb: 2, st: [null], ac: [], bd: [] }))).toBeNull();
+  });
+
+  it('rejects values that the replayer cannot draw or play', () => {
+    const base = { bb: 2, sb: 1, st: [['ann', 200], ['bob', 200]], ac: [[0, 2, 0], [1, 1, 0]], bd: [] };
+    expect(decodeReplay(packV2(base)).actions).toHaveLength(2);
+    for (const edit of [{ st: [[{ a: 1 }, 200], ['bob', 200]] }, { st: [['ann', 'x'], ['bob', 200]] },
+      { st: [['ann', 200, 99, 98], ['bob', 200]] }, { st: Array(11).fill(['', 200]) }, { bd: [0, 1, 2, 3, 4, 5] },
+      { st: [['ann', 200, 8, 9], ['bob', 200, 9, 10]] }, { st: [['ann', 200, 8, 9], ['bob', 200]], bd: [9, 20, 30] },
+      { ac: [[7, 2, 0]] }, { ac: [[0, 2, 0], [1, 1, 1e9]] }, { ac: [[0, 4, 0, 'x']] }, { ac: Array(1001).fill([0, 1, 0]) }, { b3: [999, 20, 30] }]) {
+      expect(decodeReplay(packV2({ ...base, ...edit }))).toBeNull();
+    }
+    const seat = { name: 'ann', stack: 200, pos: 'BTN', cards: null };
+    const v1 = (seats, board = [], setup = {}) => btoa(JSON.stringify({ s: { sb: 1, bb: 2, ...setup, seats }, a: [], b: board }));
+    expect(decodeReplay(v1([seat, { ...seat, pos: 'BB' }]))).not.toBeNull();
+    expect(decodeReplay(v1([seat, seat], [null]))).toBeNull();
+    expect(decodeReplay(v1([seat, seat], [], { dead: 'x' }))).toBeNull();
+    for (const edit of [{ name: { a: 1 } }, { pos: { a: 1 } }, { cards: [{ v: 'X', s: 'h' }, { v: 'A', s: 'h' }] }]) {
+      expect(decodeReplay(v1([seat, { ...seat, ...edit }]))).toBeNull();
+    }
   });
 
   it('rejects a v1 object missing the board', () => {

@@ -5,6 +5,8 @@
 
 import { POST, ReplayEngine } from './replayerEngine.js';
 import { cardToId, evaluate7 } from './pokerEngine.js';
+import { CURRENCIES, dealtIn, formatForCount } from './handFormat.js';
+import { STATS_VERSION } from './sessionStats.js';
 
 // Winners of one board among the showdown contenders, splitting `amount` (cents).
 function boardResult(board, contenders, seats, amount) {
@@ -24,9 +26,10 @@ function boardResult(board, contenders, seats, amount) {
 
 const EV = {
   CHECK: 0, CALL: 7, BET_RAISE: 8,
-  DEAL: 9, WIN: 10, FOLD: 11, SHOW: 12, END: 15, UNCALLED: 16,
+  DEAL: 9, WIN: 10, FOLD: 11, SHOW: 12, END: 15, UNCALLED: 16, BOUNTY: 18, CASH_OUT: 'cashOut',
 };
 const postTypes = new Set(Object.values(POST));
+export const BOMB = 1; // the first forced bet of a bomb pot, the others "call" it
 
 // Keep ordinary replays compact and backward compatible. If the export
 // records any posts, only fall back to the implicit blinds when both the
@@ -98,6 +101,11 @@ function matchesContributions(setup, events, seatIndex, last) {
   });
 }
 
+// PokerNow lists its simulated rake as event 19.
+function statedRake(h) {
+  return h.events.reduce((sum, { payload: p }) => p.type === 19 ? sum + (Number(p.value) || 0) : sum, 0);
+}
+
 function toCard(str) {
   return { v: str[0], s: str[1] }; // 'Qc' -> {v:'Q',s:'c'}
 }
@@ -119,8 +127,48 @@ function seatOrder(players, dealerSeat) {
   return phys.slice(i).concat(phys.slice(0, i));
 }
 
+// Bomb pots, Omaha and other games have no hold'em decisions to measure.
+export function sideGame(h) {
+  if (h.bombPot) return 'Bomb pot';
+  if (!h.gameType || h.gameType === 'th') return h.doubleBoard ? 'Double board hand' : null;
+  return /^(?:plo|omaha)/.test(h.gameType) ? 'Omaha hand' : 'Other game';
+}
+
+// Their chips still count. Add up one player's result from the log alone, or
+// null if chips are missing.
+export function chipResult(h, id) {
+  const net = {};
+  let street = {}, pot = 0;
+  let outside = (h.dead || 0) - (h.rake || 0); // money that enters or leaves beside the players
+  for (const p of h.players) net[p.seat] = -Math.min(p.stack, (h.antes ? h.antes[p.seat] : h.ante) || 0);
+  for (const { payload: p } of h.events) {
+    const { type, seat, value } = p;
+    if (type === EV.DEAL) street = {};
+    if (type === EV.WIN) pot += value;
+    if (type === EV.CASH_OUT) outside += value;
+    if (type === EV.WIN || type === EV.UNCALLED || type === EV.CASH_OUT) net[seat] += value;
+    if (type === POST.DEAD) net[seat] -= value;
+    else if (type === BOMB || postTypes.has(type) || type === EV.CALL || type === EV.BET_RAISE) {
+      net[seat] += (street[seat] || 0) - value; // wagers are street totals
+      street[seat] = value;
+    }
+    for (const [to, amount] of p.receivedBounties || []) net[to] += amount;
+    for (const [from, amount] of p.paidBounties || []) net[from] -= amount;
+  }
+  const seat = h.players.find(p => p.id === id)?.seat;
+  const players = h.players.filter(dealtIn).length;
+  const off = Object.values(net).reduce((sum, n) => sum + n, -outside);
+  // PokerStars and GGPoker set h.rake. A split pot can lose a cent there.
+  if (seat == null || !(h.rake == null ? [0, -statedRake(h)].includes(off) : Math.abs(off) <= 1)) return null;
+  return { valid: true, number: parseInt(h.number, 10), stats: {
+    v: STATS_VERSION, hero: seatOrder(h.players, h.dealerSeat).indexOf(seat), pos: null, players, format: formatForCount(players),
+    bb: h.bigBlind || 0, cents: h.cents !== false, ...(CURRENCIES.includes(h.currency) ? { currency: h.currency } : {}),
+    vpip: false, pfr: false, tbOpp: false, tb: false, flop: false, sd: false, wsd: false, agg: 0, calls: 0, net: net[seat], pot,
+  } };
+}
+
 export function convertHand(h, heroId, roster, members) {
-  if (h.gameType && h.gameType !== 'th') return null; // Hold'em only
+  if (sideGame(h)) return null;
   const players = h.players || [];
   if (players.length < 2) return null;
 
@@ -135,15 +183,19 @@ export function convertHand(h, heroId, roster, members) {
       cardsBySeat.set(p.seat, [toCard(p.hand[0]), toCard(p.hand[1])]);
     }
   }
-  for (const e of h.events) {
-    const p = e.payload;
-    if (p.type === EV.SHOW && Array.isArray(p.cards) && p.cards[0] && p.cards[1] && !cardsBySeat.has(p.seat)) {
-      cardsBySeat.set(p.seat, [toCard(p.cards[0]), toCard(p.cards[1])]);
-    }
+  // Cards turned over one at a time arrive as ['As', null] and [null, 'Ah'].
+  const shown = new Map();
+  for (const { payload: p } of h.events) {
+    if (p.type !== EV.SHOW || !Array.isArray(p.cards) || cardsBySeat.has(p.seat)) continue;
+    const cards = [0, 1].map(i => p.cards[i] || shown.get(p.seat)?.[i]);
+    shown.set(p.seat, cards);
+    if (cards[0] && cards[1]) cardsBySeat.set(p.seat, cards.map(toCard));
   }
-  // the text log's "Your hand is" names no one; it belongs to whoever the user says they are
+  // the text log's "Your hand is" names no one; it belongs to whoever the user says they are,
+  // unless that player showed other cards
   const heroP = heroId == null ? undefined : players.find((p) => p.id === heroId);
-  if (heroP && !cardsBySeat.has(heroP.seat) && Array.isArray(h.yourHand) && h.yourHand.length === 2) {
+  if (heroP && !cardsBySeat.has(heroP.seat) && !h.notOwner?.has(heroP.id) &&
+      Array.isArray(h.yourHand) && h.yourHand.length === 2) {
     cardsBySeat.set(heroP.seat, [toCard(h.yourHand[0]), toCard(h.yourHand[1])]);
   }
 
@@ -152,6 +204,7 @@ export function convertHand(h, heroId, roster, members) {
     return {
       name: members?.get(String(p.id))?.name || p.name || '',
       ...(p.sittingOut || p.sitOut || p.dealtIn === false ? { sittingOut: true } : {}),
+      ...(p.away && { away: true }), // dealt in, but the site folds for this player
       stack: p.stack || 0,
       cards: cardsBySeat.get(physSeat) || null,
     };
@@ -163,11 +216,12 @@ export function convertHand(h, heroId, roster, members) {
     ante: h.ante || 0,
     // cash amounts are in cents (the replayer divides by 100); tournament chips are whole
     cents: h.cents !== false,
-    ...(['€', '£', '¥'].includes(h.currency) ? { currency: h.currency } : {}),
+    ...(CURRENCIES.includes(h.currency) ? { currency: h.currency } : {}),
     seats,
   };
   // a big-blind ante is posted by one seat, so it rides per seat
   if (h.antes) setup.antes = order.map((physSeat) => Number(h.antes[physSeat]) || 0);
+  if (h.dead > 0) setup.dead = h.dead; // a GG cash drop, in the pot before the deal
   const postsValid = applyPosts(setup, h, physToIdx);
   const labels = ReplayEngine.positionsForSetup(setup);
   seats.forEach((seat, i) => { seat.pos = labels[i]; });
@@ -177,8 +231,11 @@ export function convertHand(h, heroId, roster, members) {
   const actions = [];
   const board = [];
   const run1ByStreet = {}; // street (1=flop,2=turn,3=river) -> cards, for run-twice reconstruction
-  const run2ByStreet = {};
+  const laterRuns = { 2: {}, 3: {} };
   const wonBySeat = {};     // seat index -> total chips collected this hand (cents)
+  const wonByRun = [{}, {}, {}]; // the same for each runout
+  const bounty = {};        // seat index -> chips won or paid for a 7-2 win, outside the pot
+  const cashOut = {};       // seat index -> money an all-in cash-out added or took, outside the pot
   let street = 0;
   let streetBet = setup.posts?.findLast(p => p.type === POST.STRADDLE)?.amount ?? setup.bb;
   let winTotal = 0;
@@ -205,8 +262,8 @@ export function convertHand(h, heroId, roster, members) {
       case EV.DEAL:
         if (Array.isArray(p.cards)) {
           const cards = p.cards.map(toCard);
-          if (p.run === 2) {
-            run2ByStreet[p.turn] = cards; // second runout (hand was run twice)
+          if (laterRuns[p.run]) {
+            laterRuns[p.run][p.turn] = cards; // hand was run twice or three times
           } else {
             run1ByStreet[p.turn] = cards;
             street = p.turn; // 1=flop, 2=turn, 3=river — run 1 drives the action streets
@@ -217,38 +274,48 @@ export function convertHand(h, heroId, roster, members) {
         break;
       case EV.WIN:
         winTotal += p.value || 0;
-        if (idx != null) wonBySeat[idx] = (wonBySeat[idx] || 0) + (p.value || 0);
+        if (idx != null) {
+          const run = wonByRun[p.runNumber - 1] || wonByRun[0];
+          for (const won of [wonBySeat, run]) won[idx] = (won[idx] || 0) + (p.value || 0);
+        }
+        break;
+      case EV.CASH_OUT:
+        if (idx != null) cashOut[idx] = (cashOut[idx] || 0) + p.value;
         break;
       case EV.UNCALLED:
         break; // both sides return uncalled bets; nothing to track
+      case EV.BOUNTY:
+        for (const [list, sign] of [[p.receivedBounties, 1], [p.paidBounties, -1]]) {
+          for (const [seat, amount] of list || []) {
+            const i = physToIdx.get(seat);
+            if (i != null) bounty[i] = (bounty[i] || 0) + sign * amount;
+          }
+        }
+        break;
       default:
         break;
     }
   }
 
-  // Run it twice: a second board that shares the streets dealt before the
-  // all-in (run 2 only re-deals from the divergence point onward).
-  let board2 = null;
-  if (run2ByStreet[1] || run2ByStreet[2] || run2ByStreet[3]) {
-    board2 = [];
-    for (const st of [1, 2, 3]) {
-      const cards = run2ByStreet[st] || run1ByStreet[st] || [];
-      for (const c of cards) board2.push(c);
-    }
-  }
+  // Run it twice: the other boards share the streets dealt before the all-in
+  // (a later run only re-deals from the divergence point onward).
+  const [board2, board3] = Object.values(laterRuns).map(run =>
+    Object.keys(run).length ? [1, 2, 3].flatMap(st => run[st] || run1ByStreet[st] || []) : null);
 
   // rebuild and compare to the log's payout (both return uncalled bets, so the pot
-  // less rake plus any dead money should equal it); mismatch = mis-parse
+  // less rake should equal it); mismatch = mis-parse
   const rake = Number(h.rake) || 0;
-  const dead = Number(h.dead) || 0;
   let valid = false;
   let runResults = null;
   try {
     const frames = ReplayEngine.buildReplay(setup, actions, board);
     const last = frames[frames.length - 1];
-    const difference = last.pot + dead - rake - winTotal;
+    // A stated rake explains a payout that is short by exactly that amount.
+    const short = last.pot - rake - winTotal;
+    const difference = short === statedRake(h) ? 0 : short;
+    // GGPoker can drop a cent when it splits a pot. PokerNow is exact.
     valid = postsValid && (setup.posts
-      ? difference === 0 && matchesContributions(setup, h.events, physToIdx, last)
+      ? Math.abs(difference) <= (h.rake == null ? 0 : 1) && matchesContributions(setup, h.events, physToIdx, last)
       : Math.abs(difference) <= 1);
     if (setup.posts && last.pot === 0) {
       // A walk with only a BB has no prize. Some logs only record the
@@ -261,9 +328,14 @@ export function convertHand(h, heroId, roster, members) {
       if (valid) wonBySeat[bb.seat] = 0;
     }
 
-    // Run it twice: award half the pot per board to that board's winner(s).
-    // Only keep it if the per-board split reconciles with PokerNow's payouts.
-    if (board2 && board.length === 5 && board2.length === 5) {
+    // Run it twice: use the run named with each payout. If the log names none,
+    // award half the pot per board to that board's winner(s) and only keep it
+    // if the split reconciles with the payouts.
+    const twice = board.length === 5 && board2?.length === 5;
+    const paid = wonByRun.filter(won => Object.keys(won).length);
+    if (twice && paid.length > 1) {
+      runResults = paid.map((won, i) => ({ run: i + 1, won }));
+    } else if (twice && !board3) {
       const contenders = [];
       for (let i = 0; i < seats.length; i++) {
         if (!last.folded[i] && seats[i].cards && seats[i].cards.length === 2) contenders.push(i);
@@ -296,7 +368,6 @@ export function convertHand(h, heroId, roster, members) {
 
   return {
     number: parseInt(h.number, 10),
-    id: typeof h.id === 'string' && h.id ? h.id : null,
     valid,
     summary: {
       stakes: `${money(setup.sb, setup)}/${money(setup.bb, setup)}`,
@@ -306,7 +377,9 @@ export function convertHand(h, heroId, roster, members) {
       potLabel: winTotal ? `${money(winTotal, setup)} pot` : null,
       runTwice: !!board2,
     },
-    replay: { setup, actions, board, board2, won: wonBySeat, runResults, hero: heroIdx == null ? null : heroIdx,
+    replay: { setup, actions, board, board2, ...(board3 && { board3 }), won: wonBySeat, runResults, hero: heroIdx == null ? null : heroIdx,
+      ...(Object.keys(bounty).length > 0 && { bounty }),
+      ...(Object.keys(cashOut).length > 0 && { cashOut }),
       ...(heroId != null && heroIdx == null && { heroAbsent: true }),
       ...(members?.size && { refs: order.map(n => members.get(String(bySeat.get(n).id))?.ref || null) }),
       ...(roster && { roster: order.map(phys => {
@@ -319,9 +392,11 @@ export function convertHand(h, heroId, roster, members) {
   };
 }
 
-// The roster, progress total and screening worker count the same deals.
+export const isDeal = hand => Array.isArray(hand?.players) && hand.players.length >= 2;
+
+// The roster and the player picker count the same deals.
 export function isHoldemDeal(hand) {
-  return (!hand?.gameType || hand.gameType === 'th') && Array.isArray(hand?.players) && hand.players.length >= 2;
+  return isDeal(hand) && (!hand.gameType || hand.gameType === 'th');
 }
 
 // Distinct players + how many hands each was dealt into; names can change, so keep the most-used.
@@ -381,6 +456,15 @@ export function convertAllHands(rawHands, pivotId) {
   return out;
 }
 
+// PokerNow numbers a straddle 6. Everything after this uses POST.STRADDLE.
+function readStraddle(hand) {
+  if (!Array.isArray(hand?.events)) return;
+  const posts = hand.events.filter(e => e?.payload?.type === 6);
+  for (const { payload } of posts) payload.type = POST.STRADDLE;
+  // Better to skip a straddled hand than to replay it without the post.
+  if (hand.straddleSeat != null && !posts.length) hand.invalidPosts = true;
+}
+
 // Parse + validate the export and pull the player roster.
 export function parsePokerNowLog(jsonText) {
   let data;
@@ -392,6 +476,7 @@ export function parsePokerNowLog(jsonText) {
   if (!data || typeof data !== 'object' || !Array.isArray(data.hands)) {
     throw new Error('NOT_POKERNOW');
   }
+  data.hands.forEach(readStraddle);
   return {
     gameId: data.gameId ?? data.tableId,
     startedAt: data.startedAt ?? data.sessionStartAt ?? data.createdAt,

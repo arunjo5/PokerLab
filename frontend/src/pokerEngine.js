@@ -13,6 +13,10 @@ export function idToCard(id) {
   return { v: VALUES[Math.floor(id / 4)], s: SUITS[id % 4] };
 }
 
+export const isCard = c => VALUES.includes(c?.v) && SUITS.includes(c.s);
+// Real cards, each of them only once.
+export const validCards = cards => cards.every(isCard) && new Set(cards.map(cardToId)).size === cards.length;
+
 export function makeDeck() {
   const d = [];
   for (const v of VALUES) for (const s of SUITS) d.push({ v, s });
@@ -168,7 +172,7 @@ export function evaluate7(c0, c1, c2, c3, c4, c5, c6) {
   return (h0 << 16) | (h1 << 12) | (h2 << 8) | (h3 << 4) | h4;
 }
 
-export function simulate(players, board, sims) {
+export function simulate(players, board, sims, dead = [], random = Math.random) {
   const active = [];
   for (let idx = 0; idx < players.length; idx++) {
     const p = players[idx];
@@ -199,6 +203,11 @@ export function simulate(players, board, sims) {
     if (id < 32) boardMask0 |= (1 << id);
     else boardMask1 |= (1 << (id - 32));
   }
+  for (const c of dead) {
+    const id = cardToId(c);
+    if (id < 32) boardMask0 |= (1 << id);
+    else boardMask1 |= (1 << (id - 32));
+  }
   const k = 5 - boardLen;
 
   // ties counts "was in a chop"; tieShares credits 1/N per N-way chop so equity sums to 100
@@ -225,23 +234,14 @@ export function simulate(players, board, sims) {
 
       if (a.kind === 'hand') {
         c0 = a.c0; c1 = a.c1;
-        const cf0 = c0 < 32 ? (used0 & (1 << c0)) : (used1 & (1 << (c0 - 32)));
-        const cf1 = c1 < 32 ? (used0 & (1 << c1)) : (used1 & (1 << (c1 - 32)));
-        if (cf0 || cf1) { ok = 0; break; }
       } else {
-        const cc = a.comboCount;
-        const combos = a.combos;
-        let tries = 0, found = 0;
-        while (tries < 20) {
-          const ci = (Math.random() * cc) | 0;
-          const x0 = combos[ci * 2], x1 = combos[ci * 2 + 1];
-          const cf0 = x0 < 32 ? (used0 & (1 << x0)) : (used1 & (1 << (x0 - 32)));
-          const cf1 = x1 < 32 ? (used0 & (1 << x1)) : (used1 & (1 << (x1 - 32)));
-          if (!cf0 && !cf1) { c0 = x0; c1 = x1; found = 1; break; }
-          tries++;
-        }
-        if (!found) { ok = 0; break; }
+        const ci = (random() * a.comboCount) | 0;
+        c0 = a.combos[ci * 2]; c1 = a.combos[ci * 2 + 1];
       }
+      // a clash rejects the whole deal: redrawing one seat would skew the others
+      const cf0 = c0 < 32 ? (used0 & (1 << c0)) : (used1 & (1 << (c0 - 32)));
+      const cf1 = c1 < 32 ? (used0 & (1 << c1)) : (used1 & (1 << (c1 - 32)));
+      if (cf0 || cf1) { ok = 0; break; }
 
       if (c0 < 32) used0 |= (1 << c0); else used1 |= (1 << (c0 - 32));
       if (c1 < 32) used0 |= (1 << c1); else used1 |= (1 << (c1 - 32));
@@ -260,7 +260,7 @@ export function simulate(players, board, sims) {
 
     const stop = remCount - k;
     for (let i = remCount - 1; i >= stop; i--) {
-      const j = (Math.random() * (i + 1)) | 0;
+      const j = (random() * (i + 1)) | 0;
       const tmp = REMAINING[i];
       REMAINING[i] = REMAINING[j];
       REMAINING[j] = tmp;
@@ -303,15 +303,30 @@ export function simulate(players, board, sims) {
   return { wins, ties, tieShares, valid };
 }
 
+// Every way to complete a flop or a turn.
+function runouts(board, dead) {
+  const deck = makeDeck().filter(c => ![...board, ...dead].some(b => b.v === c.v && b.s === c.s));
+  return board.length === 4 ? deck.map(c => [...board, c])
+    : deck.flatMap((a, i) => deck.slice(i + 1).map(b => [...board, a, b]));
+}
+
+// A spot shows the same numbers every time. Known hands on a flop or turn are
+// counted over every runout, all others sampled from a fixed seed.
 export function calculate(players, board, opts = {}) {
-  const sims = opts.sims || 100000;
-  const { wins, ties, tieShares, valid } = simulate(players, board, sims);
+  const exact = (board.length === 3 || board.length === 4) && players.every(p => !p || p.kind === 'hand');
+  const sims = exact ? 1 : opts.sims || 100000;
+  const dead = opts.dead || [];
+  let seed = 1;
+  const random = () => (seed = seed * 48271 % 2147483647) / 2147483647;
+  const runs = (exact ? runouts(board, dead) : [board]).map(b => simulate(players, b, sims, dead, random));
+  const sum = (key, idx) => runs.reduce((n, r) => n + r[key][idx], 0);
+  const valid = runs.reduce((n, r) => n + r.valid, 0);
   const perPlayer = {};
-  for (const idx of Object.keys(wins)) {
+  for (const idx of Object.keys(runs[0].wins)) {
     perPlayer[idx] = {
-      win: valid ? (wins[idx] / valid) * 100 : 0,
-      tie: valid ? (ties[idx] / valid) * 100 : 0,
-      equity: valid ? ((wins[idx] + tieShares[idx]) / valid) * 100 : 0,
+      win: valid ? (sum('wins', idx) / valid) * 100 : 0,
+      tie: valid ? (sum('ties', idx) / valid) * 100 : 0,
+      equity: valid ? ((sum('wins', idx) + sum('tieShares', idx)) / valid) * 100 : 0,
     };
   }
   return { perPlayer, sims: valid };

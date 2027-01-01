@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { runAnalysis, unitName, useSavedImports } from './coachingData.js';
+import { runAnalysis, useSavedImports } from './coachingData.js';
+import { unitName } from './bankroll.js';
 import { readStudyGoal } from './trainingProgress.js';
 import { dailyPlan } from './dailyPractice.js';
 import { countLabel } from './training.js';
@@ -36,15 +37,17 @@ export function DailyPractice({ account, focus, clear, recommendation, pro, rema
   const { snapshot, retry } = recommendation;
   const goal = useMemo(() => pro ? readStudyGoal(account) : null, [account, pro]);
   if (!pro && !remaining) return null;
-  if (!focus && !snapshot) return <div className="tr-daily-loading" role="status">Preparing today’s practice…</div>;
+  const waiting = !focus && !snapshot;
   const target = focus || snapshot?.best;
   const plan = dailyPlan({ focus: target, pro, remaining, bank, history, goal });
-  return <section className="tr-panel tr-daily" aria-labelledby="daily-title">
+  // The card takes up its full height from the start, so the exercises below stay in place.
+  return <section className="tr-panel tr-daily" aria-labelledby="daily-title" style={waiting ? { visibility: 'hidden' } : undefined}>
+    {waiting && <div className="tr-panel tr-daily-loading" role="status">Preparing today’s practice…</div>}
     <div className="tr-daily-title">
       <h2 id="daily-title">{focus ? 'Targeted practice' : 'Today’s practice'}</h2>
       <p>{plan.note}{target ? ' · ' + unitName(target.unit) : ''}</p>
       {focus ? <button className="tr-text" onClick={clear}>Use today’s mix</button> :
-        target ? <button className="tr-text" onClick={() => navigate('leaks', target.unit)}>View finding <ArrowRight size={14}/></button> : null}
+        <button className="tr-text" style={target ? undefined : { visibility: 'hidden' }} onClick={() => navigate('leaks', target.unit)}>View finding <ArrowRight size={14}/></button>}
     </div>
     <ol>
       {plan.blocks.map(block => <li key={block.title}><strong>{block.count}</strong>{block.title}</li>)}
@@ -56,7 +59,7 @@ export function DailyPractice({ account, focus, clear, recommendation, pro, rema
       </button>
       {!pro && <small>Uses {plan.count} of {remaining} left today.</small>}
     </div>
-    {!focus && snapshot.failed && <small className="tr-daily-retry">Saved hands unavailable. Using training data only.{' '}
+    {!focus && snapshot?.failed && <small className="tr-daily-retry">Saved hands unavailable. Using training data only.{' '}
       <button className="tr-text" onClick={retry}>Retry import analysis</button></small>}
   </section>;
 }

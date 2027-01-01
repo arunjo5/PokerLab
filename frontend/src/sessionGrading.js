@@ -1,7 +1,9 @@
 import { ReplayEngine as E } from './replayerEngine.js';
 import { preflopAdvice, actionName } from './preflopGuide.js';
 import { dealtIn, formatLabel, handFormat } from './handFormat.js';
+import { presetOpens } from './openingRanges.js';
 import { cardsToKey, solve } from './solverEngine.js';
+import { onlyBeatsBluffs } from './training.js';
 import { exactRangeEquity } from './trainingMath.js';
 import { personalDrill } from './trainingPersonal.js';
 import { studyRanges, trainingSolve, trainingResult } from './trainingSolve.js';
@@ -25,7 +27,7 @@ export function gradingInputs(hands) {
         ({ frame, street, type, pot, call, eligiblePot, board })),
       replay: {
         setup: {
-          seats, sb: setup.sb, bb: setup.bb, ante: setup.ante, antes: setup.antes,
+          seats, sb: setup.sb, bb: setup.bb, ante: setup.ante, antes: setup.antes, dead: setup.dead,
           ...(setup.posts && { posts: setup.posts.map(({ seat, amount, type }) => ({ seat, amount, type })) }),
         },
         actions: actions.map(({ street, seat, type, amount }) => ({ street, seat, type, amount })),
@@ -36,12 +38,12 @@ export function gradingInputs(hands) {
 
 // Grade only uncomplicated action sequences. Never use a later fold to decide
 // which ranges or stacks the opener could reasonably have faced.
-function preflop(row, d, format) {
+export function preflop(row, d, format) {
   const { hero, replay: { setup, actions } } = row;
   const { seats, bb: blind } = setup;
   // The guide assumes two regular blinds. Keep unusual posts for pot and
   // stack reconstruction on later streets, where the actual price matters.
-  if (!format || setup.posts || setup.ante || setup.antes?.some(Boolean)) return null;
+  if (!format || setup.posts || setup.dead || setup.ante || setup.antes?.some(Boolean)) return null;
   const dealt = E.dealtOrder(setup);
   const positions = E.positionsForCount(dealt.length);
   const position = seat => positions[dealt.indexOf(seat)];
@@ -80,23 +82,38 @@ function preflop(row, d, format) {
   // Avoid applying a deeper guide where a remaining short stack can shove.
   const otherStack = Math.min(opponent == null ? Infinity : seats[opponent].stack,
     ...behind.filter(i => !earlier.some(a => a.seat === i && a.type === 'fold')).map(i => seats[i].stack));
-  const stack = Math.min(seats[hero].stack, otherStack) / blind;
-  if (stack < (headsUp ? 12 : 20) || (decision === 'vs3bet' && threeBet >= stack)) return null;
-  const advice = preflopAdvice({
-    key: cardsToKey(...seats[hero].cards), seats: dealt.length, pos, left, stack, decision,
-    from: position(first?.seat), open, threeBet,
+  const least = Math.min(seats[hero].stack, otherStack) / blind;
+  if (least < (headsUp ? 12 : 20) || (decision === 'vs3bet' && threeBet >= least)) return null;
+  // Above that, a player still to act does not make the others short.
+  const stack = decision === 'facing' ? Math.min(seats[hero].stack, seats[opponent].stack) / blind : least;
+  const key = cardsToKey(...seats[hero].cards);
+  const { tier, limit, action } = preflopAdvice({
+    key, seats: dealt.length, pos, left, stack, decision, from: position(first?.seat), open, threeBet,
   });
-  const { tier, limit, action } = advice;
   const size = actions[d.frame].amount / blind;
+  // Moving in is a usual size once a normal raise would take a large part of the stack.
+  // First in or over a limp, only heads up and not with the strongest or weakest hands.
+  const allIn = most => size >= stack && stack <= most;
+  const shove = headsUp && tier >= 3 && tier <= 6 && allIn(decision === 'vsLimp' ? 20 : 15);
   const unusual = d.type === 'raise' && (decision === 'leading' || decision === 'vsLimp'
-    ? size > 4 || size < 2
-    : decision === 'facing' ? size > 5 * open || size < 2 * open - 1 : size > 4 * threeBet || size < 2 * threeBet - open);
+    ? !shove && (size > 4 || size < 2)
+    : decision === 'facing' ? !allIn(12 * open) && (size > 5 * open || size < 2 * open - 1)
+      : !allIn(7 * threeBet) && (size > 4 * threeBet || size < 2 * threeBet - open));
   const marginal = tier === limit || tier === limit + 1;
   const alternative = d.type !== 'fold' && action !== 'fold';
-  const points = action === d.type ? unusual ? 50 : 100 : marginal || alternative ? 50 : 0;
+  // With only the big blind left, limping and raising are worth about the same.
+  // Deep and heads up, limping a hand the guide raises loses value.
+  const differs = decision === 'leading' && action !== d.type;
+  const equal = differs && alternative && left === 1 && (!headsUp || d.type === 'raise' || stack < 30);
+  // The range picker's presets open slightly different hands. Accept either chart.
+  const close = differs && !headsUp && d.type !== 'call' && presetOpens(key, left) === (d.type === 'raise');
+  const matches = action === d.type || equal || close;
+  const points = matches ? unusual ? 50 : 100 : marginal || alternative ? 50 : 0;
   const target = actionName(action, decision);
   const played = actionName(d.type, decision) + (d.type === 'raise' ? ' to ' + bb(size) : '');
-  const note = action === d.type ? unusual ? 'This size falls outside the guide. Review how much you risk.' :
+  const note = matches ? unusual ? 'This size falls outside the guide. Review how much you risk.' :
+    equal ? (headsUp ? 'Limping' : 'Completing') + ' and raising are worth about the same with this holding.' :
+    close ? 'Opening charts differ on this holding. Raising and folding are both reasonable.' :
     'Your action matches the guide.' : alternative ? 'The guide takes a different line with this holding. Compare both options.' :
     marginal ? 'This holding is close to the cutoff. Consider the opponent’s tendencies.' :
     action === 'fold' ? 'Consider the cost of continuing with the weaker part of your range.' :
@@ -105,17 +122,27 @@ function preflop(row, d, format) {
   return { points, target, played, explanation, limit, tier };
 }
 
+// Equity against the half of a range that does best against this hand.
+function strongerHalf(hands) {
+  const half = [...hands].sort((a, b) => a - b).slice(0, Math.ceil(hands.length / 2));
+  return half.reduce((sum, n) => sum + n, 0) / half.length;
+}
+
 function priceCheck(drill) {
   const price = 100 * drill.call / (drill.eligiblePot + drill.call);
   const cards = drill.seats[drill.hero].cards;
   const { narrow, wide } = studyRanges(drill.format);
-  const equity = [narrow, wide].map(keys => exactRangeEquity(cards, keys, drill.board).equity);
+  const results = [narrow, wide].map(keys => exactRangeEquity(cards, keys, drill.board));
+  const equity = results.map(r => r.equity);
   const low = Math.min(...equity), high = Math.max(...equity);
-  const target = low >= price + 3 ? 'Call' : high <= price - 3 ? 'Fold' : null;
+  // Players who move in hold few of the weak hands in these ranges.
+  const strong = strongerHalf(results[1].hands);
+  const target = Math.min(low, strong) >= price + 3 ? 'Call' : high <= price - 3 ? 'Fold' : null;
   const points = target ? Number(drill.original.value === target.toLowerCase()) * 100 : null;
   const explanation = 'Calling needs ' + pct(price) + '. Equity is ' + pct(equity[0]) +
     ' against the narrower range and ' + pct(equity[1]) + ' against the wider range. ' +
-    (target ? 'Both support a ' + target.toLowerCase() + '.' :
+    (target ? 'Both support a ' + target.toLowerCase() + '.' : low >= price + 3 ?
+      'Against the stronger half of the wider range it is only ' + pct(strong) + ', so a call relies on bluffs. Excluded from scoring.' :
       'The price is close or the ranges disagree. Excluded from scoring.');
   return { points, target, explanation };
 }
@@ -133,6 +160,11 @@ function riverCheck(job) {
   const target = values.find(v => v.ev === best).label;
   const tolerance = Math.max(.1, job.spot.pot * .01);
   const smallGap = Math.max(.5, job.spot.pot * .05);
+  const { pot, chipsPerBb } = job.spot, { call } = job.opts.reviewNode.startHere;
+  // An action that is worse than folding stays a mistake.
+  if (best > tolerance && loss <= best && onlyBeatsBluffs(values[1].ev, pot, call, chipsPerBb)) {
+    return { points: null, explanation: 'Continuing against a bet this large depends on how often the opponent bluffs. Excluded from scoring.' };
+  }
   const points = loss <= tolerance ? 100 : loss <= smallGap ? 50 : 0;
   const explanation = loss <= tolerance ? 'Within ' + bb(tolerance) + ' of the best estimate.' :
     'Estimated gap of ' + bb(loss) + ' against the example range.';

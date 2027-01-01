@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { apiCall, jsonBody } from './api.js';
-import { combinedBank, finishPayload, recordAnswer, FREE_BANK, FREE_DAILY, FREE_HISTORY } from './training.js';
+import { allowed, combinedBank, countLabel, finishPayload, recordAnswer, FREE_BANK, FREE_DAILY, FREE_HISTORY } from './training.js';
 import { exercise, loadExercise, makeSet } from './trainingDrills.js';
 import { Practice, PersonalSetup } from './TrainingSetup.jsx';
 import TrainingExercise from './TrainingExercise.jsx';
+import { estimateMissing } from './TrainingSolve.jsx';
 import { Bank, History, Recent, Report } from './TrainingReport.jsx';
 import { TrainingProgress } from './TrainingProgress.jsx';
 import { DailyPractice, usePracticeFocus } from './DailyPractice.jsx';
 import { dailyEntries } from './dailyPractice.js';
+import { keepPractice } from './navigation.js';
 import './training.css';
 
 const post = (body, signal) => apiCall('/api/training', { method: 'POST', signal, ...jsonBody(body) });
@@ -28,7 +30,7 @@ function useTrainingData(isPro) {
     active.current = ac;
     setLoading(true);
     setError('');
-    const result = await apiCall('/api/training' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), { signal: ac.signal });
+    const result = await apiCall('/api/training' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), { signal: ac.signal, retryLimit: 2 });
     if (ac.signal.aborted) return;
     setLoading(false);
     if (!result.ok || !Array.isArray(result.history) || !Array.isArray(result.bank)) {
@@ -40,8 +42,10 @@ function useTrainingData(isPro) {
       setError('Could not load the rest of your history.');
       return;
     }
+    // The allowance renews on the server's clock. An older API does not send the time left.
+    result.resetAt = Date.now() + (result.resetIn ?? 86400000 - Date.now() % 86400000);
     setData(prev => cursor && prev ? {
-      ...result, history: [...prev.history, ...result.history],
+      ...result, months: prev.months, history: [...prev.history, ...result.history],
       bank: combinedBank(prev.bank, result.bank),
     } : result);
   }, []);
@@ -51,10 +55,9 @@ function useTrainingData(isPro) {
   }, [load, isPro]);
   useEffect(() => {
     if (data?.plan !== 'free') return;
-    const midnight = new Date();
-    midnight.setUTCHours(24, 0, 0, 0);
-    const refresh = setTimeout(() => load(), midnight - Date.now() + 100);
-    return () => clearTimeout(refresh);
+    // One long timer can stall while a laptop sleeps.
+    const timer = setInterval(() => { if (Date.now() >= data.resetAt) load(); }, 30000);
+    return () => clearInterval(timer);
   }, [data, load]);
   return { data, load, setData, loading, loadError };
 }
@@ -73,13 +76,17 @@ function Play({ run, changeRun, finish, quit, pro, onSolver }) {
     stepBack={() => changeRun(old => ({ ...old, index: old.index - 1 }))}/>;
 }
 
-export default function TrainingView({ header, account, isPro, temporary, workspace, update, navigate, onSolver, onImport, savedImports }) {
+export default function TrainingView({ header, account, isPro, refreshPlan, temporary, workspace, update, navigate, onSolver, onImport, savedImports }) {
   const { data, load, setData, loading, loadError } = useTrainingData(isPro);
-  const { page = 'practice', run, report, mode = 'preflop', source, focus, localBank = [] } = workspace;
+  const { page = 'practice', run, starting, report, mode = 'preflop', source, focus, localBank = [] } = workspace;
   const [error, setError] = useState(null);
   const [activity, setActivity] = useState('');
   const active = useRef(null);
-  const pro = isPro && data?.plan === 'pro';
+  const resumed = useRef(false);
+  // The server's answer is newer than the plan this tab remembers.
+  const pro = data?.plan === 'pro';
+  const outdated = !!data && pro !== isPro;
+  useEffect(() => { if (outdated) refreshPlan(); }, [outdated, refreshPlan]);
   const recommendation = usePracticeFocus(account, pro,
     !!data && page === 'practice' && !focus && (pro || data.remaining > 0), savedImports);
   useEffect(() => {
@@ -89,10 +96,18 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
   const history = pro ? data.history : data?.history.slice(0, FREE_HISTORY);
   const bank = combinedBank(pro ? saved : saved.slice(0, Math.max(0, FREE_BANK - localBank.length)),
     pro ? localBank : localBank.slice(0, FREE_BANK));
+  // Later pages on Pro. On Free, spots from Pro beyond the 25 shown.
+  const unloaded = Math.max(0, (data?.saved ?? 0) - saved.length);
   const upgrade = () => navigate('plans');
   const patch = values => update(old => ({ ...old, ...values }));
+  const show = values => { keepPractice(null); patch(values); };
   const changeRun = change => update(prev => prev.run?.id === run.id ? { ...prev, run: change(prev.run) } : prev);
   useEffect(() => () => active.current?.abort(), []);
+  // Runs only after the page was drawn. A set that can't be drawn is not
+  // stored again and is gone after the next reload.
+  useEffect(() => {
+    if (data && !run?.restored) keepPractice(account, workspace);
+  }, [data, run, account, workspace]);
   useEffect(() => {
     document.documentElement.scrollTop = 0;
   }, [page, run?.index]);
@@ -115,27 +130,37 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
     setActivity('');
   }
 
-  async function start(options, id = uuid()) {
+  async function start(options, id) {
     if (active.current) return;
     const signal = begin('Preparing hands…');
     try {
-      const { mode, count, config, seconds, deferred, custom } = options;
+      const { mode, count = options.plan?.count ?? options.entries.length, config, seconds, deferred, custom } = options;
+      // The server may have counted a start whose answer was lost. Its ID is not charged again.
+      id ??= starting?.mode === mode && starting.count === count && starting.custom === custom ? starting.id : uuid();
       let entries = options.plan ? dailyEntries(options.plan, pro, id) : options.entries || makeSet(mode, config, count, id);
       // Validate the set before reserving daily exercises. A deleted replay
       // or a hand with missing action data must never cost a training slot.
       if (options.entries || options.plan) {
         const valid = [];
+        const onWait = seconds => setActivity('Too many requests. Continuing in ' + countLabel(seconds, 'second') + '…');
         for (let i = 0; i < entries.length; i += 4) {
           const batch = entries.slice(i, i + 4);
-          const drills = await Promise.all(batch.map(item => loadExercise(item, signal)));
+          const drills = await Promise.all(batch.map(item => loadExercise(item, signal, onWait)));
           if (signal.aborted) return;
+          setActivity('Preparing hands…');
           drills.forEach((drill, j) => { if (drill) valid.push({ ...batch[j], drill }); });
         }
         entries = valid;
       }
-      if (!entries.length) throw new Error('These decisions couldn’t be reconstructed. Choose another session.');
+      if (!entries.length) {
+        load();
+        throw new Error('These decisions couldn’t be reconstructed. Choose another session.');
+      }
+      patch({ starting: { id, mode, count, entries, seconds, deferred, custom } });
       const result = await post({ op: 'start', id, mode, count: entries.length, custom }, signal);
       if (signal.aborted) return;
+      // Without a code the answer was lost and the set may be counted.
+      if (result.ok || result.code) show({ starting: null });
       if (!result.ok) {
         if (result.code === 'daily_limit' || result.code === 'pro_required') load();
         throw new Error(result.error);
@@ -148,10 +173,23 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
     } finally { end(signal); }
   }
 
-  async function finish(withoutLinks = false) {
+  // Continue what a reload or another page interrupted, a start only once per
+  // visit and not over practice that was chosen elsewhere since.
+  useEffect(() => {
+    if (data && run?.restored) show({ run: { ...run, restored: false, since: Date.now() } });
+    if (!data || !starting || run || resumed.current) return;
+    resumed.current = true;
+    if (!focus && !source) start(starting, starting.id);
+  });
+
+  async function finish(withoutLinks = false, records = run.records) {
     if (active.current) return;
     const signal = begin('Saving report…');
-    const { body, local } = finishPayload(run, bank);
+    changeRun(old => ({ ...old, sent: true }));
+    if (pro) records = await estimateMissing(records, signal);
+    if (signal.aborted) return;
+    changeRun(old => ({ ...old, records }));
+    const { body, local } = finishPayload({ ...run, records }, bank, Date.now(), pro);
     if (withoutLinks) body.changes = body.changes.filter(change => !change.item.ref.handId);
     const result = await post(body, signal);
     if (signal.aborted) return;
@@ -160,14 +198,18 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
       const missing = result.code === 'hand_unavailable';
       setError({ message: result.error, finishing: true,
         label: missing ? 'Save report without hand links' : 'Try again',
-        retry: () => finish(missing || withoutLinks) });
+        retry: () => finish(missing || withoutLinks, records) });
       return;
     }
     const items = combinedBank(localBank, local);
     patch({ page: 'report', run: null, source: null, localBank: pro ? items : items.slice(0, FREE_BANK),
-      report: { records: run.records, summary: body.summary } });
+      report: { records, summary: body.summary, skipped: result.skipped } });
     load();
   }
+
+  // After leaving while the report was being saved, show it on return. The
+  // server keeps the first one, so more answers would be lost.
+  useEffect(() => { if (data && run?.sent && !error) finish(); });
 
   async function remove(item) {
     if (active.current) return;
@@ -188,7 +230,7 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
   const personal = () => go('personal');
   const remaining = data?.remaining ?? FREE_DAILY;
   const play = run && page === 'play';
-  const finishing = play && (activity || error?.finishing);
+  const finishing = play && (activity || error?.finishing || run.sent);
   return <>
     {header}
     <main className="training site-width">
@@ -197,7 +239,7 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
         <nav aria-label="Training sections">
           {Object.entries(tabs).map(([id, title]) => <button key={id} disabled={!!activity}
             aria-current={(page === 'personal' ? 'practice' : page) === id ? 'page' : undefined}
-            onClick={() => go(id)}>{title}{id === 'bank' && bank.length > 0 && <span>{bank.length}</span>}</button>)}
+            onClick={() => go(id)}>{title}{id === 'bank' && bank.length > 0 && <span>{(bank.length + unloaded).toLocaleString('en-US')}</span>}</button>)}
         </nav>
         {data && !pro && <span>{remaining} of {FREE_DAILY} left today</span>}
       </div>}
@@ -221,19 +263,19 @@ export default function TrainingView({ header, account, isPro, temporary, worksp
           <PersonalSetup key={temporary?.session.id || 'library'} source={source} temporary={temporary}
             pro={pro} start={start} busy={busy} onImport={onImport} navigate={navigate}/>
         </>}
-        {page === 'bank' && <Bank bank={bank} pro={pro} remaining={remaining} busy={busy} start={start}
+        {page === 'bank' && <Bank bank={bank} unloaded={unloaded} pro={pro} remaining={remaining} busy={busy} start={start}
           remove={remove} upgrade={upgrade} home={back}/>}
-        {page === 'history' && <History history={history} pro={pro} more={pro && !!data.nextCursor} home={back} upgrade={upgrade}/>}
-        {page === 'progress' && !loadError && <TrainingProgress account={account} history={history} bank={bank}
+        {page === 'history' && <History history={history} months={data.months} pro={pro} more={pro && !!data.nextCursor} home={back} upgrade={upgrade}/>}
+        {page === 'progress' && !loadError && <TrainingProgress account={account} history={history} months={data.months} bank={bank}
           pro={pro} onUpgrade={upgrade} onPractice={chosen => go('practice', chosen || mode)}
           onBank={() => go('bank')} more={!!data.nextCursor}/>}
         {['history', 'bank'].includes(page) && pro && data.nextCursor &&
           <button className="btn tr-load" disabled={busy} onClick={() => load(data.nextCursor)}>Load more</button>}
         {page === 'report' && report && <Report {...report} pro={pro} home={back} mistakes={() => go('bank')}
-          due={bank.some(item => !item.archived && item.due <= new Date().toISOString())}
+          due={bank.some(item => allowed(item, pro) && item.due <= new Date().toISOString())}
           next={() => report.summary.mode === 'personal' ? personal() : go('practice', ['daily', 'mistakes'].includes(report.summary.mode) ? mode : report.summary.mode)}/>}
       </>}
-      {play && data && !finishing && <Play run={run} pro={pro} onSolver={onSolver} changeRun={changeRun}
+      {play && data && !finishing && !run.restored && <Play run={run} pro={pro} onSolver={onSolver} changeRun={changeRun}
         finish={() => finish()} quit={back}/>}
     </main>
   </>;

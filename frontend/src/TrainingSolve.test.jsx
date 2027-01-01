@@ -3,11 +3,11 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { exampleReplay } from './playgroundExample.js';
 import { solve } from './solverEngine.js';
 import { screenSession } from './reviewSession.js';
-import { defaults } from './training.js';
+import { defaults, ratesFor } from './training.js';
 import { makeDrill } from './trainingCatalog.js';
 import { personalDrill } from './trainingPersonal.js';
 import { trainingRanges, trainingResult, trainingSolve } from './trainingSolve.js';
-import TrainingSolve from './TrainingSolve.jsx';
+import TrainingSolve, { estimateMissing } from './TrainingSolve.jsx';
 
 function river(hero = 0, replay = exampleReplay) {
   const row = screenSession([{ id: 'h', replay: { ...replay, hero } }]).hands[0];
@@ -31,6 +31,14 @@ describe('decision-specific river solver', () => {
       }
     }
   });
+
+  it('solves long enough for the EV of a single hand to settle', () => {
+    // At 256 rounds the range looks solved, yet these losses are 0.71 and 0.78 bb too high.
+    for (const [seed, index, answer] of [['ev', 6, { value: 'check' }], ['river', 15, { value: 'raise', size: 100 }]]) {
+      const { job } = trainingSolve(makeDrill('river', defaults('river'), seed, index), answer);
+      expect(trainingResult(solve(job.board, job.oopKeys, job.ipKeys, job.spot, job.opts)).loss).toBeLessThan(.1);
+    }
+  }, 20_000);
 
   it('scores the actual hand inside a range, without using showdown or later action', () => {
     const drill = { ...river(), range: ['AA', 'KK'] };
@@ -80,13 +88,24 @@ describe('decision-specific river solver', () => {
 
   it('uses opponent reply locks for modeled exercises and forwards the model to the full setup', () => {
     const rates = { bet: 50, fold: 100, raise: 0 };
-    const drill = { ...river(), mode: 'exploit', config: { profile: 'custom', rates } };
-    const { job, draft } = trainingSolve(drill, { value: 'raise', size: 32 });
+    const drill = { ...river(1), mode: 'exploit', config: { profile: 'custom', rates } };
+    const bet = { value: 'bet', size: 7.5 };
+    const { job, draft } = trainingSolve(drill, bet);
     const result = run(job);
     expect(result.locks.fold.achieved).toBeCloseTo(1);
     expect(result.values.find(a => a.played).ev).toBeCloseTo(drill.pot);
-    expect(draft.exploit).toMatchObject({ mode: 'exploit', custom: rates, villain: 'OOP' });
-    expect(trainingSolve({ ...drill, config: { profile: 'balanced', rates } }, call).job.opts.exploit).toBeUndefined();
+    expect(draft.exploit).toMatchObject({ mode: 'exploit', custom: rates, villain: 'IP' });
+    expect(trainingSolve({ ...drill, config: { profile: 'balanced', rates } }, bet).job.opts.exploit).toBeUndefined();
+  });
+
+  it('does not apply the fold-to-a-bet rate to a bettor who faces a raise', () => {
+    const config = { ...defaults('exploit'), profile: 'nit', rates: ratesFor('nit'), decision: 'facing' };
+    for (let i = 0; i < 6; i++) {
+      const drill = { ...makeDrill('exploit', config, 'nit', i), config };
+      const { job, draft } = trainingSolve(drill, { value: drill.solution.value });
+      expect(run(job).loss).toBeLessThan(.5);
+      expect(draft.exploit.custom).toEqual(config.rates);
+    }
   });
 
   it('resolves a curated check-back immediately and does not apply later bets', () => {
@@ -110,6 +129,24 @@ describe('decision-specific river solver', () => {
     expect(result.values.map(a => a.label)).toEqual(['Fold', 'Call']);
     expect(result.values.find(a => a.played).ev).toBeCloseTo(27.5);
     expect(result.loss).toBe(0);
+  });
+
+  it('opens the full solver with only the bet that was made', () => {
+    const facing = amount => {
+      const replay = structuredClone(exampleReplay);
+      replay.actions.at(-2).amount = amount;
+      const { draft } = trainingSolve(river(0, replay), call);
+      const { nodes } = solve(draft.board, draft.oopSide.keys, draft.ipSide.keys, draft.spot, { iterations: 1 });
+      return { spot: draft.spot, labels: nodes.map(n => n.label) };
+    };
+    for (const [amount, pct] of [[14, 35], [40, 100]]) {
+      const { spot, labels } = facing(amount);
+      expect(spot.betSizes.map(b => b.pct)).toEqual([pct]);
+      expect(labels).toContain(`IP — facing OOP bet ${pct}%`);
+    }
+    expect(facing(160).spot).toMatchObject({ betSizes: [], allIn: true });
+    const first = trainingSolve(river(1), { value: 'bet', size: 7.5 }).draft;
+    expect(first.spot.betSizes.map(b => b.pct)).toEqual([37.5, 50, 100]);
   });
 
   it('declines multiway play, incomplete boards and unavailable choices', () => {
@@ -152,6 +189,65 @@ describe('river feedback', () => {
     expect(onResult.mock.calls[2][0].values.find(a => a.played).ev).toBe(30);
     fireEvent.click(screen.getByRole('button', { name: 'Open river setup' }));
     expect(onSolver.mock.calls[0][0].oopSide.keys).toEqual(['88']);
+  });
+
+  it('explains a gap that is not counted because the answer matches the baseline', async () => {
+    vi.stubGlobal('Worker', class {
+      terminate() {}
+      postMessage() {
+        const actionValues = [{ label: 'Call', played: true, ev: 1 }, { label: 'Fold', played: false, ev: 1.6 }];
+        this.onmessage({ data: { type: 'done', result: { actionValues } } });
+      }
+    });
+    const { rerender } = render(<TrainingSolve drill={river()} answer={call} matched/>);
+    expect(await screen.findByText('0.60 bb below best')).toBeVisible();
+    expect(screen.getByText(/the gap isn’t counted/)).toBeVisible();
+    rerender(<TrainingSolve drill={river()} answer={call}/>);
+    expect(await screen.findByText('0.60 bb below best')).toBeVisible();
+    expect(screen.queryByText(/the gap isn’t counted/)).toBeNull();
+  });
+
+  it('explains a gap that is not counted because a call against a big bet relies on bluffs', async () => {
+    vi.stubGlobal('Worker', class {
+      terminate() {}
+      postMessage() {
+        const actionValues = [{ label: 'Fold', played: true, ev: 0 }, { label: 'Call', played: false, ev: 4 }];
+        this.onmessage({ data: { type: 'done', result: { actionValues } } });
+      }
+    });
+    // 20 or 10 bb into a pot of 20 bb.
+    const facing = amount => {
+      const replay = structuredClone(exampleReplay);
+      replay.actions.at(-2).amount = amount;
+      return river(0, replay);
+    };
+    const { rerender } = render(<TrainingSolve drill={facing(40)} answer={{ value: 'fold' }}/>);
+    expect(await screen.findByText('4.00 bb below best')).toBeVisible();
+    expect(screen.getByText(/relies on bluffs, so a fold isn’t counted as a mistake/)).toBeVisible();
+    rerender(<TrainingSolve drill={facing(20)} answer={{ value: 'fold' }}/>);
+    expect(await screen.findByText('4.00 bb below best')).toBeVisible();
+    expect(screen.queryByText(/relies on bluffs/)).toBeNull();
+  });
+
+  it('shares the missing estimates of a long set among four workers', async () => {
+    const workers = [];
+    vi.stubGlobal('navigator', { hardwareConcurrency: 8 });
+    vi.stubGlobal('Worker', class {
+      constructor() { workers.push(this); }
+      terminate = vi.fn();
+      postMessage = vi.fn();
+    });
+    const reply = (worker, ev) => worker.onmessage({ data: { type: 'done',
+      result: { actionValues: [{ played: true, ev: 0 }, { played: false, ev }] } } });
+    const records = Array.from({ length: 6 }, () => ({ drill: river(), answer: call }));
+    const estimates = estimateMissing(records, new AbortController().signal);
+    expect(workers).toHaveLength(4);
+    // The last worker is the fastest and takes the two hands that are left.
+    for (const loss of [3, 4, 5]) reply(workers[3], loss);
+    for (const loss of [2, 1, 0]) reply(workers[loss], loss);
+    expect((await estimates).map(r => r.loss)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(workers.map(w => w.postMessage.mock.calls.length)).toEqual([1, 1, 1, 3]);
+    for (const { terminate } of workers) expect(terminate).toHaveBeenCalled();
   });
 
   it('terminates previous work and ignores late worker replies', () => {

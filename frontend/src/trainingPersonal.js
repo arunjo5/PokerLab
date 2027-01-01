@@ -23,7 +23,7 @@ export function personalDrill(row, frame = row?.best?.frame) {
   if (!d || !E.STREET_NAMES[d.street] || !(setup?.bb > 0) ||
       setup.seats?.[hero]?.cards?.length !== 2 || row.replay.heroAbsent) return null;
   const index = frame - d.street;
-  const original = actions?.[index];
+  let original = actions?.[index];
   if (original?.seat !== hero || original.type !== d.type || (original.street || 0) !== d.street) return null;
 
   const state = E.initState(setup);
@@ -58,8 +58,9 @@ export function personalDrill(row, frame = row?.best?.frame) {
   let sizing;
   if ((legal.canBet || legal.canRaise) && otherMax > legal.toCall) {
     const action = legal.canBet ? 'bet' : 'raise';
-    const min = legal.canBet ? legal.minBet : legal.minRaiseTo;
-    const max = Math.min(legal.maxTo, Math.max(min, otherMax));
+    // Chips the opponents cannot match are returned, so they are never at risk.
+    const max = Math.min(legal.maxTo, otherMax);
+    const min = Math.min(max, legal.canBet ? legal.minBet : legal.minRaiseTo);
     const suggested = Math.round(legal.canBet ? state.pot / 2 : 3 * legal.toCall);
     values.push(action);
     sizing = {
@@ -68,6 +69,8 @@ export function personalDrill(row, frame = row?.best?.frame) {
       step: units(1),
     };
   }
+  // A raise that no opponent can match puts no more at risk than a call.
+  if (original.type === 'raise' && otherMax <= legal.toCall) original = { type: 'call' };
   if (values.length < 2 || !values.includes(original.type)) return null;
   const seats = setup.seats.map((seat, i) => ({
     name: seat.name || E.posLabel(setup, i), pos: E.posLabel(setup, i),
@@ -81,8 +84,8 @@ export function personalDrill(row, frame = row?.best?.frame) {
     pot: units(state.pot), call: units(legal.callAmt), eligiblePot: units(d.eligiblePot ?? state.pot),
     board: d.board, seats, hero, villain, history, chipsPerBb: setup.bb, river,
     options: values.map(value => ({ value, label: capitalize(value) })), sizing,
-    original: { value: original.type, ...(sized(original.type) && { size: units(original.amount) }) },
-    detail: d.detail,
+    original: { value: original.type, ...(sized(original.type) && { size: Math.min(units(original.amount), sizing.max) }) },
+    detail: original.type === d.type ? d.detail : 'Nobody could match your raise, so it counts as a call.',
   };
 }
 

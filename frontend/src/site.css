@@ -168,6 +168,8 @@ details[open] summary svg:last-child { transform:rotate(180deg); }
 .questions p { margin:0 0 22px; font-size:15px; }
 .upgrade-modal .plan-feats { margin:5px 0 8px; }
 .upgrade-modal .upgrade-price { color:var(--text-dim); font-size:14px; }
+.upgrade-foot { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.upgrade-foot .link-btn { margin-right:auto; }
 
 /* Help, account and authentication */
 .reading { max-width:min(720px,90%); margin:68px auto 110px; }
@@ -223,7 +225,7 @@ details[open] summary svg:last-child { transform:rotate(180deg); }
 .cap-alert { z-index:81; }
 .library-page { min-height:65vh; padding:46px 0 80px; max-width:910px; }
 .history-library .drawer-head { padding:0 0 24px; align-items:center; }
-.history-library .drawer-head > div { min-width:0; }
+.drawer-head > div { min-width:0; }
 .history-library .drawer-sub { font-size:14px; margin-top:10px; white-space:normal; }
 .history-library .drawer-tabs { padding:8px 0 15px; background:none; }
 .history-library .drawer-tab { font-size:14px; min-height:40px; }
@@ -239,7 +241,7 @@ details[open] summary svg:last-child { transform:rotate(180deg); }
 .history-library .hist-row:hover { background:var(--bg-elev); }
 .history-library .hist-row-stage { font-size:15px; letter-spacing:-.015em; font-weight:600; text-transform:none; white-space:normal; flex-wrap:wrap; flex-shrink:1; color:var(--text); overflow-wrap:anywhere; }
 .history-library .hist-row-meta, .history-library .hist-time { font-size:13px; }
-.history-library .hist-row-top { width:100%; align-items:baseline; }
+.history-library .hist-row-top { width:100%; align-items:baseline; flex-wrap:nowrap; }
 /* Wrap entire holdings so a lone turn or river never drops under HERO. */
 .hist-row-cards { column-gap:12px; }
 .hist-card-group { display:inline-flex; align-items:center; gap:3px; max-width:100%; }
@@ -305,6 +307,8 @@ details[open] summary svg:last-child { transform:rotate(180deg); }
 .calculator .results-meta { font-family:var(--font-ui); font-size:12px; }
 .calculator .results-empty { font-size:14px; color:var(--text-dim); padding:32px 0; text-align:center; }
 .calculator .results-table td { font-size:13px; }
+/* Equities of the previous cards. A quick recalculation replaces them without a flicker. */
+.equity-stale :is(.seat-equity, td.num, .eq-track-fill) { visibility:hidden; transition:visibility 0s .2s; }
 .calculator .pot-input-wrap label { font-size:12px; }
 .calculator .pot-input { font-size:16px; }
 @media(min-width:721px) and (max-height:805px) {

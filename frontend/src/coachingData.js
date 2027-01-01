@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
 import { sessionHands, unitFor } from './reviewSession.js';
 import { useStatsRevision } from './statsHands.js';
-
-export const unitName = unit => unit === 'chips' ? 'Chips' : 'Cash (' + unit + ')';
+import { newestFirst } from './historyDates.js';
+import { analyzeCoaching } from './coachingInsights.js';
 
 export function groupImports(rows) {
   const groups = new Map();
-  for (const row of rows) {
-    const unit = unitFor(row.replay || { setup: row.stats });
+  // Reports are paged by hand ID, but examples and lists start with the latest hands.
+  for (const row of [...rows].sort(newestFirst)) {
+    // The report comes from the latest import. An older replay can have another unit or lack the currency.
+    const unit = unitFor(row.stats ? { setup: row.stats } : row.replay);
     if (!groups.has(unit)) groups.set(unit, []);
     groups.get(unit).push(row);
   }
@@ -18,11 +20,8 @@ export function groupImports(rows) {
 // finding or a result produced for an old account, currency or plan.
 export async function runAnalysis(rows, options, signal) {
   signal.throwIfAborted();
-  const local = async () => {
-    const { analyzeCoaching } = await import('./coachingInsights.js');
-    signal.throwIfAborted();
-    return analyzeCoaching(rows, options);
-  };
+  // Imported with this file: a release removes files that an open tab has not loaded yet.
+  const local = async () => analyzeCoaching(rows, options);
   if (typeof Worker !== 'function' || !Worker.prototype?.addEventListener) return local();
   let worker;
   try {

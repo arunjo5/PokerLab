@@ -4,6 +4,7 @@ import { EmptyCardSlot, PlayingCard } from './Cards.jsx';
 import { SeatEquity, SeatHolding } from './Seat.jsx';
 import { sampleHand, sampleEquity } from './sampleHand.js';
 import { coachingViews, pathFor } from './navigation.js';
+import { ErrorBoundary } from './ErrorBoundary.jsx';
 
 const Playground = lazy(() => import('./Playground.jsx'));
 
@@ -45,11 +46,19 @@ export function SiteHeader({ view, navigate, themeToggle, userMenu, user, isPro,
   const ref = useRef(null);
   useEffect(() => {
     if (!open) return;
-    const outside = e => { if (!ref.current?.contains(e.target) || e.key === 'Escape') setOpen(false); };
+    // the menu comes before its button in the page, so the next Tab would miss it
+    ref.current.querySelector('.nav-list button').focus();
+    const outside = e => {
+      if (e.key !== 'Escape' && ref.current?.contains(e.target)) return;
+      setOpen(false);
+      if (e.key === 'Escape') ref.current?.querySelector('.nav-hamburger').focus();
+    };
     document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
     document.addEventListener('keydown', outside);
     return () => {
       document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
       document.removeEventListener('keydown', outside);
     };
   }, [open]);
@@ -64,7 +73,7 @@ export function SiteHeader({ view, navigate, themeToggle, userMenu, user, isPro,
         {Object.entries(tabs).map(([key,label]) => <button key={key} onClick={() => go(key)}
           aria-current={view === key || (key === 'stats' && (view === 'review' || coachingViews.includes(view))) ? 'page' : undefined}>{label}</button>)}
         <button onClick={() => go('plans')} className={isPro ? '' : 'btn-pro'} aria-current={view === 'plans' ? 'page' : undefined}>Pricing</button>
-        <button className="mobile-extra" onClick={() => go('demo')}>Try Pro</button>
+        {!isPro && <button className="mobile-extra" onClick={() => go('demo')}>Try Pro</button>}
         <button className="mobile-extra" onClick={() => go('help')}>Help center</button>
       </nav>
       <div className="nav-end">
@@ -80,9 +89,11 @@ export function SiteHeader({ view, navigate, themeToggle, userMenu, user, isPro,
 }
 
 export function DemoPanel({ tab = 'exploit' }) {
-  return <Suspense fallback={<div className="demo-loader" role="status">Loading sample hands…</div>}>
-    <Playground initialTab={tab}/>
-  </Suspense>;
+  return <ErrorBoundary text="The sample hands didn’t load.">
+    <Suspense fallback={<div className="demo-loader" role="status">Loading sample hands…</div>}>
+      <Playground initialTab={tab}/>
+    </Suspense>
+  </ErrorBoundary>;
 }
 
 // Keep the illustration free of controls. The calculator uses the same

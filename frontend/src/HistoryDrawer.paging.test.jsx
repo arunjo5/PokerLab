@@ -26,7 +26,7 @@ const withLinks = () => ({
 const baseProps = () => ({
   open: true, onClose: vi.fn(), history: [], loading: false, error: null,
   onLoad: vi.fn(), onToggleFavorite: vi.fn(), onDelete: vi.fn(), onClear: vi.fn(),
-  user: { name: 'Arun', email: 'a@b.c' },
+  user: { name: 'user_test01', email: 'a@b.c' },
   hasMore: false, loadingMore: false, onLoadMore: vi.fn(), onNeedStarred: vi.fn(),
 });
 
@@ -37,17 +37,17 @@ function renderDrawer(over = {}) {
 }
 
 const tabFor = (label) => screen.getByText(label).closest('button');
-const capNote = () => screen.queryByText(/Keeps your latest/);
+const capNote = () => screen.queryByText(/Replays and favorites stay/);
 const more = () => document.querySelector('.drawer-more');
 
 describe('HistoryDrawer cap note', () => {
   it('names the plan cap, and falls back to 500 without one', () => {
     const { rerender, props } = renderDrawer({ cap: 25 });
-    expect(capNote()).toHaveTextContent('Keeps your latest 25 hands, favorites first');
+    expect(capNote()).toHaveTextContent('Up to 25 hands. Replays and favorites stay.');
     rerender(<HistoryDrawer {...props} cap={5000} />);
-    expect(capNote()).toHaveTextContent('Keeps your latest 5,000 hands, favorites first');
+    expect(capNote()).toHaveTextContent('Up to 5,000 hands. Replays and favorites stay.');
     rerender(<HistoryDrawer {...props} cap={undefined} />);
-    expect(capNote()).toHaveTextContent('Keeps your latest 500 hands, favorites first');
+    expect(capNote()).toHaveTextContent('Up to 500 hands. Replays and favorites stay.');
   });
 
   it('hides the note when signed out, whatever the cap says', () => {
@@ -73,12 +73,28 @@ describe('HistoryDrawer Load more', () => {
     expect(props.onLoadMore).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the next page in the library without a second press', () => {
+    const rows = n => Array.from({ length: n }, (_, i) => item({ id: 'h' + i, name: 'spot ' + i }));
+    const { rerender, props } = renderDrawer({ inline: true, cap: 500, history: rows(60), hasMore: true });
+    fireEvent.click(more());
+    expect(props.onLoadMore).toHaveBeenCalledWith();
+    rerender(<HistoryDrawer {...props} history={rows(120)} />);
+    expect(document.querySelectorAll('.hist-row')).toHaveLength(120);
+    expect(more()).toHaveTextContent('Load more');
+  });
+
   it('swaps to a disabled Loading… while a page is in flight', () => {
     const { props } = renderDrawer({ history: [item()], hasMore: true, loadingMore: true });
     expect(more()).toHaveTextContent('Loading…');
     expect(more()).toBeDisabled();
     fireEvent.click(more());
     expect(props.onLoadMore).not.toHaveBeenCalled();
+  });
+
+  it('stays when every loaded hand was deleted but more are saved', () => {
+    renderDrawer({ hasMore: true });
+    expect(more()).toHaveTextContent('Load more');
+    expect(screen.queryByText('No saved hands yet')).toBeNull();
   });
 
   it('is an All-tab affordance only', () => {
@@ -94,9 +110,7 @@ describe('HistoryDrawer Load more', () => {
     expect(more()).toBeNull();
     fireEvent.click(tabFor('All'));
     expect(more()).not.toBeNull();
-    // and the loading / empty / error branches never reach the rows
-    rerender(<HistoryDrawer {...props} history={[]} hasMore />);
-    expect(more()).toBeNull();
+    // and the loading / error branches never reach the rows
     rerender(<HistoryDrawer {...props} history={[item()]} hasMore loading />);
     expect(more()).toBeNull();
     rerender(<HistoryDrawer {...props} history={[item()]} hasMore error="HTTP 500" />);
@@ -129,6 +143,7 @@ describe('HistoryDrawer onNeedStarred', () => {
 
   it('keeps the starred count in the tab as merged favorites arrive', () => {
     const { rerender, props } = renderDrawer({ history: [item({ id: 'a', name: 'one' })], hasMore: true });
+    fireEvent.click(tabFor('Starred'));
     expect(within(tabFor('Starred')).getByText('0')).toBeInTheDocument();
     rerender(<HistoryDrawer {...props} hasMore history={[
       item({ id: 'a', name: 'one' }),
@@ -136,5 +151,20 @@ describe('HistoryDrawer onNeedStarred', () => {
     ]} />);
     expect(within(tabFor('Starred')).getByText('1')).toBeInTheDocument();
     expect(within(tabFor('All')).getByText('2')).toBeInTheDocument();
+  });
+});
+
+describe('HistoryDrawer counts', () => {
+  it('counts every saved hand, not only the loaded page, and leaves out a partial starred count', () => {
+    const history = Array.from({ length: 60 }, (_, i) => item({ id: 'h' + i, name: 'hand ' + i, starred: i < 3 }));
+    const { rerender, props } = renderDrawer({ history, hasMore: true, saved: 1162, cap: 10000 });
+    expect(screen.getByText(/Signed in as/)).toHaveTextContent('Signed in as user_test01 · 1,162 hands');
+    expect(tabFor('All')).toHaveTextContent(/^All1,162$/);
+    expect(tabFor('Starred')).toHaveTextContent(/^Starred$/);
+    rerender(<HistoryDrawer {...props} hasMore={false} saved={60} />);
+    expect(screen.getByText(/Signed in as/)).toHaveTextContent('Signed in as user_test01 · 60 hands');
+    expect(tabFor('Starred')).toHaveTextContent(/^Starred3$/);
+    rerender(<HistoryDrawer {...props} history={[item()]} hasMore={false} saved={1} />);
+    expect(screen.getByText(/Signed in as/)).toHaveTextContent(/· 1 hand$/);
   });
 });

@@ -4,7 +4,7 @@ import { PlansView, FeatureList, PRO_FEATURES } from './PlansView.jsx';
 
 const FREE = { plan: 'free', interval: null, saveCap: 500, saved: 0, hasCustomer: false, billingEnabled: true };
 const PRO = { ...FREE, plan: 'pro', interval: 'year', hasCustomer: true };
-const USER = { name: 'Arun', email: 'a@b.c' };
+const USER = { name: 'user_test01', email: 'a@b.c' };
 
 function renderPlans(over = {}) {
   const props = {
@@ -79,6 +79,13 @@ describe('PlansView billing toggle', () => {
     expect(price().amount).toBe('$3');
   });
 
+  it('leaves Alt+Left to the browser', () => {
+    renderPlans();
+    const annual = screen.getByRole('tab', { name: /Annual/ });
+    expect(fireEvent.keyDown(annual, { key: 'ArrowLeft', altKey: true })).toBe(true); // not prevented
+    expect(annual).toHaveAttribute('aria-selected', 'true');
+  });
+
   it('shows the active monthly interval for existing subscribers', () => {
     renderPlans({ user: USER, plan: { ...PRO, interval: 'month' } });
     expect(screen.getByRole('tab', { name: 'Monthly' })).toHaveAttribute('aria-selected', 'true');
@@ -110,6 +117,26 @@ describe('PlansView CTA states', () => {
     expect(proCard().queryByRole('button', { name: 'Get Pro' })).toBeNull();
     fireEvent.click(proCard().getByRole('button', { name: 'Manage subscription' }));
     expect(props.onManage).toHaveBeenCalledTimes(1);
+  });
+
+  it('says when Pro ends once nothing renews', () => {
+    renderPlans({ user: USER, plan: { ...PRO, interval: null, expiresAt: '2027-01-20T12:00:00.000Z' } });
+    expect(proCard().getByRole('button', { name: 'Pro until Jan 20, 2027' })).toBeDisabled();
+    expect(proCard().getByRole('button', { name: 'Manage subscription' })).toBeEnabled();
+  });
+
+  it.each([
+    ['month', 'Monthly', /Annual/, 'You’re billed monthly'],
+    ['year', /Annual/, 'Monthly', 'You’re billed annually'],
+  ])('a %s subscriber sees Current plan only on their own tab', (interval, own, other, label) => {
+    renderPlans({ user: USER, plan: { ...PRO, interval } });
+    expect(proCard().getByRole('button', { name: 'Current plan' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('tab', { name: other }));
+    expect(proCard().queryByRole('button', { name: 'Current plan' })).toBeNull();
+    expect(proCard().getByRole('button', { name: label })).toBeDisabled();
+    expect(proCard().getByRole('button', { name: 'Manage subscription' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('tab', { name: own }));
+    expect(proCard().getByRole('button', { name: 'Current plan' })).toBeDisabled();
   });
 
   it('leaves billing actions out of the local Pro account', () => {

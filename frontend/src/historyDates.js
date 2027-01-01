@@ -2,7 +2,7 @@
 export function timestamp(value) {
   if (value == null || value === '') return null;
   let s = String(value).trim();
-  if (/^\d{14}$/.test(s)) { // PokerStars / GG header in handHistory.js
+  if (/^\d{14}$/.test(s)) { // YYYYMMDDHHMMSS
     s = s.replace(/^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)$/, '$1-$2-$3T$4:$5:$6Z');
   }
   let ms;
@@ -36,6 +36,26 @@ export function playedTime(row) {
   // Session-only records may have a source date but never use upload time.
   return row?.session?.playedAt ?? row?.replay?.session?.playedAt ?? null;
 }
+
+// A text history can cover many days. A break of six hours ends a sitting.
+const BREAK = 6 * 60 * 60 * 1000;
+export function sittings(rows) {
+  const groups = [];
+  let last = null;
+  for (const row of rows) {
+    const at = Date.parse(playedTime(row));
+    if (!groups.length || (last !== null && at - last > BREAK)) groups.push([]);
+    groups.at(-1).push(row);
+    if (at) last = at;
+  }
+  return groups;
+}
+
+// Latest hand first, undated hands last. Equal dates keep their order.
+export const newestFirst = (a, b) => (playedTime(b) || '').localeCompare(playedTime(a) || '');
+
+// Playing days are UTC days, like the date filters and the bankroll calendar.
+export const playedDay = at => at.slice(0, 10) + ' UTC';
 
 export function periodBounds({ period, from, to } = {}, now = new Date()) {
   if (period === 'custom') return [from || '', to || ''];

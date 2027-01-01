@@ -1,10 +1,12 @@
 // Replayer UI — build a hand, then step through it like a hand-history replayer.
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import * as PokerEngine from './pokerEngine.js';
 import { ReplayEngine } from './replayerEngine.js';
 import { PlayingCard, CardBack } from './Cards.jsx';
 import { CardPicker } from './Pickers.jsx';
+import { Backdrop } from './Backdrop.jsx';
 import { ShareModal } from './ShareModal.jsx';
+import { ConfirmDialog } from './ConfirmDialog.jsx';
 import { useFlash } from './hooks.js';
 import { encodeReplay, decodeReplay } from './replayShare.js';
 import { exampleReplay } from './playgroundExample.js';
@@ -15,7 +17,7 @@ import { Play, Upload } from 'lucide-react';
 // (BTN) sits at the bottom, near the viewer.
 function replaySeatPositions(n, compact, cfg) {
   const cx = 50, cy = 50;
-  const rx_pct = cfg ? cfg.rx : compact ? 36 : 44, ry_pct = cfg ? cfg.ry : compact ? 42 : 35;
+  const rx_pct = cfg ? cfg.rx : compact ? 41 : 44, ry_pct = cfg ? cfg.ry : compact ? 42 : 35;
   const STAGE_W = cfg ? cfg.w : compact ? 460 : 1080, STAGE_H = cfg ? cfg.h : compact ? 640 : 600;
   const rxPx = (rx_pct / 100) * STAGE_W;
   const ryPx = (ry_pct / 100) * STAGE_H;
@@ -77,12 +79,25 @@ function computeFrameEquity(setup, board, frame) {
     return null;
   });
   if (!ok) return {};
+  // folded cards on show cannot come on the board
+  const dead = seats.flatMap((s, i) => (frame.folded[i] && s.cards?.length === 2 ? s.cards : []));
   try {
-    const res = PokerEngine.calculate(playersArr, visBoard, { sims: 12000 });
-    return res.perPlayer;
+    const res = PokerEngine.calculate(playersArr, visBoard, { sims: 12000, dead });
+    return res.sims ? res.perPlayer : {};
   } catch {
     return {};
   }
+}
+
+// Each side pot has its own winner. Unknown cards or an unfinished river leave it open.
+function showdownWinners({ setup, board }, frame, active) {
+  const known = active.every(i => setup.seats[i].cards?.length === 2);
+  if (!known || frame.nextSeat != null || frame.boardDealt !== 5 || board.length !== 5) return null;
+  const score = i => PokerEngine.evaluate7(...setup.seats[i].cards.concat(board).map(PokerEngine.cardToId));
+  // Decimal stakes leave rounding errors in the totals.
+  const paid = frame.committed.map(n => Math.round(n * 100));
+  return active.filter(i => active.some(level => paid[level] <= paid[i] &&
+    active.every(j => paid[j] < paid[level] || score(j) <= score(i))));
 }
 
 function useFrameEquity(setup, board, frame) {
@@ -126,7 +141,7 @@ function ReplayStage({ seatCount, children }) {
   const ref = useRef(null);
   const [scale, setScale] = useState(1);
   const [compact, setCompact] = useState(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     function update() {
       const el = ref.current;
       if (!el || !el.parentElement) return;
@@ -217,18 +232,27 @@ function ReplaySeat({ pos, seat, setup, frame, equity, isActing, isWinner, resul
 }
 
 const STREET_OF = { 3: 'Flop', 4: 'Turn', 5: 'River' };
-// Run-it-twice playback: only after the action is done, reveal two boards and
+// Run-it-twice playback: only after the action is done, reveal the boards and
 // run them one after the other; tag each result frame with that board's payout.
-function buildRunTwiceFrames(base, runResults) {
-  const shared = base.boardDealt;
-  const steps = [3, 4, 5].filter(c => c > shared);
-  const mk = (extra) => Object.assign({}, base, { actingSeat: null, kind: 'deal', twice: true }, extra);
+// Older saves can lack the split, so they end on the total.
+function buildRunTwiceFrames(base, { board3, runResults, won }) {
+  const steps = [3, 4, 5].filter(c => c > base.boardDealt);
+  const dealt = Array(board3 ? 3 : 2).fill(base.boardDealt);
+  const times = board3 ? 'three times' : 'twice';
+  // the all-in bets are in the pot by now
+  const streetContrib = base.streetContrib.map(() => 0);
   const frames = [];
-  frames.push(mk({ run1Dealt: shared, run2Dealt: shared, activeRun: 0, streetName: 'Run it twice', label: 'Running it twice' }));
-  for (const c of steps) frames.push(mk({ run1Dealt: c, run2Dealt: shared, activeRun: 1, streetName: STREET_OF[c], label: `Run 1 · ${STREET_OF[c]}` }));
-  frames.push(mk({ run1Dealt: 5, run2Dealt: shared, activeRun: 1, kind: 'result', runResult: runResults[0], streetName: 'Run 1', label: 'Run 1 result' }));
-  for (const c of steps) frames.push(mk({ run1Dealt: 5, run2Dealt: c, activeRun: 2, streetName: STREET_OF[c], label: `Run 2 · ${STREET_OF[c]}` }));
-  frames.push(mk({ run1Dealt: 5, run2Dealt: 5, activeRun: 2, kind: 'result', runResult: runResults[1], streetName: 'Run 2', label: 'Run 2 result' }));
+  const add = (extra) => frames.push({ ...base, actingSeat: null, kind: 'deal', twice: true, streetContrib, dealt: dealt.slice(), ...extra });
+  add({ activeRun: 0, streetName: `Run it ${times}`, label: `Running it ${times}` });
+  for (let i = 0; i < dealt.length; i++) {
+    const run = i + 1;
+    for (const c of steps) {
+      dealt[i] = c;
+      add({ activeRun: run, streetName: STREET_OF[c], label: `Run ${run} · ${STREET_OF[c]}` });
+    }
+    if (runResults) add({ activeRun: run, kind: 'result', runResult: runResults[i], streetName: `Run ${run}`, label: `Run ${run} result` });
+  }
+  if (!runResults) add({ activeRun: dealt.length, kind: 'result', runResult: { won }, streetName: 'Result', label: 'Total won' });
   return frames;
 }
 
@@ -256,7 +280,7 @@ function ReplayTable(props) {
   );
 }
 
-function ReplayTableBody({ setup, board, board2, frame, equity, winners, resultWon, compact, S }) {
+function ReplayTableBody({ setup, board, board2, board3, frame, equity, winners, resultWon, compact, S }) {
   const positions = useMemo(() => replaySeatPositions(setup.seats.length, compact), [setup.seats.length, compact]);
   const crowded = compact && setup.seats.length >= 7;
   return (
@@ -273,8 +297,10 @@ function ReplayTableBody({ setup, board, board2, frame, equity, winners, resultW
           </div>
           {frame.twice ? (
             <div className="replay-boards-twice">
-              <BoardRow cards={board} vis={frame.run1Dealt} size={compact ? (crowded ? 'bd' : 'md') : 'mdr'} label="RUN 1" />
-              <BoardRow cards={board2} vis={frame.run2Dealt} size={compact ? (crowded ? 'bd' : 'md') : 'mdr'} label="RUN 2" dim={frame.activeRun < 2} />
+              {[board, board2, board3].filter(Boolean).map((cards, i) => (
+                <BoardRow key={i} cards={cards} vis={frame.dealt[i]} size={compact || board3 ? 'bd' : 'mdr'}
+                  label={`RUN ${i + 1}`} dim={i > 0 && frame.activeRun <= i} />
+              ))}
             </div>
           ) : (
             <BoardRow cards={board} vis={frame.boardDealt} size={compact ? (crowded ? 'bd' : 'md') : 'lgr'} />
@@ -341,7 +367,7 @@ function CardSelectOverlay({ title, maxCards, usedCards, onConfirm, onClose, onC
     });
   }
   return (
-    <div className="picker-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <Backdrop onClose={onClose}>
       <CardPicker
         title={title}
         usedCards={usedCards}
@@ -352,7 +378,7 @@ function CardSelectOverlay({ title, maxCards, usedCards, onConfirm, onClose, onC
         onClear={() => { setSelected([]); if (onClear) onClear(); }}
         onClose={onClose}
       />
-    </div>
+    </Backdrop>
   );
 }
 
@@ -364,7 +390,7 @@ function BuilderTable({ setup, board, live, actingSeat, street, onSeatClick }) {
   const ref = useRef(null);
   const [scale, setScale] = useState(1);
   const [compact, setCompact] = useState(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     function update() {
       const el = ref.current;
       if (!el || !el.parentElement) return;
@@ -451,6 +477,9 @@ function builderState(setup, actions, board, currentStreet) {
 
 const DEFAULT_BB = 2, DEFAULT_SB = 1;
 
+// The arrow keys move an amount with decimals by a cent, not to the next whole unit.
+export const stepFor = (...amounts) => amounts.every(n => Number.isInteger(+n)) ? 1 : 0.01;
+
 function HandBuilder({ onComplete, onCancel, onImport, onSample, draftRef }) {
   const draft = draftRef?.current?.builder;
   const [phase, setPhase] = useState(draft?.phase ?? 'setup');
@@ -465,10 +494,11 @@ function HandBuilder({ onComplete, onCancel, onImport, onSample, draftRef }) {
   const [currentStreet, setCurrentStreet] = useState(draft?.currentStreet ?? 0);
   const [dealing, setDealing] = useState(false);
   const [betAmt, setBetAmt] = useState(draft?.betAmt ?? '');
+  const [played, setPlayed] = useState(draft?.played); // blinds and stacks the actions were entered for
 
   useEffect(() => {
-    if (draftRef) draftRef.current = { builder: { phase, sb, bb, ante, count, seats, actions, board, currentStreet, betAmt } };
-  }, [draftRef, phase, sb, bb, ante, count, seats, actions, board, currentStreet, betAmt]);
+    if (draftRef) draftRef.current = { builder: { phase, sb, bb, ante, count, seats, actions, board, currentStreet, betAmt, played } };
+  }, [draftRef, phase, sb, bb, ante, count, seats, actions, board, currentStreet, betAmt, played]);
 
   function changeCount(n) {
     setCount(n);
@@ -496,6 +526,8 @@ function HandBuilder({ onComplete, onCancel, onImport, onSample, draftRef }) {
   }, [seats, board]);
 
   const missingCount = seats.filter(s => !(s.cards && s.cards.length === 2)).length;
+  // A seat without chips isn't dealt in, which shifts the labels after it.
+  const noStack = seats.filter(s => !(parseFloat(s.stack) > 0)).length;
 
   function setupSetup() {
     // re-label positions in case bb changed default stacks
@@ -505,9 +537,12 @@ function HandBuilder({ onComplete, onCancel, onImport, onSample, draftRef }) {
 
   function startActions() {
     setupSetup();
-    setActions([]);
-    setBoard(board.slice(0, 0)); // reset board; keep hole cards
-    setCurrentStreet(0);
+    if (played !== stakes) {
+      setActions([]);
+      setBoard([]);
+      setCurrentStreet(0);
+      setPlayed(stakes);
+    }
     setPhase('actions');
   }
 
@@ -518,6 +553,10 @@ function HandBuilder({ onComplete, onCancel, onImport, onSample, draftRef }) {
     ante: parseFloat(ante) || 0,
     seats: seats.map(s => ({ ...s, stack: parseFloat(s.stack) || 0 })),
   }), [sb, bb, ante, seats]);
+  // An emptied big blind is a mistake. A typed 0 is allowed for hands with only antes.
+  const badBlinds = setup.sb < 0 || !(parseFloat(bb) >= setup.sb);
+  // Names and hole cards have no effect on the betting, so the action can stay.
+  const stakes = JSON.stringify([setup.sb, setup.bb, setup.ante, ...setup.seats.map(s => s.stack)]);
 
   const live = useMemo(() => {
     if (phase !== 'actions') return null;
@@ -535,21 +574,29 @@ function HandBuilder({ onComplete, onCancel, onImport, onSample, draftRef }) {
   const handDone = live && (live.handOver || (currentStreet === 3 && live.nextSeat == null));
   const needsDeal = live && !live.handOver && live.nextSeat == null && currentStreet < 3 && ReplayEngine.activeCount(live) > 1;
 
+  // Each step replaces the buttons. Continue at the title if the focused one is gone.
+  const title = useRef(null);
+  const step = [phase, currentStreet, actions.length].join();
+  const shown = useRef(step);
+  useEffect(() => {
+    const { activeElement: active, body } = document;
+    if (shown.current !== step && (active === body || active.disabled)) title.current.focus({ preventScroll: true });
+    shown.current = step;
+  }, [step]);
+
   function pushAction(type, amount) {
     if (!opts) return;
     setActions(prev => [...prev, { seat: opts.seat, type, amount: amount || 0, street: currentStreet }]);
     setBetAmt('');
   }
   function undo() {
-    if (actions.length === 0) return;
-    const n = actions.slice(0, -1);
-    // if removing an action drops us to a prior street, step back the street + board
-    const newStreet = n.length ? n[n.length - 1].street : 0;
-    if (newStreet < currentStreet) {
-      setCurrentStreet(newStreet);
-      setBoard(prev => prev.slice(0, newStreet ? newStreet + 2 : 0));
+    // a street dealt after the last action is a step of its own
+    if (currentStreet > (actions.at(-1)?.street ?? 0)) {
+      setCurrentStreet(currentStreet - 1);
+      setBoard(prev => prev.slice(0, ReplayEngine.STREET_BOARD[currentStreet - 1]));
+    } else {
+      setActions(prev => prev.slice(0, -1));
     }
-    setActions(n);
   }
   function dealNext() {
     const need = currentStreet === 0 ? 3 : 1;
@@ -570,15 +617,17 @@ function HandBuilder({ onComplete, onCancel, onImport, onSample, draftRef }) {
     if (!opts) return [];
     const out = [];
     const potNow = opts.pot;
+    const unit = Number.isInteger(setup.sb) && Number.isInteger(setup.bb) ? 1 : 100;
+    const round = n => Math.round(n * unit) / unit;
     if (opts.canBet) {
-      [['½ pot', Math.round(potNow * 0.5)], ['¾ pot', Math.round(potNow * 0.75)], ['Pot', potNow]].forEach(([lbl, amt]) => {
+      [['½ pot', round(potNow * 0.5)], ['¾ pot', round(potNow * 0.75)], ['Pot', potNow]].forEach(([lbl, amt]) => {
         const t = Math.max(opts.minBet, Math.min(amt, opts.maxTo));
         out.push([lbl, t]);
       });
     } else if (opts.canRaise) {
       const callTotal = opts.toCall;
       const potAfterCall = potNow + opts.callAmt;
-      [['½ pot', Math.round(callTotal + potAfterCall * 0.5)], ['¾ pot', Math.round(callTotal + potAfterCall * 0.75)], ['Pot', Math.round(callTotal + potAfterCall)]].forEach(([lbl, amt]) => {
+      [['½ pot', round(callTotal + potAfterCall * 0.5)], ['¾ pot', round(callTotal + potAfterCall * 0.75)], ['Pot', round(callTotal + potAfterCall)]].forEach(([lbl, amt]) => {
         const t = Math.max(opts.minRaiseTo, Math.min(amt, opts.maxTo));
         out.push([lbl, t]);
       });
@@ -598,10 +647,10 @@ function HandBuilder({ onComplete, onCancel, onImport, onSample, draftRef }) {
       <div className="builder">
         <div className="builder-head">
           <div>
-            <h1 className="builder-title">New hand</h1>
+            <h1 ref={title} tabIndex={-1} className="builder-title">New hand</h1>
             <div className="builder-sub">Start with a hand history or enter the details below.</div>
           </div>
-          <button className="btn btn-ghost" onClick={onCancel}>Cancel</button>
+          <button className="btn btn-ghost" onClick={onCancel}>{actions.length ? 'Discard' : 'Cancel'}</button>
         </div>
         <div className="builder-shortcuts">
           {onImport && <button className="btn btn-ghost" onClick={onImport}><Upload size={14} aria-hidden="true" />Import file</button>}
@@ -612,11 +661,11 @@ function HandBuilder({ onComplete, onCancel, onImport, onSample, draftRef }) {
           <div className="builder-section-title">Stakes</div>
           <div className="builder-stakes">
             <label className="builder-field"><span>Small blind</span>
-              <input type="number" min="0" value={sb} onChange={e => setSb(e.target.value)} /></label>
+              <input type="number" min="0" step={stepFor(sb)} value={sb} onChange={e => setSb(e.target.value)} /></label>
             <label className="builder-field"><span>Big blind</span>
-              <input type="number" min="0" value={bb} onChange={e => setBb(e.target.value)} /></label>
+              <input type="number" min="0" step={stepFor(bb)} value={bb} onChange={e => setBb(e.target.value)} /></label>
             <label className="builder-field"><span>Ante <em>(opt)</em></span>
-              <input type="number" min="0" value={ante} onChange={e => setAnte(e.target.value)} /></label>
+              <input type="number" min="0" step={stepFor(ante)} value={ante} onChange={e => setAnte(e.target.value)} /></label>
           </div>
         </div>
 
@@ -642,13 +691,14 @@ function HandBuilder({ onComplete, onCancel, onImport, onSample, draftRef }) {
                 <label className="builder-seat-stack">
                   <span>Stack</span>
                   <input
-                    type="number" min="0" value={s.stack} aria-label={'Player ' + (i + 1) + ' stack'}
+                    type="number" min="0" step={stepFor(s.stack)} value={s.stack} aria-label={'Player ' + (i + 1) + ' stack'}
                     onChange={e => setSeats(prev => prev.map((x, j) => j === i ? { ...x, stack: e.target.value } : x))}
                   />
                 </label>
                 <span className="builder-cards-slot">
                   <button
                     className={'builder-cards-btn' + (s.cards ? ' has' : ' missing')}
+                    aria-label={s.cards ? undefined : 'Add cards for player ' + (i + 1)}
                     onClick={() => setCardTarget(i)}
                   >
                     {s.cards
@@ -666,10 +716,16 @@ function HandBuilder({ onComplete, onCancel, onImport, onSample, draftRef }) {
         </div>
 
         <div className="builder-foot">
-          {missingCount > 0 && (
+          {badBlinds ? (
+            <span className="builder-foot-note">Check the blinds</span>
+          ) : noStack > 0 ? (
+            <span className="builder-foot-note">{noStack} player{noStack === 1 ? '' : 's'} without a stack</span>
+          ) : actions.length > 0 && played !== stakes ? (
+            <span className="builder-foot-note">New blinds or stacks clear the recorded action</span>
+          ) : missingCount > 0 && (
             <span className="builder-foot-note">{missingCount} player{missingCount === 1 ? '' : 's'} without cards</span>
           )}
-          <button className="btn btn-primary" onClick={startActions}>Enter action →</button>
+          <button className="btn btn-primary" onClick={startActions} disabled={badBlinds || noStack > 0}>Enter action →</button>
         </div>
 
         {cardTarget != null && (
@@ -695,12 +751,12 @@ function HandBuilder({ onComplete, onCancel, onImport, onSample, draftRef }) {
     <div className="builder builder-actions">
       <div className="builder-head">
         <div>
-          <div className="builder-title">Enter action · {ReplayEngine.STREET_NAMES[currentStreet]}</div>
+          <div ref={title} tabIndex={-1} className="builder-title">Enter action · {ReplayEngine.STREET_NAMES[currentStreet]}</div>
           <div className="builder-sub">{actions.length} action{actions.length === 1 ? '' : 's'} recorded · pot {live ? fmt(live.pot) : 0}</div>
         </div>
         <div className="builder-head-btns">
           <button className="btn btn-ghost" onClick={() => setPhase('setup')}>← Setup</button>
-          <button className="btn btn-ghost" onClick={undo} disabled={actions.length === 0}>Undo</button>
+          <button className="btn btn-ghost" onClick={undo} disabled={actions.length === 0 && currentStreet === 0}>Undo</button>
         </div>
       </div>
 
@@ -753,10 +809,12 @@ function HandBuilder({ onComplete, onCancel, onImport, onSample, draftRef }) {
                   <input
                     type="number"
                     className="builder-bet-input"
+                    aria-label={opts.canBet ? 'Bet size' : 'Raise to'}
                     placeholder={opts.canBet ? `bet ≥ ${opts.minBet}` : `raise to ≥ ${opts.minRaiseTo}`}
                     value={betAmt}
                     min={opts.canBet ? opts.minBet : opts.minRaiseTo}
                     max={opts.maxTo}
+                    step={stepFor(betAmt, opts.canBet ? opts.minBet : opts.minRaiseTo)}
                     onChange={e => setBetAmt(e.target.value)}
                   />
                   <button
@@ -831,7 +889,7 @@ function makeSeats(n, bb) {
 }
 
 // Top-level: builder → playback.
-export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavorite, userMenu, themeToggle, historyDrawer, shareShort, header, onImport, draftRef }) {
+export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavorite, userMenu, themeToggle, historyDrawer, shareShort, header, onImport, draftRef, ownDraft, onNew }) {
   const draft = draftRef?.current;
   const loadedHand = useRef(initialHand);
   const [hand, setHand] = useState(() => draft ? draft.hand ?? null : initialHand ?? null);
@@ -843,13 +901,15 @@ export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavori
   const [toast, flashToast, clearToast] = useFlash(2600);
   const [showShare, setShowShare] = useState(false);
   const [shareUrl, setShareUrl] = useState('');
+  const [leaving, setLeaving] = useState(false);
 
   const frames = useMemo(() => {
     if (!hand) return [];
-    const twice = !!(hand.board2 && hand.runResults);
+    const twice = hand.board?.length === 5 && hand.board2?.length === 5 && !!(hand.runResults || hand.won);
     try {
       const base = ReplayEngine.buildReplay(hand.setup, hand.actions, hand.board, twice);
-      if (twice) return base.concat(buildRunTwiceFrames(base[base.length - 1], hand.runResults));
+      const last = base[base.length - 1];
+      if (twice && !last.handOver) return base.concat(buildRunTwiceFrames(last, hand));
       return base;
     } catch { return []; }
   }, [hand]);
@@ -858,33 +918,23 @@ export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavori
   const equity = useFrameEquity(hand ? hand.setup : { seats: [] }, hand ? hand.board : [], frame);
 
   // Amount won shown on this frame: per-board on a run-twice result frame,
-  // otherwise the total on a single-board hand's final frame.
+  // otherwise the total on the final frame.
   const resultWon = useMemo(() => {
     if (!frame) return null;
     if (frame.runResult) return frame.runResult.won;
-    if (!hand.board2 && hand.won && idx === frames.length - 1) return hand.won;
+    if (hand.won && idx === frames.length - 1) return hand.won;
     return null;
   }, [frame, idx, frames.length, hand]);
 
-  // Winner highlight: from the recorded payout when we have one, else best equity at showdown.
+  // Winner highlight: from the recorded payout when we have one, else the best hand at showdown.
   const winners = useMemo(() => {
     if (!frame) return null;
     if (resultWon) return Object.keys(resultWon).filter(k => resultWon[k] > 0).map(Number);
     if (idx !== frames.length - 1 || hand.won) return null;
     const active = [];
     for (let i = 0; i < hand.setup.seats.length; i++) if (!frame.folded[i]) active.push(i);
-    if (active.length === 1) return active;
-    if (frame.boardDealt === 5 && equity) {
-      let best = -1, bestIdx = [];
-      active.forEach(i => {
-        const e = equity[i] ? equity[i].equity : 0;
-        if (e > best + 0.001) { best = e; bestIdx = [i]; }
-        else if (Math.abs(e - best) < 0.001) bestIdx.push(i);
-      });
-      return bestIdx;
-    }
-    return null;
-  }, [frame, idx, frames.length, equity, hand, resultWon]);
+    return active.length === 1 ? active : showdownWinners(hand, frame, active);
+  }, [frame, idx, frames.length, hand, resultWon]);
 
   const go = useCallback((n) => {
     setIdx(Math.max(0, Math.min(frames.length - 1, n)));
@@ -894,6 +944,8 @@ export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavori
   useEffect(() => {
     if (!hand || showShare) return;
     function onKey(e) {
+      // Alt+Left and Cmd+Left are the browser's Back. An open dialog keeps its own keys.
+      if (e.altKey || e.ctrlKey || e.metaKey || document.querySelector('[role="dialog"], dialog[open]')) return;
       const tag = (document.activeElement && document.activeElement.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'ArrowLeft') { e.preventDefault(); go(idx - 1); }
@@ -905,13 +957,12 @@ export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavori
     return () => window.removeEventListener('keydown', onKey);
   }, [hand, idx, frames.length, go, showShare]);
 
+  // entered here and stored nowhere else
+  const unsaved = !!hand && !savedId && !hand.sample && !hand.temporary && hand !== initialHand;
   useEffect(() => {
-    if (draftRef && hand) {
-      // A quick look at the sample should leave an unfinished hand intact.
-      const builder = hand.sample ? draftRef.current?.builder : undefined;
-      draftRef.current = { hand, idx, savedId, favorited, builder };
-    }
-  }, [draftRef, hand, idx, savedId, favorited]);
+    // A look at another hand should leave an unfinished one intact.
+    if (draftRef && hand) draftRef.current = { hand, idx, savedId, favorited, unsaved, builder: draftRef.current?.builder };
+  }, [draftRef, hand, idx, savedId, favorited, unsaved]);
 
   const openHand = useCallback(next => {
     favoriteRequest.current = null;
@@ -930,11 +981,18 @@ export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavori
     loadedHand.current = initialHand;
   }, [initialHand, openHand]);
 
+  function startNew() {
+    setLeaving(false);
+    onNew?.();
+    openHand(null);
+  }
+
   async function toggleFavorite() {
     if (!hand || favoriteRequest.current) return;
     const request = {};
     favoriteRequest.current = request;
     setSaving(true);
+    let reason;
     try {
       if (savedId && onSetFavorite) {
         const ok = await onSetFavorite(savedId, !favorited);
@@ -942,7 +1000,8 @@ export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavori
       } else {
         const summary = buildReplaySummary(hand, frames, equity);
         const id = await onSaveToHistory({ ...hand }, summary);
-        if (!id) throw new Error();
+        if (id === undefined) return; // signed out, the sign-in dialog is open
+        if (typeof id !== 'string') { reason = id?.error; throw new Error(); }
         if (favoriteRequest.current !== request) return;
         setSavedId(id);
       }
@@ -950,7 +1009,7 @@ export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavori
       setFavorited(!favorited);
       flashToast(favorited ? 'Removed from favorites' : 'Added to favorites');
     } catch {
-      if (favoriteRequest.current === request) flashToast('Could not update favorites. Try again.');
+      if (favoriteRequest.current === request) flashToast(reason || 'Could not update favorites. Try again.');
     } finally {
       if (favoriteRequest.current === request) {
         favoriteRequest.current = null;
@@ -979,7 +1038,10 @@ export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavori
         <div className="replayer-builder-wrap">
           <HandBuilder draftRef={draftRef} onImport={onImport}
             onSample={() => openHand({ ...exampleReplay, sample: true })}
-            onComplete={(setup, actions, board) => openHand({ setup, actions, board })}
+            onComplete={(setup, actions, board) => {
+              if (draftRef) draftRef.current = null;
+              openHand({ setup, actions, board });
+            }}
             onCancel={() => { if (draftRef) draftRef.current = null; onExit(); }} />
         </div>
         {historyDrawer}
@@ -1005,7 +1067,7 @@ export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavori
               </svg>
               Share
             </button>
-            <button className="btn btn-ghost" onClick={() => openHand(null)}>
+            <button className="btn btn-ghost" onClick={() => unsaved || ownDraft?.current?.unsaved ? setLeaving(true) : startNew()}>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M12 5v14" /><path d="M5 12h14" />
               </svg>
@@ -1032,7 +1094,7 @@ export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavori
       />
       <div className="replayer-body">
         <div className="replayer-table-wrap">
-          {frame && <ReplayTable setup={hand.setup} board={hand.board} board2={hand.board2} frame={frame} equity={equity} winners={winners} resultWon={resultWon} />}
+          {frame && <ReplayTable setup={hand.setup} board={hand.board} board2={hand.board2} board3={hand.board3} frame={frame} equity={equity} winners={winners} resultWon={resultWon} />}
         </div>
         {frame && (
           <TransportBar
@@ -1048,6 +1110,9 @@ export function ReplayerView({ initialHand, onExit, onSaveToHistory, onSetFavori
       </div>
       {toast && <div className="shared-toast" role="status">{toast}</div>}
       <ShareModal open={showShare} onClose={() => setShowShare(false)} url={shareUrl} short={shareShort} />
+      {leaving && <ConfirmDialog title="Start a new hand?" action="Discard hand" onCancel={() => setLeaving(false)} onConfirm={startNew}>
+        The hand you built isn’t in your library. Add it to favorites to keep it.
+      </ConfirmDialog>}
       {historyDrawer}
     </div>
   );
@@ -1087,13 +1152,17 @@ function ReplayerHeader({ header, onExit, title, shortTitle, actions, account, s
   );
 }
 
+export function blindsLabel(setup) {
+  const unit = setup.cents ? setup.currency || '$' : '';
+  return `${unit}${fmtMoney(setup.sb, setup)}/${unit}${fmtMoney(setup.bb, setup)}`;
+}
+
 // Build the history-row summary for a saved replay.
 export function buildReplaySummary(hand, _frames, equity) {
   const setup = hand.setup;
   const board = hand.board;
   // Imported hands specify a hero. For hand-built replays use the first known seat.
   const heroSeat = hand.hero != null && setup.seats[hand.hero] ? hand.hero : setup.seats.findIndex(s => s.cards?.length === 2);
-  const unit = setup.cents ? setup.currency || '$' : '';
   const nameOf = (i) => setup.seats[i].name || setup.seats[i].pos || `Player ${i + 1}`;
   const heroCards = heroSeat >= 0 ? setup.seats[heroSeat].cards : null;
   const heroEquity = (equity && heroSeat >= 0 && equity[heroSeat]) ? equity[heroSeat].equity : null;
@@ -1113,7 +1182,7 @@ export function buildReplaySummary(hand, _frames, equity) {
     heroEquity,
     topName,
     topEquity: topEquity >= 0 ? topEquity : null,
-    blindsLabel: `${unit}${fmtMoney(setup.sb, setup)}/${unit}${fmtMoney(setup.bb, setup)}`,
+    blindsLabel: blindsLabel(setup),
     actionCount: hand.actions.length,
   };
 }

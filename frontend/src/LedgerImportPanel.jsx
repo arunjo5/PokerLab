@@ -1,21 +1,21 @@
 import { Dropdown } from './Dropdown.jsx';
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { ChevronRight } from 'lucide-react';
+import { formatAmount } from './bankroll.js';
 import { matchLedger } from './ledgerImport.js';
 import './ledgerImport.css';
 
 const currencies = ['$', '€', '£', '¥'];
 const units = { '$': 'USD ($)', '€': 'EUR (€)', '£': 'GBP (£)', '¥': 'JPY (¥)', chips: 'Chips' };
-const format = (n, unit) => {
-  const amount = (Math.abs(n) / (unit === 'chips' ? 1 : 100)).toLocaleString('en-US', { maximumFractionDigits: 2 });
-  return (n < 0 ? '−' : '') + (unit === 'chips' ? amount + ' chips' : unit + amount);
-};
+const format = (n, unit) => formatAmount(n, unit, false) + (unit === 'chips' ? ' chips' : '');
 
-export function LedgerImportPanel({ ledger, log, pivot, remove, add, pick, reset }) {
+export function LedgerImportPanel({ ledger, log, pivot, money, setMoney, remove, add, pick, reset }) {
   const match = useMemo(() => log ? matchLedger(log, ledger) : null, [log, ledger]);
-  const [currency, choose] = useState('$');
-  const [major, setMajor] = useState(false);
-  const unit = match?.unit || currency;
+  const { currency, major } = money;
+  // PokerNow marks whole chips but names no currency. '$' is only the fallback.
+  const fromLog = match?.unit !== '$' && match?.unit;
+  const options = log || ledger.decimal ? currencies : [...currencies, 'chips'];
+  const unit = fromLog || (options.includes(currency) ? currency : '$');
   const scale = major && !ledger.decimal && unit !== 'chips' ? 100 : 1;
   const players = match?.matches || ledger.players;
   const error = match?.error || (ledger.decimal && unit === 'chips' && 'Chip logs require a ledger with whole chips.');
@@ -38,14 +38,14 @@ export function LedgerImportPanel({ ledger, log, pivot, remove, add, pick, reset
     {error ? <div className="upload-error" role="alert">{error} Remove one file to continue.</div> : <>
       <div className="li-settings">
         <label>Unit
-          {match?.unit ? <span>{units[unit]} · from log</span> :
-            <Dropdown aria-label="Unit" value={unit} onChange={e => choose(e.target.value)}>
-              {(ledger.decimal ? currencies : [...currencies, 'chips']).map(u => <option key={u} value={u}>{units[u]}</option>)}
+          {fromLog ? <span>{units[unit]} · from log</span> :
+            <Dropdown aria-label="Unit" value={unit} onChange={e => setMoney({ ...money, currency: e.target.value })}>
+              {options.map(u => <option key={u} value={u}>{units[u]}</option>)}
             </Dropdown>}
         </label>
         {unit !== 'chips' && <label>Ledger amounts
           {ledger.decimal ? <span>Decimal currency</span> :
-            <Dropdown aria-label="Ledger amounts" value={major ? 'major' : 'minor'} onChange={e => setMajor(e.target.value === 'major')}>
+            <Dropdown aria-label="Ledger amounts" value={major ? 'major' : 'minor'} onChange={e => setMoney({ ...money, major: e.target.value === 'major' })}>
               <option value="minor">100 = {unit}1</option><option value="major">100 = {unit}100</option>
             </Dropdown>}
         </label>}
@@ -60,8 +60,9 @@ export function LedgerImportPanel({ ledger, log, pivot, remove, add, pick, reset
           {players.map(p => <button key={p.id} className="upload-player-row li-player" onClick={() => pick(p.logId ?? p.id, { player: p, unit, scale })}>
             <span>
               <strong>{p.name}</strong>
+              {p.nick && <small> · {p.nick}</small>}
               {duplicates.has(p.name) && <small> …{p.id.slice(-5)}</small>}
-              {log && (p.logId === pivot || p.ids?.includes(String(pivot))) && <span className="upload-player-you">you</span>}
+              {pivot != null && (p.logId === pivot || p.ids?.includes(String(pivot))) && <span className="upload-player-you">you</span>}
               <small>Buy-in {format(p.buyIn * scale, unit)}{p.count && ' · ' + p.count + (p.count === 1 ? ' hand' : ' hands')}</small>
             </span>
             <b>Net {format(p.net * scale, unit)}</b>

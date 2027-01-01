@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { parsePokerNowLog, convertHandsFor, convertAllHands } from './pokernowImport.js';
+import { screenHand } from './handReview.js';
+import { analyzeHand } from './sessionStats.js';
 
 const card = (s) => ({ v: s[0], s: s[1] });
 
@@ -196,10 +198,34 @@ describe('pot reconciliation (valid flag)', () => {
     expect(handsFor(withWin(198), 'p_alice')[0].valid).toBe(false);
   });
 
+  it('accepts a payout that is short by exactly the rake the export states', () => {
+    const raked = (value, rake) => {
+      const s = withWin(value);
+      s.hands[0].events.push({ payload: { type: 19, value: rake } });
+      return handsFor(s, 'p_alice')[0];
+    };
+    const hand = raked(190, 10);
+    expect(hand.valid).toBe(true);
+    expect(hand.replay.won).toEqual({ 1: 190 });
+    expect(raked(190, 5).valid).toBe(false);
+    expect(raked(200, 10).valid).toBe(true);
+    expect(handsFor(withWin(190), 'p_alice')[0].valid).toBe(false);
+  });
+
   it('reconciles whether or not the UNCALLED event is present', () => {
     const s = clone(SAMPLE);
     s.hands[0].events = s.hands[0].events.filter((e) => e.payload.type !== 16);
     expect(handsFor(s, 'p_alice')[0].valid).toBe(true);
+  });
+
+  it('keeps a 7-2 bounty out of the payouts and adds it to the net', () => {
+    const s = clone(SAMPLE);
+    s.hands[0].events.push({ payload: { type: 18, receivedBounties: [[1, 100]], paidBounties: [[0, 100]] } });
+    const [{ valid, replay }] = handsFor(s, 'p_alice');
+    expect(valid).toBe(true);
+    expect(replay.won).toEqual({ 1: 200 });
+    expect([0, 1].map(seat => analyzeHand(replay, seat).net)).toEqual([-200, 200]);
+    expect([0, 1].map(seat => screenHand(replay, seat).net)).toEqual([-200, 200]);
   });
 
   it('contains a replay blow-up from an action on an unseated seat as valid:false', () => {
@@ -208,6 +234,22 @@ describe('pot reconciliation (valid flag)', () => {
     const out = handsFor(s, 'p_alice');
     expect(out).toHaveLength(1);
     expect(out[0].valid).toBe(false);
+  });
+
+  it('never replays a bomb pot, even when its chips happen to balance', () => {
+    // Bob posts first and later calls all-in for less than the bet
+    const hand = {
+      number: '5', gameType: 'th', bombPot: true, dealerSeat: 1, smallBlind: 1, bigBlind: 2,
+      players: [['ann', 200], ['bob', 30], ['cat', 200]].map(([id, stack], i) => ({ seat: i + 1, id, name: id, stack })),
+      events: [
+        { type: 1, seat: 2, value: 10 }, { type: 7, seat: 3, value: 10 }, { type: 7, seat: 1, value: 10 },
+        { type: 9, cards: ['2c', '7d', '9h'], turn: 1 },
+        { type: 0, seat: 2 }, { type: 8, seat: 3, value: 50 }, { type: 7, seat: 1, value: 50 }, { type: 7, seat: 2, value: 20 },
+        { type: 9, cards: ['3s'], turn: 2 }, { type: 9, cards: ['4d'], turn: 3 },
+        { type: 10, seat: 3, value: 150 },
+      ].map(payload => ({ payload })),
+    };
+    expect(convertHandsFor([hand], 'cat')).toEqual([]);
   });
 
   it('counts a WIN on an unknown seat toward the total but not replay.won', () => {
@@ -273,6 +315,13 @@ describe('run it twice', () => {
     expect(h.summary.runTwice).toBe(true);
   });
 
+  it.each([0, 1, 2, 3, 4])('gives a board to the player who hits its card number %i', at => {
+    const deal = (list, run) => [[list.slice(0, 3), 1, run], [[list[3]], 2, run], [[list[4]], 3, run]];
+    const first = ['2c', '7d', '9h', '3s', '5d'].with(at, 'Kh');
+    const h = one(ritHand({ deals: [...deal(first), ...deal(['2h', '7s', '9c', '3d', '5s'], 2)], wins: [[0, 10000], [1, 10000]] }));
+    expect(h.replay.runResults).toEqual([{ run: 1, won: { 1: 10000 } }, { run: 2, won: { 0: 10000 } }]);
+  });
+
   it('splits a chopped run between the contenders', () => {
     // run 1 chops (same high cards); run 2 river gives alice a flush
     const deals = [[['2h', '6h', '9s'], 1], [['Jc'], 2], [['3d'], 3], [['4h'], 3, 2]];
@@ -284,6 +333,27 @@ describe('run it twice', () => {
       { run: 1, won: { 0: 5000, 1: 5000 } },
       { run: 2, won: { 0: 10000 } },
     ]);
+  });
+
+  it('takes the split from the run numbers, with a side pot and an odd cent', () => {
+    const h = one({
+      number: '7', gameType: 'th', dealerSeat: 0, smallBlind: 50, bigBlind: 100,
+      players: [
+        { seat: 0, id: 'p_alice', name: 'alice', stack: 1001, hand: ['As', 'Ah'] },
+        { seat: 1, id: 'p_bob', name: 'bob', stack: 3000, hand: ['Ks', 'Kh'] },
+        { seat: 2, id: 'p_carol', name: 'carol', stack: 3000 },
+      ],
+      events: [
+        { type: 3, seat: 1, value: 50 }, { type: 2, seat: 2, value: 100 },
+        { type: 8, seat: 0, value: 1001 }, { type: 8, seat: 1, value: 3000 }, { type: 7, seat: 2, value: 3000 },
+        { type: 9, cards: ['2c', '7d', '9h'], turn: 1, run: 1 }, { type: 9, cards: ['3s'], turn: 2, run: 1 }, { type: 9, cards: ['4d'], turn: 3, run: 1 },
+        { type: 9, cards: ['Qd', '8c', '5s'], turn: 1, run: 2 }, { type: 9, cards: ['3d'], turn: 2, run: 2 }, { type: 9, cards: ['4s'], turn: 3, run: 2 },
+        { type: 10, seat: 0, value: 1502, runNumber: '1' }, { type: 10, seat: 1, value: 1999, runNumber: '1' },
+        { type: 10, seat: 2, value: 1501, runNumber: '2' }, { type: 10, seat: 2, value: 1999, runNumber: '2' },
+      ].map(payload => ({ payload })),
+    });
+    expect(h.valid).toBe(true);
+    expect(h.replay.runResults).toEqual([{ run: 1, won: { 0: 1502, 1: 1999 } }, { run: 2, won: { 2: 3500 } }]);
   });
 
   it('keeps runResults null when an all-in player\'s cards are unknown', () => {
@@ -300,11 +370,11 @@ describe('run it twice', () => {
     expect(h.replay.runResults).toBe(null);
   });
 
-  it('excludes a folded player with known cards from both run results', () => {
+  it('excludes a folded player from both run results even with the best cards', () => {
     const h = one({
       number: '6', gameType: 'th', dealerSeat: 0, smallBlind: 50, bigBlind: 100,
       players: [
-        { seat: 0, id: 'p_carol', name: 'carol', stack: 10000, hand: ['Qs', 'Qd'] },
+        { seat: 0, id: 'p_carol', name: 'carol', stack: 10000, hand: ['9s', '9d'] },
         { seat: 1, id: 'p_alice', name: 'alice', stack: 10000, hand: ['As', 'Ac'] },
         { seat: 2, id: 'p_bob', name: 'bob', stack: 10000, hand: ['Ks', 'Kc'] },
       ],
@@ -359,6 +429,25 @@ describe('SHOW reveals', () => {
     expect(h.replay.setup.seats[1].cards).toBe(null);
   });
 
+  it('joins hole cards shown in two events', () => {
+    const s = clone(SAMPLE);
+    delete s.hands[0].players[1].hand;
+    s.hands[0].events.push(
+      { payload: { type: 12, seat: 1, cards: [null, 'Qs'] } },
+      { payload: { type: 12, seat: 1, cards: ['Qh', null] } });
+    const h = handsFor(s, 'p_alice')[0];
+    expect(h.replay.setup.seats[1].cards).toEqual([card('Qh'), card('Qs')]);
+  });
+
+  it('leaves a hand unknown when only one of its cards is shown', () => {
+    for (const cards of [['Qh', null], [null, 'Qs']]) {
+      const s = clone(SAMPLE);
+      delete s.hands[0].players[1].hand;
+      s.hands[0].events.push({ payload: { type: 12, seat: 1, cards } });
+      expect(handsFor(s, 'p_alice')[0].replay.setup.seats[1].cards).toBe(null);
+    }
+  });
+
   it('populates heroCards from a SHOW-only reveal', () => {
     const h = handsFor(showSample(), 'p_bob')[0];
     expect(h.summary.heroCards).toEqual([card('Qh'), card('Qs')]);
@@ -382,6 +471,12 @@ describe('roster rename and dedupe', () => {
       pair({ id: 'p_x', name: 'bobby' }, filler),
     ]);
     expect(out.find((p) => p.id === 'p_x')).toEqual({ id: 'p_x', name: 'bob', count: 3 });
+  });
+
+  it('does not stay with the first name of a player', () => {
+    const filler = { id: 'p_f', name: 'filler' };
+    const out = roster(['bobby', 'bob', 'bob'].map(name => pair({ id: 'p_x', name }, filler)));
+    expect(out.find((p) => p.id === 'p_x').name).toBe('bob');
   });
 
   it('falls back to Unknown for always-blank names', () => {
@@ -471,6 +566,42 @@ describe('action classification', () => {
   it('emits no action entries for blind posts', () => {
     const h = one(CLASSIFY, 'p_alice');
     expect(h.replay.actions.filter((a) => a.street === 0)).toHaveLength(2);
+  });
+});
+
+describe('straddles', () => {
+  const FOLD = 11;
+  // 1/2 with the button in seat 1. Seat 4 straddles to 4.
+  const straddled = (entries, code = 6) => {
+    const hand = {
+      number: '1', gameType: 'th', dealerSeat: 1, smallBlind: 100, bigBlind: 200, straddleSeat: 4,
+      players: [1, 2, 3, 4, 5].map((seat) => ({ seat, id: 'p' + seat, name: 's' + seat, stack: 20000 })),
+      events: [[3, 2, 100], [2, 3, 200], [code, 4, 400], ...entries]
+        .map(([type, seat, value]) => ({ payload: { type, seat, value } })),
+    };
+    return one(parsePokerNowLog(JSON.stringify({ hands: [hand] })).rawHands[0], 'p4');
+  };
+  const called = [[7, 5, 400], [FOLD, 1], [FOLD, 2], [FOLD, 3], [8, 4, 1600], [FOLD, 5], [16, 4, 1200], [10, 4, 1100]];
+
+  it('reads a call of the straddle as a call and the next raise as an open', () => {
+    const { valid, replay } = straddled(called);
+    expect(valid).toBe(true);
+    expect(replay.setup.posts).toEqual([
+      { type: 3, seat: 1, amount: 100 }, { type: 2, seat: 2, amount: 200 }, { type: 'straddle', seat: 3, amount: 400 },
+    ]);
+    expect(replay.actions.map((a) => a.type)).toEqual(['call', 'fold', 'fold', 'fold', 'raise', 'fold']);
+    expect(analyzeHand(replay, 3)).toMatchObject({ pfr: true, tbOpp: false, tb: false, net: 700 });
+    expect(analyzeHand(replay, 4)).toMatchObject({ vpip: true, pfr: false, net: -400 });
+  });
+
+  it('keeps a hand in which everyone folds to the straddle', () => {
+    const { valid, replay } = straddled([[FOLD, 5], [FOLD, 1], [FOLD, 2], [FOLD, 3], [16, 4, 200], [10, 4, 500]]);
+    expect(valid).toBe(true);
+    expect(analyzeHand(replay, 3)).toMatchObject({ net: 300, vpip: false, pfr: false });
+  });
+
+  it('rejects a hand that names a straddler without a post it can read', () => {
+    expect(straddled(called, 99).valid).toBe(false);
   });
 });
 
@@ -582,6 +713,13 @@ describe('parser hardening', () => {
       { run: 1, won: { 0: 500, 1: 500, 2: 500 } },
       { run: 2, won: { 0: 500, 1: 500, 2: 500 } },
     ]);
+  });
+
+  it('accepts blinds of a single chip', () => {
+    const s = clone(SAMPLE.hands[0]);
+    Object.assign(s, { cents: false, smallBlind: 1, bigBlind: 2 });
+    s.events = [[3, 0, 1], [2, 1, 2], [11, 0], [16, 1, 1], [10, 1, 2]].map(([type, seat, value]) => ({ payload: { type, seat, value } }));
+    expect(one(s, 'p_bob')).toMatchObject({ valid: true, replay: { won: { 1: 2 } }, summary: { stakes: '1/2' } });
   });
 
   it('passes antes into the setup and still reconciles', () => {

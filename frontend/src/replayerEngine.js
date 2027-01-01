@@ -41,9 +41,9 @@ export const POST = { BB: 2, SB: 3, LIVE: 4, DEAD: 5, STRADDLE: 'straddle' };
 function validPosts(setup) {
   const { posts, seats } = setup;
   if (posts === undefined) return true;
-  if (!Array.isArray(posts) || !Array.isArray(seats) || posts.length > 2 * seats.length ||
+  if (!Array.isArray(posts) || !Array.isArray(seats) || posts.length > 4 * seats.length ||
       !Number.isSafeInteger(setup.bb) || setup.bb <= 0) return false;
-  const live = new Set(), dead = new Set();
+  const live = new Map(), dead = new Map();
   const remaining = seats.map((seat, i) => seat?.stack -
     (setup.antes?.length ? setup.antes[i] || 0 : setup.ante || 0));
   let bb = 0, sb = 0, price = setup.bb;
@@ -51,11 +51,13 @@ function validPosts(setup) {
     if (!post || !Object.values(POST).includes(post.type)) return false;
     const { type, seat, amount } = post;
     if (!Number.isInteger(seat) || !dealtIn(seats[seat]) || !Number.isSafeInteger(amount) || amount <= 0) return false;
-    if (!(remaining[seat] >= amount)) return false;
-    remaining[seat] -= amount;
     const seen = type === POST.DEAD ? dead : live;
-    if (seen.has(seat)) return false;
-    seen.add(seat);
+    // A straddle names the seat's total, including a blind or straddle it already posted.
+    const prior = type === POST.STRADDLE ? seen.get(seat) || 0 : 0;
+    if (seen.has(seat) && !prior) return false;
+    if (!(remaining[seat] >= amount - prior)) return false;
+    remaining[seat] -= amount - prior;
+    seen.set(seat, amount);
     if (type === POST.BB) bb++;
     if (type === POST.SB) sb++;
     if (type === POST.STRADDLE) {
@@ -87,12 +89,15 @@ function positionsForSetup(setup) {
   return labels;
 }
 
-function postBlind(st, seat, amt, dead = false) {
-  const pay = Math.min(amt, st.stacks[seat]);
-  st.stacks[seat] -= pay;
-  if (!dead) st.streetContrib[seat] += pay;
-  st.committed[seat] += pay;
-  st.pot += pay;
+// Typed stakes can have decimals. Rounding every sum keeps equal amounts equal.
+export const round = n => Math.round(n * 1e4) / 1e4;
+
+function pay(st, seat, amount, dead = false) {
+  const paid = Math.min(amount, st.stacks[seat]);
+  st.stacks[seat] = round(st.stacks[seat] - paid);
+  if (!dead) st.streetContrib[seat] = round(st.streetContrib[seat] + paid);
+  st.committed[seat] = round(st.committed[seat] + paid);
+  st.pot = round(st.pot + paid);
   if (st.stacks[seat] === 0) st.allin[seat] = true;
 }
 
@@ -111,8 +116,9 @@ function initState(setup) {
     street: 0,
     boardDealt: 0,
     toCall: 0,
+    minBet: Number(setup.bb) || 1,
     lastRaiseSize: Number(setup.bb) || 1,
-    pot: 0,
+    pot: Number(setup.dead) || 0, // money from no seat
     aggressor: null,
     handOver: false,
   };
@@ -123,10 +129,7 @@ function initState(setup) {
     for (let i = 0; i < N; i++) {
       if (st.folded[i]) continue;
       const want = antes ? Number(antes[i]) || 0 : ante;
-      if (want <= 0) continue;
-      const a = Math.min(want, st.stacks[i]);
-      st.stacks[i] -= a; st.committed[i] += a; st.pot += a;
-      if (st.stacks[i] === 0) st.allin[i] = true;
+      if (want > 0) pay(st, i, want, true);
     }
   }
   if (order.length < 2) {
@@ -139,17 +142,19 @@ function initState(setup) {
     if (!validPosts(setup)) throw new Error('Invalid blind posts');
     st.aggressor = setup.posts.find(p => p.type === POST.BB).seat;
     for (const { seat, amount, type } of setup.posts) {
-      postBlind(st, seat, amount, type === POST.DEAD);
+      const prior = type === POST.STRADDLE ? st.streetContrib[seat] : 0;
+      pay(st, seat, amount - prior, type === POST.DEAD);
       if (type === POST.STRADDLE) {
         st.aggressor = seat;
-        st.toCall = st.lastRaiseSize = amount;
+        st.lastRaiseSize = Math.max(st.lastRaiseSize, amount - st.toCall);
+        st.toCall = amount;
       }
     }
   } else {
     const blinds = blindSeats(order.length);
     st.aggressor = order[blinds.bb];
-    postBlind(st, order[blinds.sb], Number(setup.sb) || 0);
-    postBlind(st, st.aggressor, st.toCall);
+    pay(st, order[blinds.sb], Number(setup.sb) || 0);
+    pay(st, st.aggressor, st.toCall);
   }
   continueBetting(st, st.aggressor);
   return st;
@@ -190,10 +195,7 @@ function settleUncalled(st) {
   }
   const refund = high - second;
   if (top < 0 || refund <= 0 || st.folded[top]) return;
-  st.stacks[top] += refund;
-  st.streetContrib[top] -= refund;
-  st.committed[top] -= refund;
-  st.pot -= refund;
+  pay(st, top, -refund);
   if (st.stacks[top] > 0) st.allin[top] = false;
 }
 
@@ -214,13 +216,13 @@ function legalOptions(st, setup) {
   const seat = st.nextSeat;
   if (seat == null) return null;
   const stack = st.stacks[seat];
-  const owe = st.toCall - st.streetContrib[seat];
+  const owe = round(st.toCall - st.streetContrib[seat]);
   const callAmt = Math.min(Math.max(owe, 0), stack);
   const canCheck = owe <= 0;
   const canCall = owe > 0 && stack > 0;
   const facingBet = st.toCall > 0;
-  const minRaiseTo = st.toCall + st.lastRaiseSize;
-  const maxTo = st.streetContrib[seat] + stack; // all-in total
+  const minRaiseTo = round(st.toCall + st.lastRaiseSize);
+  const maxTo = round(st.streetContrib[seat] + stack); // all-in total
   return {
     seat,
     stack,
@@ -250,22 +252,12 @@ function applyAction(st, action) {
   } else if (type === 'check') {
     st.acted[seat] = true;
   } else if (type === 'call') {
-    const owe = st.toCall - st.streetContrib[seat];
-    const pay = Math.min(Math.max(owe, 0), st.stacks[seat]);
-    st.stacks[seat] -= pay;
-    st.streetContrib[seat] += pay;
-    st.committed[seat] += pay;
-    st.pot += pay;
+    pay(st, seat, Math.max(st.toCall - st.streetContrib[seat], 0));
     st.acted[seat] = true;
-    if (st.stacks[seat] === 0) st.allin[seat] = true;
   } else if (type === 'bet' || type === 'raise') {
-    const target = Math.min(action.amount, st.streetContrib[seat] + st.stacks[seat]);
-    const pay = target - st.streetContrib[seat];
-    const raiseIncrement = target - st.toCall;
-    st.stacks[seat] -= pay;
-    st.streetContrib[seat] = target;
-    st.committed[seat] += pay;
-    st.pot += pay;
+    pay(st, seat, action.amount - st.streetContrib[seat]);
+    const target = st.streetContrib[seat]; // the stack caps the amount
+    const raiseIncrement = round(target - st.toCall);
     if (raiseIncrement >= st.lastRaiseSize) st.lastRaiseSize = raiseIncrement;
     st.toCall = Math.max(st.toCall, target);
     st.aggressor = seat;
@@ -274,10 +266,9 @@ function applyAction(st, action) {
     // of small all-ins that add up to a full raise.
     for (let i = 0; i < st.N; i++) {
       if (i !== seat && !st.folded[i] && !st.allin[i] &&
-          st.toCall - st.streetContrib[i] >= st.lastRaiseSize) st.acted[i] = false;
+          round(st.toCall - st.streetContrib[i]) >= st.lastRaiseSize) st.acted[i] = false;
     }
     st.acted[seat] = true;
-    if (st.stacks[seat] === 0) st.allin[seat] = true;
   }
 
   if (activeCount(st) <= 1) {
@@ -299,7 +290,7 @@ function advanceStreet(st, _board) {
   st.boardDealt = STREET_BOARD[st.street] != null ? STREET_BOARD[st.street] : st.boardDealt;
   for (let i = 0; i < st.N; i++) { st.streetContrib[i] = 0; st.acted[i] = false; }
   st.toCall = 0;
-  st.lastRaiseSize = 1;
+  st.lastRaiseSize = st.minBet;
   st.aggressor = null;
   st.nextSeat = findNext(st, st.button); // postflop: first live seat clockwise from button
 }
@@ -345,7 +336,7 @@ function describeAction(setup, action, pre) {
     case 'call': {
       const owe = pre.toCall - pre.streetContrib;
       const amt = Math.min(Math.max(owe, 0), pre.stack);
-      return `${who} calls ${m(amt)}`;
+      return amt ? `${who} calls ${m(amt)}` : `${who} calls`;
     }
     case 'bet': return `${who} bets ${m(action.amount)}`;
     case 'raise': return `${who} raises to ${m(action.amount)}`;
@@ -392,8 +383,8 @@ function buildReplay(setup, actions, board, runTwice) {
     }));
   }
 
-  // Run out remaining board if multiple players are all-in (no more actions).
-  if (!runTwice && !st.handOver && liveActorCount(st) <= 1 && activeCount(st) >= 2) {
+  // Deal the rest of the board once the betting is closed.
+  if (!runTwice && !st.handOver && st.nextSeat == null && activeCount(st) >= 2) {
     while (st.boardDealt < 5 && board.length >= STREET_BOARD[st.street + 1]) {
       advanceStreet(st, board);
       frames.push(snapshot(st, {

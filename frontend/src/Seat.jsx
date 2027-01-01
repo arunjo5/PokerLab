@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { PlayingCard, CardBack } from './Cards.jsx';
 import { rangeKey } from './Pickers.jsx';
+import { useReturnFocus } from './hooks.js';
 
 export function PlayerSeat({
   index,
@@ -17,6 +18,7 @@ export function PlayerSeat({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(name || '');
   const inputRef = useRef(null);
+  const [nameButton, returnFocus] = useReturnFocus(editing);
 
   // keep draft in sync if name changes externally (e.g. shared link load)
   useEffect(() => { if (!editing) setDraft(name || ''); }, [name, editing]);
@@ -52,15 +54,17 @@ export function PlayerSeat({
             onChange={(e) => setDraft(e.target.value)}
             onBlur={commit}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') { e.preventDefault(); commit(); }
-              else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+              if (e.key === 'Enter') { e.preventDefault(); returnFocus(); commit(); }
+              else if (e.key === 'Escape') { e.preventDefault(); returnFocus(); cancel(); }
             }}
             onClick={(e) => e.stopPropagation()}
             maxLength={18}
             placeholder={`Player ${index + 1}`}
+            aria-label={`Name of player ${index + 1}`}
           />
         ) : (
           <button
+            ref={nameButton}
             className={'seat-name seat-name-btn' + (name ? ' is-custom' : '')}
             onClick={(e) => { e.stopPropagation(); setEditing(true); }}
             title="Click to rename"
@@ -76,7 +80,7 @@ export function PlayerSeat({
           <button
             className="seat-x"
             onClick={(e) => { e.stopPropagation(); onRemove(); }}
-            aria-label="Remove"
+            aria-label={'Remove ' + displayName}
           >×</button>
         )}
       </div>
@@ -143,7 +147,7 @@ export function RangeMini({ keys }) {
       </div>
       <div className="range-mini-meta">
         <span className="range-mini-count">{keys.length}</span>
-        <span className="range-mini-unit">hands</span>
+        <span className="range-mini-unit">{keys.length === 1 ? 'hand' : 'hands'}</span>
       </div>
     </div>
   );

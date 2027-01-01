@@ -57,7 +57,8 @@ export function Dropdown({ value, onChange, children, disabled, className = '', 
     const scroll = e => { if (e.target !== menu) move(); };
     move();
     const observer = typeof ResizeObserver !== 'undefined' && new ResizeObserver(move);
-    if (observer) observer.observe(button);
+    // Content that loads above the button moves it without a scroll, but one of its containers grows.
+    if (observer) for (let el = button; el; el = el.parentElement) observer.observe(el);
     const visibility = typeof IntersectionObserver !== 'undefined' &&
       new IntersectionObserver(([entry]) => { if (!entry.isIntersecting) setCursor(null); });
     if (visibility) visibility.observe(button);

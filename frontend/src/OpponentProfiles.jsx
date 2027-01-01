@@ -3,6 +3,7 @@ import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Search } from 'lu
 import { Info } from './Info.jsx';
 import { Dropdown } from './Dropdown.jsx';
 import { ReplayEngine } from './replayerEngine.js';
+import { newestFirst, playedDay } from './historyDates.js';
 import { sessionName } from './sessionStats.js';
 import { matchingHand, opponentProfiles, profileDraft, profileTrends, readConfidence, readContext, scopeProfile, sizeLabels, studyIdea } from './opponentProfiles.js';
 import './opponentProfiles.css';
@@ -74,7 +75,7 @@ function Metric({ label, info, hits, total }) {
 
 function Evidence({ profile, filter, reset, target, onOpenHand }) {
   const [page, setPage] = useState(0);
-  const hands = profile.history.filter(hand => matchingHand(hand, filter.id));
+  const hands = useMemo(() => profile.history.filter(hand => matchingHand(hand, filter.id)).sort(newestFirst), [profile, filter.id]);
   const pages = Math.ceil(hands.length / 5);
   const current = Math.min(page, Math.max(0, pages - 1));
   return <section className="op-block op-evidence" ref={target} tabIndex={-1} aria-label="Supporting hands">
@@ -89,7 +90,7 @@ function Evidence({ profile, filter, reset, target, onOpenHand }) {
         return [street(i) + ' ' + [opener, s.response].filter(Boolean).join(' / ')];
       });
       return <button key={hand.id} type="button" disabled={hand.archived} className="op-hand" onClick={() => onOpenHand(hand.id)}>
-        <span><strong>{hand.name}</strong><small>{hand.playedAt ? hand.playedAt.slice(0,10) : sessionName(hand.session)}</small></span>
+        <span><strong>{hand.name}</strong><small>{hand.playedAt ? playedDay(hand.playedAt) : sessionName({ ...hand.session, at: hand.session?.playedAt })}</small></span>
         <span>{hand.position} · {hand.preflop}<small>{hand.players}-handed{hand.streets[3].players ? ' · ' + hand.streets[3].players + ' on river' : ''}</small></span>
         <span>{actions.join(' · ') || 'No postflop action'}</span>
         {!hand.archived && <ChevronRight size={16} aria-hidden="true"/>}
@@ -114,8 +115,8 @@ function Matchups({ profile }) {
     {periods.length > 0 && <table aria-label="Opponent trends">
       <thead><tr><th>By date played</th><th>Hands</th><th>VPIP</th><th>PFR</th></tr></thead>
       <tbody>{periods.map((p,i) => <tr key={i}><th>{i ? 'Recent half' : 'Earlier half'}
-        <small>{p.first.slice(0,10)} – {p.last.slice(0,10)}</small></th><td>{p.hands}</td>
-        <td>{rate(p.vpip,p.hands)}</td><td>{rate(p.pfr,p.hands)}</td></tr>)}</tbody>
+        <small>{p.first.slice(0,10)} – {playedDay(p.last)}</small></th><td>{p.hands}</td>
+        <td>{rate(p.vpip,p.acted)}</td><td>{rate(p.pfr,p.acted)}</td></tr>)}</tbody>
     </table>}
   </section>;
 }
@@ -135,7 +136,7 @@ function ScopedStudy({ profile, ...props }) {
         <tbody>{tables.map(([n, p]) => <tr key={n}>
           <th scope="row"><button className="op-pick" aria-pressed={Number(scope.players) === n}
             onClick={() => change({ players:n })}>{n === 2 ? 'Heads-up' : n + '-handed'}<ChevronRight size={13}/></button></th>
-          <td>{count(p.hands)}</td><td>{rate(p.vpip,p.hands)}</td><td>{rate(p.pfr,p.hands)}</td>
+          <td>{count(p.hands)}</td><td>{rate(p.vpip,p.acted)}</td><td>{rate(p.pfr,p.acted)}</td>
           <td>{rate(p.threeBet,p.chances)}<small>{p.threeBet} / {p.chances}</small></td>
         </tr>)}</tbody>
       </table>
@@ -188,8 +189,8 @@ function PlayerStudy({ profile, onSolver, onOpenHand, pro }) {
   const matched = filter.scoped && restricted ? { ...sample, history:sample.history.filter(h => h.streets[3].against === 'you') } : sample;
   return <>
     <div className="op-metrics">
-      <Metric label="VPIP" info="Hands in which this player voluntarily put chips in preflop." hits={profile.vpip} total={profile.hands}/>
-      <Metric label="Preflop raise" info="Hands with at least one preflop raise." hits={profile.pfr} total={profile.hands}/>
+      <Metric label="VPIP" info="Hands in which this player voluntarily put chips in preflop. Hands where everyone folds to their blind are left out." hits={profile.vpip} total={profile.acted}/>
+      <Metric label="Preflop raise" info="Hands with at least one preflop raise. Hands where everyone folds to their blind are left out." hits={profile.pfr} total={profile.acted}/>
       <Metric label="3-bet" info="Reraises out of opportunities to raise against one preflop raise." hits={profile.threeBet} total={profile.chances}/>
       <Metric label="River fold" info="Folds on the first response to a river bet, using the selected river sample. Excludes responses to a raise by the initial bettor." hits={river.fold} total={river.faced}/>
     </div>
@@ -231,7 +232,7 @@ function PlayerStudy({ profile, onSolver, onOpenHand, pro }) {
           <tbody>{[...profile.positions].map(([pos, p]) =>
             <tr key={pos}>
               <th scope="row"><button type="button" className="op-pick" onClick={() => viewHands('pos-' + pos, pos + ' hands')}>{pos}<ChevronRight size={13}/></button></th>
-              <td>{count(p.hands)}</td><td>{rate(p.vpip, p.hands)}</td><td>{rate(p.pfr, p.hands)}</td>
+              <td>{count(p.hands)}</td><td>{rate(p.vpip, p.acted)}</td><td>{rate(p.pfr, p.acted)}</td>
               <td>{rate(p.threeBet, p.chances)}<small>{p.threeBet} / {p.chances}</small></td>
             </tr>)}</tbody>
         </table>
@@ -280,30 +281,35 @@ function Lineup({ players, current, select }) {
       <tbody>{players.map(p => <tr key={p.key}>
         <th scope="row"><button className="op-pick" type="button" aria-pressed={p.key === current}
           onClick={() => select(p.key)}>{p.name}{p.suffix}<ChevronRight size={13}/></button></th>
-        <td>{count(p.hands)}</td><td>{rate(p.vpip, p.hands)}</td>
-        <td>{rate(p.pfr, p.hands)}</td><td>{rate(p.threeBet, p.chances)}</td>
+        <td>{count(p.hands)}</td><td>{rate(p.vpip, p.acted)}</td>
+        <td>{rate(p.pfr, p.acted)}</td><td>{rate(p.threeBet, p.chances)}</td>
       </tr>)}</tbody>
     </table>
   </div>;
 }
 
 export function OpponentProfiles({ rows, selected, onSelect, onSolver, onOpenHand, sessionOnly = false,
-  pro = true, directory, archive, wholeTable = false }) {
+  pro = true, directory, archive, missing = 0, wholeTable = false }) {
   const players = useMemo(() => {
     const list = opponentProfiles(rows, { directory, archive, wholeTable, free: !pro });
     const counts = new Map();
     for (const p of list) counts.set(p.name, (counts.get(p.name) || 0) + 1);
-    return list.map(p => ({ ...p, suffix: counts.get(p.name) > 1 ? ' · …' + p.key.slice(-5) : '' }));
+    // The same code as in Manage players. Older hands have only a nickname.
+    const code = p => ' · ' + (p.ref ? '…' + p.ref.slice(-6) : 'unlinked');
+    return list.map(p => ({ ...p, suffix: counts.get(p.name) > 1 ? code(p) : '' }));
   }, [rows, directory, archive, wholeTable, pro]);
   const [name, setName] = useState('');
   const profile = players.find(p => p.key === (selected ?? name)) || players[0];
   const lineup = sessionOnly && players.length > 1 && players.length <= 12;
   const select = value => { setName(value); onSelect?.(value); };
-  if (!profile) return <div className="stats-empty">
+  const note = missing > 0 && <p className="rv-note">These stats leave out {plural(missing, 'hand')} without a saved replay or table history.
+    Import the original file again and keep its replays to add them.</p>;
+  if (!profile) return <>{note}<div className="stats-empty">
     <div className="stats-empty-title">No identifiable opponents</div>
     <div className="stats-empty-sub">Import a table or adjust the filters to see players with recorded decisions.</div>
-  </div>;
+  </div></>;
   return <div className="op-profiles">
+    {note}
     {lineup && <Lineup players={players} current={profile.key} select={select}/>}
     <div className="op-row op-heading">
       <div>

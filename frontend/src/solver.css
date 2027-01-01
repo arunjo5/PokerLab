@@ -311,6 +311,7 @@
 }
 .sv-caveat svg { color: var(--gold); flex-shrink: 0; margin-top: 1px; }
 .sv-caveat strong { color: var(--text); font-weight: 600; white-space: nowrap; }
+.sv-caveat .link-btn { font-size: inherit; }
 
 /* node bar */
 .sv-nodebar { display: flex; align-items: center; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
@@ -396,9 +397,11 @@
 .sv-freq-val { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 600; color: var(--text); }
 
 .sv-combo-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow-y: auto; padding-right: 2px; }
-.sv-combo-row { display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; gap: 3px 9px; align-items: center; padding: 7px 8px; background: var(--bg-elev-2); border-radius: 7px; }
-.sv-combo-cards { display: inline-flex; gap: 3px; grid-row: 1 / 3; }
-.sv-combo-cat { font-size: 10.5px; color: var(--text-dim); }
+.sv-combo-row { display: grid; grid-template-columns: auto 1fr; grid-template-rows: repeat(3, auto); gap: 3px 9px; align-items: center; padding: 7px 8px; background: var(--bg-elev-2); border-radius: 7px; }
+.sv-combo-cards { display: inline-flex; gap: 3px; grid-row: 1 / 4; }
+.sv-combo-cat, .sv-combo-mix { font-size: 10.5px; color: var(--text-dim); }
+.sv-combo-mix { display: flex; flex-wrap: wrap; gap: 1px 9px; }
+.sv-combo-mix b { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); }
 .sv-combo-bar { display: block; }
 .sv-detail-hint { font-size: 11px; color: var(--text-faint); line-height: 1.5; padding: 10px 0 2px; border-top: 1px solid var(--border); }
 

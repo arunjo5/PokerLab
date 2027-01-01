@@ -4,15 +4,21 @@ import { fetchBatch } from './api.js';
 import { RouteLink } from './Site.jsx';
 import { DataPrivacy } from './DataPrivacy.jsx';
 
-export async function recoveryRequest(fields) {
-  const res = await fetch('/api/recovery', {
-    method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(fields),
-  });
-  const data = await res.json();
+// `lost` is the message when no readable answer came back. The change may have been made.
+export async function recoveryRequest(fields, lost) {
+  let res, data;
+  try {
+    res = await fetchBatch('/api/recovery', {
+      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(fields),
+    });
+    data = await res.json();
+  } catch { throw new Error(lost); }
   if (!res.ok) throw new Error(data.error || 'Please check your details and try again.');
   return data;
 }
+
+const NOT_SHOWN = 'Your new code could not be shown, and any earlier code may no longer work. Please generate another one.';
 
 function RecoveryKey() {
   const [key, setKey] = useState('');
@@ -37,9 +43,10 @@ function RecoveryKey() {
     setBusy(true);
     setError('');
     try {
-      const { code } = await recoveryRequest({ action: 'issue', password });
-      if (!dismissed.current) setKey(code);
-    } catch (e) { if (!dismissed.current) setError(e.message); }
+      const { code } = await recoveryRequest({ action: 'issue', password }, NOT_SHOWN);
+      if (dismissed.current) setError(NOT_SHOWN);
+      else setKey(code);
+    } catch (e) { setError(e.message); }
     finally { setBusy(false); }
   }
   return <details className="account-recovery" onToggle={onToggle}>
@@ -111,17 +118,24 @@ export function ExportHands({ onBusyChange } = {}) {
   </div>;
 }
 
+// no interval means nothing renews: cancelled, or given without a subscription
+export const proEnd = plan => !plan.interval && plan.expiresAt &&
+  new Date(plan.expiresAt).toLocaleDateString('en-US', { dateStyle: 'medium' });
+
 export function Account({ user, plan, navigate, manage, signOut, toggle, theme, saving, onReset }) {
   const [exporting, setExporting] = useState(false);
   const pro = plan.plan === 'pro';
   return <main className="reading account">
     <h1>Account settings</h1>
-    <p>{user.name} · {user.email}</p>
+    <p>{[...new Set([user.name, user.email])].filter(Boolean).join(' · ')}</p>
     <div className="account-row"><div><h2>{user.isFixture ? 'Local Pro account' : pro ? 'PokerLab Pro' : 'Free plan'}</h2>
-      <p>{user.isFixture ? 'Sample data on this machine. Billing is disabled.' : pro ? (plan.interval === 'year' ? 'Annual subscription' : 'Monthly subscription') : 'See what’s included in each plan.'}</p>
+      <p>{user.isFixture ? 'Sample data on this machine. Billing is disabled.' : pro ? { month: 'Monthly subscription', year: 'Annual subscription' }[plan.interval] ||
+        (proEnd(plan) ? 'Pro until ' + proEnd(plan) + '. It won’t renew.' : 'Pro without a subscription') : 'See what’s included in each plan.'}</p>
     </div>
     {!user.isFixture && (pro && plan.hasCustomer ? <button className="btn" onClick={manage}><Settings size={16}/>Manage subscription</button> :
       <RouteLink className="btn" to="plans" navigate={navigate}>Compare plans</RouteLink>)}</div>
+    {!user.isFixture && !pro && plan.hasCustomer && <div className="account-row"><div><h2>Billing</h2><p>Invoices, payment details and cancellation are on Stripe.</p></div>
+      <button className="btn" onClick={manage}><Settings size={16}/>Manage subscription</button></div>}
     <div className="account-row"><div><h2>Hand history</h2><p>{plan.saved?.toLocaleString()} of {plan.saveCap?.toLocaleString()} hands saved. Download a JSON copy including session statistics, names and known cards.</p></div><ExportHands onBusyChange={setExporting}/></div>
     <div className="account-row"><div><h2>Appearance</h2><p>Using the {theme} theme on this device.</p></div><button className="btn" onClick={toggle}>Use {theme === 'dark' ? 'light' : 'dark'} theme</button></div>
     {!user.isFixture && user.email && !user.email.includes('@') && <RecoveryKey/>}

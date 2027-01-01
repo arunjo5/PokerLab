@@ -1,11 +1,12 @@
 import { ConfirmDialog } from './ConfirmDialog.jsx';
 import { Dropdown } from './Dropdown.jsx';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, ChevronRight, Clock3, Play, Trash2 } from 'lucide-react';
-import { accuracy, answerLabel, allowed, countLabel, modeName, reasonFor, reasonLabels, titleCase, FREE_BANK, FREE_HISTORY } from './training.js';
+import { accuracy, answerLabel, allowed, countLabel, foldedBluffCatcher, modeName, reasonFor, reasonLabels, titleCase, FREE_BANK, FREE_HISTORY } from './training.js';
 import { TrainingTable } from './TrainingExercise.jsx';
+import { focusHeading } from './hooks.js';
 
-const date = iso => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const date = iso => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 const pace = summary => (summary.ms / summary.count / 1000).toFixed(1) + 's';
 
 function Breakdown({ title, rows, pro }) {
@@ -72,22 +73,27 @@ function AnswerDetails({ row, index, pro }) {
       <div>
         <strong>{drill.prompt}</strong>
         <p>{grade.verdict}{grade.target && ' · ' + grade.target}
-          {pro && Number.isFinite(loss) && ' · ' + loss.toFixed(2) + ' bb below best'}</p>
+          {pro && Number.isFinite(loss) && ' · ' + loss.toFixed(2) + ' bb below best' + (loss >= .005 && (grade.matched || foldedBluffCatcher(row)) ? ' (not counted)' : '')}</p>
         <p>{grade.detail}</p>
       </div>
     </div>}
   </details>;
 }
 
-export function Report({ summary, records, pro, next, mistakes, due, home }) {
+export function Report({ summary, records, skipped, pro, next, mistakes, due, home }) {
+  const title = useRef(null);
+  useEffect(() => focusHeading(title.current), []);
   return <>
     <div className="tr-between tr-wrap">
-      <div><h1>Session report</h1><p>{date(summary.at)} · {modeName(summary.mode)}</p></div>
+      <div><h1 ref={title} tabIndex={-1}>Session report</h1><p>{date(summary.at)} · {modeName(summary.mode)}</p></div>
       <div className="tr-row tr-report-actions">
         <button className="btn btn-ghost" onClick={home}>Back to training</button>
         <button className="btn btn-primary" onClick={due ? mistakes : next}>{due ? 'Practice mistakes' : 'New session'}<ArrowRight size={15}/></button>
       </div>
     </div>
+    {skipped > 0 && <div className="tr-notice" role="status">
+      Couldn’t add {countLabel(skipped, 'new spot')} to your mistake bank. Free keeps {FREE_BANK} spots.
+      <button className="tr-text" onClick={mistakes}>Open mistake bank</button></div>}
     <Summary summary={summary} pro={pro}/>
     <section className="tr-results">
       <h2>Decisions</h2>
@@ -105,14 +111,18 @@ export function Recent({ history, open }) {
     <ChevronRight size={16}/></button>;
 }
 
-export function History({ history, more, pro, home, upgrade }) {
+const monthName = iso => new Date(iso).toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+export function History({ history, months = [], more, pro, home, upgrade }) {
   if (!history.length) return <Empty action="Choose an exercise" onClick={home}>Finish your first session to see your results here.</Empty>;
   const latest = history.filter(r => r.graded).slice(0, 12).reverse();
-  const total = history.reduce((sum, r) => sum + r.count, 0);
+  const older = more ? [] : months; // Free sessions without a stored report
+  const total = [...history, ...older].reduce((sum, r) => sum + r.count, 0);
+  const sessions = older.reduce((sum, r) => sum + r.sessions, history.length);
   return <>
     <div className="tr-between tr-wrap">
       <div><h2>{pro ? 'Training history' : 'Last ' + FREE_HISTORY + ' sessions'}</h2>
-        <p>{countLabel(total)} across {countLabel(history.length, 'session')}{more ? ' loaded' : ''}</p></div>
+        <p>{countLabel(total)} across {countLabel(sessions, 'session')}{more ? ' loaded' : ''}</p></div>
       {!pro && <button className="tr-text" onClick={upgrade}>Full history with Pro <ArrowRight size={14}/></button>}
     </div>
     {latest.length >= 2 && <section className="tr-trend">
@@ -128,6 +138,8 @@ export function History({ history, more, pro, home, upgrade }) {
         <div><Summary summary={item} pro={pro}/></div>
       </details>)}
     </div>
+    {older.length > 0 && <div className="tr-split"><Breakdown title="Earlier sessions by month" rows={older.map(row => ({ ...row,
+      label: monthName(row.month) + ' · ' + modeName(row.mode) + ' · ' + countLabel(row.sessions, 'session') }))}/></div>}
   </>;
 }
 
@@ -135,11 +147,13 @@ function Empty({ action, onClick, children }) {
   return <div className="tr-panel tr-empty"><p>{children}</p><button className="btn" onClick={onClick}>{action}</button></div>;
 }
 
-export function Bank({ bank, pro, remaining, busy, start, remove, upgrade, home }) {
+export function Bank({ bank, unloaded = 0, pro, remaining, busy, start, remove, upgrade, home }) {
   const [filter, setFilter] = useState('all');
   const [confirm, setConfirm] = useState(null);
   const today = new Date().toISOString();
   const due = bank.filter(item => !item.archived && item.due <= today);
+  // Pages arrive in order of the due date.
+  const moreDue = pro && unloaded > 0 && bank.filter(item => !item.local).at(-1)?.due <= today;
   const list = filter === 'due' ? due : filter === 'all' ? bank : bank.filter(item => item.reason === filter);
   const eligible = list.filter(item => allowed(item, pro));
   const limit = pro ? 100 : remaining;
@@ -147,7 +161,7 @@ export function Bank({ bank, pro, remaining, busy, start, remove, upgrade, home 
   return <>
     <div className="tr-between tr-wrap">
       <div><h2>Mistake bank</h2>
-        <p>{due.length} due · {bank.length} saved{!pro && ' · Free keeps ' + FREE_BANK + ' spots'}</p></div>
+        <p>{due.length.toLocaleString('en-US')}{moreDue && '+'} due · {(bank.length + unloaded).toLocaleString('en-US')} saved{!pro && ' · Free keeps ' + FREE_BANK + ' spots'}</p></div>
       <div className="tr-row">
         <Dropdown className="tr-select" aria-label="Filter mistakes" value={filter} onChange={e => setFilter(e.target.value)}>
           <option value="all">All spots</option><option value="due">Due now</option>
@@ -157,10 +171,13 @@ export function Bank({ bank, pro, remaining, busy, start, remove, upgrade, home 
           onClick={() => launch(eligible.slice(0, limit))}><Play size={13} fill="currentColor"/>Practice mistakes</button>
       </div>
     </div>
+    {!pro && unloaded > 0 && <div className="tr-notice" role="status">
+      New mistakes and bookmarks aren’t saved while you have more than {FREE_BANK} spots. Remove {unloaded} to make room.</div>}
     <p className="tr-fine">Incorrect, uncertain and bookmarked hands go here{pro && ', along with estimated EV gaps of at least 0.5 bb'}. Review them again after 1, 3, 7 and 14 days, then at longer intervals.</p>
-    {!pro && <p className="tr-fine">{remaining} exercises left today, including mistake practice. <button className="tr-text" onClick={upgrade}>See Pro</button></p>}
+    {!pro && <p className="tr-fine">{countLabel(remaining, 'exercise')} left today, including mistake practice. <button className="tr-text" onClick={upgrade}>See Pro</button></p>}
     {!list.length ? <Empty action="Choose an exercise" onClick={home}>
-      {bank.length ? 'No hands match this filter.' : 'Your first saved spot will appear here when you finish a session.'}
+      {pro && unloaded > 0 && filter !== 'due' ? 'No loaded hands match this filter. Load more to check the rest.' :
+        bank.length ? 'No hands match this filter.' : 'Your first saved spot will appear here when you finish a session.'}
     </Empty> :
       <ul className="tr-bank">{list.map(item => <li key={item.key}>
         <div><strong>{item.title}</strong><small>{reasonLabels[item.reason]}{item.local && ' · This tab only'}</small></div>

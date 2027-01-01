@@ -4,6 +4,7 @@ import { ReplayEngine } from './replayerEngine.js';
 import { CATALOG, gradeDrill, makeDrill } from './trainingCatalog.js';
 import { exactEquity, exactRangeEquity, qualifyingKeys, riverShare } from './trainingMath.js';
 import { defaults, modes, ratesFor } from './training.js';
+import { cardsToKey } from './solverEngine.js';
 
 const cards = text => text.match(/../g).map(([v, s]) => ({ v, s }));
 const series = (mode, n, config = {}, seed = 'session-193') =>
@@ -81,6 +82,48 @@ describe('practice catalog', () => {
     expect(gradeDrill(aces, { value: 'fold' })).toMatchObject({ correct: null, target: 'Raise to 2.5 bb' });
   });
 
+  it('explains where limping and raising are about equal for the heads-up button', () => {
+    for (const [stack, equal] of [[100, [false, true, false]], [20, [true, true, false]]]) {
+      const drills = series('preflop', 169, { difficulty: 'intermediate', seats: 2, position: 'BTN', decision: 'leading', stack });
+      const solution = key => drills.find(d => cardsToKey(...d.seats[d.hero].cards) === key).solution;
+      expect(['A9s', 'A7o', '72o'].map(key => solution(key).value)).toEqual(['raise', 'call', 'fold']);
+      expect(['A9s', 'A7o', '72o'].map(key => solution(key).detail.includes('worth about the same'))).toEqual(equal);
+    }
+  });
+
+  it('says that completing is about as good where the small blind raises first in', () => {
+    const detail = (position, stack) => series('preflop', 169, { difficulty: 'intermediate', seats: 6, position, decision: 'leading', stack })
+      .filter(d => d.solution.value === 'raise').map(d => d.solution.detail.includes('Completing and raising are worth about the same'));
+    expect(new Set(detail('SB', 100))).toEqual(new Set([true]));
+    expect(new Set(detail('SB', 10))).toEqual(new Set([false]));
+    expect(new Set(detail('BTN', 100))).toEqual(new Set([false]));
+  });
+
+  it('says so where the range picker opens other hands than the guide', () => {
+    const drills = series('preflop', 169, { difficulty: 'intermediate', seats: 6, position: 'BTN', decision: 'leading', stack: 100 });
+    const answer = key => drills.find(d => cardsToKey(...d.seats[d.hero].cards) === key).solution;
+    expect(answer('K7o')).toMatchObject({ value: 'fold', detail: expect.stringContaining('raising is reasonable too') });
+    expect(answer('Q8o')).toMatchObject({ value: 'raise', detail: expect.stringContaining('folding is reasonable too') });
+    expect(drills.filter(d => d.solution.detail.includes('Opening charts differ'))).toHaveLength(13);
+  });
+
+  it('accepts moving in as well as a normal reraise with a short stack', () => {
+    const reraise = (stack, bet, config) => series('preflop', 169, { difficulty: 'intermediate', position: 'BB', decision: 'facing', stack, ...config })
+      .find(d => d.solution.value === 'raise' && d.seats[d.villain].bet === bet);
+    const verdicts = (drill, ...sizes) => sizes.map(size => gradeDrill(drill, { value: 'raise', size }).verdict);
+    const fine = 'Matches the baseline', wrong = 'Revisit the size';
+    for (const stack of [19, 25, 36]) {
+      const drill = reraise(stack, 3);
+      expect(drill.solution.target).toBe('Raise to 12 bb or all in');
+      expect(verdicts(drill, 7, 12, 15, stack)).toEqual([wrong, fine, wrong, fine]);
+    }
+    expect(reraise(18, 3).solution.target).toBe('Raise to 18 bb');
+    expect(verdicts(reraise(37, 3), 12, 37)).toEqual([fine, wrong]);
+    const fourBet = reraise(22, 8, { seats: 2, position: 'BTN', decision: 'vs3bet' });
+    expect(fourBet.solution.target).toBe('Raise to 18.4 bb or all in');
+    expect(verdicts(fourBet, 18.4, 22)).toEqual([fine, fine]);
+  });
+
   it('posts blinds, honors each position and never offers a raise against a shove', () => {
     for (const seats of [2, 6, 9]) {
       for (const position of ReplayEngine.positionsForCount(seats)) {
@@ -101,6 +144,59 @@ describe('practice catalog', () => {
     }
   });
 
+  it('moves in against one player with the same hands at every table size', () => {
+    const shoves = (seats, position, stack) => {
+      const drills = series('preflop', 169, { difficulty: 'intermediate', decision: 'leading', seats, position, stack });
+      return drills.filter(d => d.solution.value === 'raise').map(d => d.id).sort();
+    };
+    for (const stack of [5, 10]) {
+      const headsUp = shoves(2, 'BTN', stack);
+      expect(shoves(6, 'SB', stack)).toEqual(headsUp);
+      expect(shoves(9, 'SB', stack)).toEqual(headsUp);
+    }
+  });
+
+  it('answers an all-in by comparing equity with the price', () => {
+    const answer = (key, opener, config) => {
+      const { id } = CATALOG.find(row => row.key === key);
+      for (let seed = 0; seed < 40; seed++) {
+        for (let i = 0; i < 24; i++) {
+          const d = makeDrill('preflop', { decision: 'facing', position: 'BB', ...config }, seed, i);
+          if (d.id !== id) continue;
+          if (d.seats[d.villain].pos === opener) return d.solution.value;
+          break;
+        }
+      }
+    };
+    // 43.9% needed. Against the trainer's own shoving ranges these have 56, 52, 49 and 38%.
+    const six = { seats: 6, stack: 10 };
+    expect(answer('A9o', 'BTN', six)).toBe('call');
+    expect(answer('AJo', 'UTG', six)).toBe('call');
+    expect(answer('77', 'UTG', six)).toBe('call');
+    expect(answer('98s', 'CO', six)).toBe('fold');
+    // With a player still behind.
+    expect(answer('A9o', 'BTN', { ...six, position: 'SB' })).toBe('call');
+    expect(answer('98s', 'CO', { ...six, position: 'BTN' })).toBe('fold');
+    // Heads-up the price is 45%.
+    expect(answer('A3o', 'BTN', { seats: 2, stack: 10 })).toBe('call');
+    expect(answer('65s', 'BTN', { seats: 2, stack: 10 })).toBe('fold');
+    // 30% is enough after opening to 2 of 5 bb.
+    const jam = { seats: 2, stack: 5, position: 'BTN', decision: 'vs3bet' };
+    expect(answer('44', 'BB', jam)).toBe('call');
+    expect(answer('72o', 'BB', jam)).toBe('fold');
+    // The printed numbers have to lead to the same answer.
+    for (const d of series('preflop', 100, { ...six, position: 'BB', decision: 'facing' })) {
+      const [, equity, price] = d.solution.detail.match(/about ([\d.]+)% equity.* need ([\d.]+)%/);
+      expect(d.solution.value).toBe(+equity >= +price ? 'call' : 'fold');
+    }
+  }, 30000);
+
+  it('tells the heads-up button that a call of the 3-bet ends the preflop betting', () => {
+    const { solution } = makeDrill('preflop', { seats: 2, decision: 'vs3bet', stack: 100 });
+    expect(solution.detail).toContain('A call ends the preflop betting');
+    expect(solution.detail).not.toContain('the risk of a 4-bet');
+  });
+
   it('filters streets and generates fresh legal equity deals after the authored cycle', () => {
     for (const mode of ['odds', 'equity', 'texture', 'ranges']) {
       for (const street of ['flop', 'turn', ...(mode === 'equity' ? [] : ['river'])]) {
@@ -109,6 +205,27 @@ describe('practice catalog', () => {
         if (mode === 'equity') expect(new Set(batch.map(d => visible(d).join())).size).toBe(batch.length);
       }
     }
+  });
+});
+
+describe('study notes', () => {
+  function shown(phrase, mode, n, config, keep) {
+    const drills = Array.from({ length: 20 }, (_, i) => series(mode, n, config, 'notes-' + i)).flat().filter(keep);
+    expect(drills.length).toBeGreaterThan(0);
+    return drills.some(d => phrase.test(d.solution.detail));
+  }
+
+  it('fit the seat of the shove and the size of the bet at short stacks', () => {
+    expect(shown(/late shove/, 'preflop', 24, { stack: 10, decision: 'facing' },
+      d => ['UTG', 'HJ'].includes(d.seats[d.villain].pos))).toBe(false);
+    expect(shown(/overbet|larger than the pot/, 'odds', 18, { stack: 20 }, d => d.call <= d.pot - d.call)).toBe(false);
+    expect(shown(/pot-sized/, 'sizing', 14, { stack: 5 }, d => !d.prompt.includes('100% pot shove'))).toBe(false);
+  });
+
+  it('name the four rivers that beat the made straight', () => {
+    const { solution } = series('equity', 18).find(d => d.id === 'equity-18');
+    expect(solution.detail).toContain('You win 40 of 44');
+    expect(solution.detail).toContain('four jacks');
   });
 });
 
@@ -190,6 +307,21 @@ describe('answer quality', () => {
     }
   });
 
+  it('accepts both neighbours when the exact size is halfway between two steps', () => {
+    let ties = 0;
+    for (const d of series('sizing', 100, { stack: 40, difficulty: 'advanced' })) {
+      const percent = /a (\d+)% pot shove/.exec(d.prompt)?.[1];
+      // The exact size in units of 0.05 bb.
+      const target = 2 * (40000 - percent * Math.round(10 * d.pot)) / (100 + 2 * percent);
+      if (Math.abs(target % 2) !== 1) continue;
+      ties++;
+      const below = (target - 1) / 2;
+      const results = [-1, 0, 1, 2].map(n => gradeDrill(d, { value: 'bet', size: (below + n) / 10 }).correct);
+      expect(results).toEqual([false, true, true, false]);
+    }
+    expect(ties).toBeGreaterThan(0);
+  });
+
   it('offers twenty different bluff catchers with live ranges and conditional guidance', () => {
     const facing = series('river', 20, { decision: 'facing', difficulty: 'intermediate', stack: 80 });
     expect(new Set(facing.map(d => d.id)).size).toBe(20);
@@ -201,6 +333,21 @@ describe('answer quality', () => {
       expect(wins).toBeLessThan(total);
       expect(d.solution.value).toBe(equity >= 100 * d.call / (d.pot + d.call) ? 'call' : 'fold');
       expect(gradeDrill(d, { value: 'call' })).toMatchObject({ correct: null, category: 'strategy' });
+    }
+  });
+
+  it('accepts a call and a fold when both are worth the same', () => {
+    const facing = series('river', 300, { decision: 'facing' });
+    const potBet = id => facing.find(d => d.id === id && d.pot === 2 * d.call);
+    const verdict = (d, value) => gradeDrill(d, { value, size: d.sizing.suggested });
+    const even = potBet('river-4'), short = potBet('river-6');
+    for (const value of ['call', 'fold']) {
+      expect(verdict(even, value)).toMatchObject({ verdict: 'Close decision', target: 'Call or fold', matched: true });
+    }
+    expect(verdict(even, 'raise')).toMatchObject({ verdict: 'Consider another line', matched: false });
+    expect(verdict(short, 'fold')).toMatchObject({ verdict: 'Matches the baseline', matched: true });
+    for (const value of ['call', 'raise']) {
+      expect(verdict(short, value)).toMatchObject({ verdict: 'Consider another line', matched: false });
     }
   });
 

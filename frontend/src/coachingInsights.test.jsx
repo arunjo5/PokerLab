@@ -2,9 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { CoachingInsights } from './CoachingInsights.jsx';
 import { analyzeCoaching } from './coachingInsights.js';
+import { analyzeHand } from './sessionStats.js';
 import { makeDrill } from './trainingCatalog.js';
 import { dailyEntries, dailyPlan } from './dailyPractice.js';
 import { exercise } from './trainingDrills.js';
+import { cardsToKey } from './solverEngine.js';
+import { makeDeck } from './pokerEngine.js';
+import { preflopAdvice } from './preflopGuide.js';
+import { buildReportItems } from './reportData.js';
+import { screenSession } from './reviewSession.js';
 
 const cards = str => str.match(/../g).map(([v, s]) => ({ v, s }));
 const act = (seat, type, street = 0, amount) => ({ seat, type, street, amount });
@@ -63,6 +69,15 @@ describe('Pattern screening', () => {
     expect(analyze(group.map(r => ({ ...r, won: null }))).findings).toEqual(findings);
   });
 
+  it('counts a three-quarter bet that PokerNow rounded down to the cent', () => {
+    const facing = bet => ({ hero: 0, board, setup: { sb: 100, bb: 200, seats: setup.seats.map(s => ({ ...s, stack: 10000 })) },
+      actions: [act(0, 'raise', 0, 675), act(1, 'call'), ...checks(1), ...checks(2), act(1, 'bet', 3, bet), act(0, 'call', 3)] });
+    // The pot is 13.50, three quarters of it 10.125.
+    const [rounded, smaller] = [1012, 1005].map(bet => analyze(copies(6, facing(bet))));
+    expect(rounded.findings).toMatchObject([{ id: 'river-calls', hits: 6, sample: 6, hands: Array(6).fill({ action: 'call vs 75% pot' }) }]);
+    expect(smaller.coverage.find(c => c.id === 'river-calls').sample).toBe(0);
+  });
+
   it('distinguishes direct small opens in the blinds from squeezes, excessive raises and blind versus blind', () => {
     const bb = defend(2, 'fold');
     const result = analyze([
@@ -84,9 +99,46 @@ describe('Pattern screening', () => {
       { type: 3, seat: 1, amount: 1 }, { type: 2, seat: 2, amount: 2 },
       { type: 5, seat: 0, amount: 1 },
     ];
-    const result = analyze([regular, ...copies(8, unusual)]);
-    expect(result).toMatchObject({ hands: 9, findings: [] });
-    expect(result.coverage.find(c => c.id === 'bb-folds').sample).toBe(1);
+    const dropped = defend(2, 'fold');
+    dropped.setup.dead = 50;
+    for (const hand of [unusual, dropped]) {
+      const result = analyze([regular, ...copies(8, hand)]);
+      expect(result).toMatchObject({ hands: 9, findings: [] });
+      expect(result.coverage.find(c => c.id === 'bb-folds').sample).toBe(1);
+    }
+  });
+
+  it('does not flag play that follows our own preflop guide, live or saved', () => {
+    const spot = { seats: 2, pos: 'BB', left: 0, stack: 25, decision: 'facing', from: 'BTN', open: 3 };
+    const deck = makeDeck();
+    // Every starting hand once, 25 bb deep against a 3 bb open.
+    const games = deck.flatMap((a, i) => deck.slice(i + 1).map(b => {
+      const { action } = preflopAdvice({ key: cardsToKey(a, b), ...spot });
+      return { hero: 1, board: [], setup: { sb: 1, bb: 2, seats: [{ pos: 'BTN', stack: 50 }, { pos: 'BB', stack: 50, cards: [a, b] }] },
+        actions: [act(0, 'raise', 0, 6), act(1, action, 0, action === 'raise' ? 18 : undefined)] };
+    }));
+    const saved = buildReportItems(screenSession(rows(games)).hands);
+    for (const input of [rows(games), saved]) {
+      const result = analyzeCoaching(input, pro);
+      expect(result.findings).toEqual([]);
+      expect(result.coverage.find(c => c.id === 'bb-folds').sample).toBe(1326);
+    }
+    const tight = games.map(g => ({ ...g, actions: [g.actions[0], act(1, 'fold')] }));
+    expect(analyze(tight).findings).toMatchObject([{ id: 'bb-folds', hits: 1326, sample: 1326 }]);
+  });
+
+  it('flags button folds only if the guide plays some of the folded hands', () => {
+    const button = (holding, type) => ({ hero: 0, board: [], setup: { ...setup, seats: [{ ...seats[0], cards: cards(holding) }, seats[1]] },
+      actions: type === 'fold' ? [act(0, 'fold')] : [act(0, 'raise', 0, 5), act(1, 'fold')] });
+    const raises = copies(9, button('AsKd', 'raise'));
+    expect(analyze([...copies(3, button('7c2d', 'fold')), ...raises]).findings).toEqual([]);
+    expect(analyze([...copies(3, button('Ac9c', 'fold')), ...raises]).findings).toMatchObject([
+      { id: 'button-folds', hits: 3, sample: 12, confidence: 'Low' },
+    ]);
+    // The guide has no answer on the river, so a pattern that nearly ends there still shows.
+    const days = [[6, 10, '2026-03-01'], [1, 140, '2026-03-02']].flatMap(([calls, n, playedAt]) =>
+      rows([...copies(calls, river()), ...copies(n - calls, river(4, 'fold'))]).map(row => ({ ...row, playedAt })));
+    expect(analyzeCoaching(days, pro).trends).toMatchObject([{ id: 'river-calls', delta: -59, cleared: true }]);
   });
 
   it('only considers known holdings improving the board for possible missed value', () => {
@@ -106,6 +158,16 @@ describe('Pattern screening', () => {
     expect(drill.seats).toHaveLength(2);
     expect(drill.seats[drill.hero].pos).toBe('BB');
     expect(drill.call).toBeGreaterThan(0);
+  });
+
+  it('builds short-handed practice at the table size where the pattern came up', () => {
+    const six = { setup: { ...setup, seats: ['BTN', 'SB', 'BB', 'UTG', 'HJ', 'CO'].map(pos => ({ pos, stack: 100 })) }, hero: 2, board: [],
+      actions: [act(3, 'fold'), act(4, 'fold'), act(5, 'fold'), act(0, 'raise', 0, 5), act(1, 'fold'), act(2, 'fold')] };
+    const [focus] = analyze([...copies(12, defend(2, 'fold')), ...copies(5, six)]).findings;
+    expect(focus.config).toEqual({ seats: 3, position: 'BB', decision: 'facing' });
+    const drills = dailyEntries(dailyPlan({ pro: true, focus, history: [], bank: [] }), true, 'three').slice(0, 6).map(exercise);
+    expect(drills.every(d => d.seats.length === 3 && ['BTN', 'SB'].includes(d.seats[d.villain].pos))).toBe(true);
+    expect(analyze(copies(12, six)).findings[0].config.seats).toBe(6);
   });
 
   it('builds heads-up practice from recurring folds to 3-bets and checks against limps', () => {
@@ -145,6 +207,21 @@ describe('Pattern screening', () => {
     expect(analyzeCoaching(input).periods).toBeUndefined();
     render(<CoachingInsights section="leaks" analysis={analysis} pro/>);
     expect(screen.getByText(/Below threshold now/)).toBeInTheDocument();
+  });
+
+  it('calls a difference between two periods a change only when it exceeds chance', () => {
+    const button = folded => ({ setup, hero: 0, board: [],
+      actions: folded ? [act(0, 'fold')] : [act(0, 'raise', 0, 5), act(1, 'fold')] });
+    const compare = (n, first, second) => analyzeCoaching(rows([first, second].flatMap(folds =>
+      Array.from({ length: n }, (_, i) => button(i < folds)))).map((row, i) =>
+      ({ ...row, playedAt: i < n ? '2026-03-01' : '2026-03-02' })), pro);
+    const chance = compare(12, 3, 2);
+    expect(chance.trends).toMatchObject([{ id: 'button-folds', delta: -8, changed: false, cleared: false }]);
+    render(<CoachingInsights section="leaks" analysis={chance} pro/>);
+    expect(screen.getByText(/No clear change/)).toBeInTheDocument();
+    expect(screen.queryByText(/Below threshold now/)).toBeNull();
+    expect(compare(12, 2, 3).trends).toMatchObject([{ delta: 8, changed: false }]);
+    expect(compare(40, 20, 4).trends).toMatchObject([{ delta: -40, changed: true, cleared: true }]);
   });
 
   it('compares non-all-in sizes on the same street and retains examples of both extremes', () => {
@@ -198,6 +275,23 @@ describe('Performance reporting', () => {
     expect(result.positions.map(p => p.pos)).toEqual(['BTN', 'BB']);
   });
 
+  it('compares playing periods at one table format at a time', () => {
+    const played = (n, replay, playedAt) => rows(copies(n, replay)).map(row => ({ ...row, playedAt }));
+    const mixed = [...played(60, defend(1, 'fold'), '2026-03-01'), ...played(60, river(), '2026-03-08')];
+    const change = analyzeCoaching(mixed, pro);
+    expect(change.comparisons).toEqual([]);
+    const page = render(<CoachingInsights section="performance" analysis={change} pro/>);
+    expect(screen.queryByText('Compare playing periods')).toBeNull();
+    const analysis = analyzeCoaching([...mixed, ...played(60, defend(1, 'call'), '2026-03-08')], pro);
+    expect(analysis.comparisons).toMatchObject([
+      { format: 'short-handed', before: { hands: 60, vpip: 0 }, after: { hands: 60, vpip: 60 } },
+    ]);
+    page.rerender(<CoachingInsights section="performance" analysis={analysis} pro/>);
+    expect(screen.getByRole('heading', { name: 'Short-handed' })).toBeInTheDocument();
+    expect(screen.getByText(/Mar 1, 2026 UTC/)).toBeInTheDocument();
+    expect(screen.getByText('+100 pts')).toBeInTheDocument();
+  });
+
   it('opens supporting hands and passes the selected finding to practice', () => {
     const onPractice = vi.fn(), onOpenHand = vi.fn();
     const analysis = analyze(copies(8, river()));
@@ -225,6 +319,47 @@ describe('Performance reporting', () => {
     fireEvent.click(screen.getByRole('button', { name: /^BTN/ }));
     expect(matrix.getByRole('button', { name: 'AKs, No hands' })).toBeInTheDocument();
     expect(matrix.getByRole('button', { name: 'QQ, 1 hand, +3 bb' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('keeps a sitting that runs past midnight UTC on the day it began', () => {
+    const evening = start => Array.from({ length: 60 }, (_, i) => new Date(Date.parse(start) + i * 60000).toISOString());
+    const played = times => analyzeCoaching(rows(times.map(() => river()))
+      .map((row, i) => ({ ...row, playedAt: times[i] })), pro);
+    const friday = evening('2026-12-18T23:30:00Z'), saturday = evening('2026-12-19T23:30:00Z');
+    const one = played(friday);
+    expect(one.periods).toBeNull();
+    render(<CoachingInsights section="performance" analysis={one} pro/>);
+    expect(screen.queryByText('Compare playing periods')).toBeNull();
+    expect(played([...evening('2026-12-18T20:00:00Z'), ...evening('2026-12-19T01:00:00Z')]).periods).toBeNull();
+    // A break of exactly six hours does not end the sitting.
+    expect(played([...evening('2026-12-18T20:00:00Z'), ...evening('2026-12-19T02:59:00Z')]).periods).toBeNull();
+    expect(played([...evening('2026-12-18T20:00:00Z'), ...evening('2026-12-19T02:59:01Z')]).periods.after.start).toBe('2026-12-19');
+    // Upload order never matters.
+    expect(played([...saturday, ...friday]).periods).toMatchObject({
+      before: { hands: 60, start: '2026-12-18', end: '2026-12-18' }, after: { hands: 60, start: '2026-12-19', end: '2026-12-19' },
+    });
+  });
+
+  it('leaves walks out of VPIP and PFR for replays and saved reports', () => {
+    const [walk, call] = rows([
+      { setup, hero: 1, board: [], actions: [act(0, 'fold')], won: { 1: 2 } },
+      { setup, hero: 1, board: [], actions: [act(0, 'raise', 0, 5), act(1, 'call')] },
+    ]);
+    const saved = { id: 'saved', name: 'Hand #3', insight: [1, null, 0, [0, 0, 0, 0], [0, 0, 0, 0], [], [], 0, 0, 0],
+      stats: { ...analyzeHand(walk.replay) } };
+    const analysis = analyzeCoaching([walk, saved, call], pro);
+    expect(analysis.total).toMatchObject({ hands: 3, acted: 1, vpip: 1, pfr: 0 });
+    render(<CoachingInsights section="performance" analysis={analysis} pro/>);
+    expect(screen.getByText('1 of 1 hands')).toBeInTheDocument();
+    expect(screen.getByText('0 of 1 hands')).toBeInTheDocument();
+  });
+
+  it('lists starting hands that can be opened first', () => {
+    const analysis = analyze(copies(6, river()));
+    analysis.holdings = analysis.holdings.map((h, i) => i < 5 ? { ...h, archived: true } : h);
+    render(<CoachingInsights section="performance" analysis={analysis} pro onOpenHand={vi.fn()}/>);
+    expect(screen.getAllByRole('button', { name: /^Hand #/ }).map(b => [b.querySelector('strong').textContent, b.disabled]))
+      .toEqual([['Hand #6', false], ['Hand #1', true], ['Hand #2', true], ['Hand #3', true]]);
   });
 
   it('offers a live preview on Free without the premium matrix or session list', () => {

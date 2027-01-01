@@ -3,14 +3,16 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { PlayingCard, EmptyCardSlot, SuitGlyph, CardChip, SUIT_RED, BoardStrip } from './Cards.jsx';
 import { PickerDialog, RangePicker } from './Pickers.jsx';
+import { Backdrop } from './Backdrop.jsx';
 import { RangeThumbnail } from './solverBits.jsx';
-import { combosFromKeys, equityMatchup } from './solverEngine.js';
+import { combosFromKeys, equityMatchup, fmt } from './solverEngine.js';
 import { Info } from './Info.jsx';
 import { Menu } from './Menu.jsx';
 import { PRIOR_WEIGHT } from './sessionStats.js';
 import { selectedRead, tableLabel } from './opponentReads.js';
 import { riverBoard, oopKeys, ipKeys, spot as exampleSpot } from './playgroundExample.js';
 import { Play } from 'lucide-react';
+import { useReturnFocus } from './hooks.js';
 
 // the villain's first river decisions the exploit mode can lock
 export const TENDENCIES = [
@@ -36,7 +38,7 @@ function BoardDealModal({ street, need, used, onConfirm, onCancel }) {
     });
   }
   return (
-    <div className="picker-overlay" onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
+    <Backdrop onClose={onCancel}>
       <PickerDialog label={'Deal ' + street} onClose={onCancel} style={{ width: 760 }}>
         <div className="picker-head">
           <div>
@@ -56,7 +58,7 @@ function BoardDealModal({ street, need, used, onConfirm, onCancel }) {
           </div>
         </div>
       </PickerDialog>
-    </div>
+    </Backdrop>
   );
 }
 
@@ -89,6 +91,7 @@ function HandCardGrid({ used, selected, onToggle }) {
 function SidePickerModal({ side, label, used, initialMode, onCancel, onSave }) {
   const [mode, setMode] = useState(initialMode || (side.kind === 'hand' ? 'hand' : 'range'));
   const [cards, setCards] = useState(side.kind === 'hand' ? (side.cards || []).filter(Boolean) : []);
+  const painted = useRef(null);
   function toggleCard(c) {
     setCards((prev) => {
       const i = prev.findIndex((x) => x.v === c.v && x.s === c.s);
@@ -98,7 +101,7 @@ function SidePickerModal({ side, label, used, initialMode, onCancel, onSave }) {
     });
   }
   return (
-    <div className="picker-overlay" onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
+    <Backdrop onClose={onCancel}>
       <PickerDialog label={label} onClose={onCancel} style={{ width: mode === 'range' ? 820 : 760 }}>
         <div className="picker-head">
           <div>
@@ -125,10 +128,10 @@ function SidePickerModal({ side, label, used, initialMode, onCancel, onSave }) {
             </div>
           </>
         ) : (
-          <RangePicker initial={side.kind === 'range' ? side.keys : []} onCancel={onCancel} onSave={(keys) => onSave({ kind: 'range', keys })} />
+          <RangePicker initial={side.kind === 'range' ? side.keys : []} draftRef={painted} onCancel={onCancel} onSave={(keys) => onSave({ kind: 'range', keys })} />
         )}
       </PickerDialog>
-    </div>
+    </Backdrop>
   );
 }
 
@@ -160,7 +163,7 @@ function SetupFelt({ board, oopSide, ipSide, pot, onDeal, onClearFrom }) {
           <SeatHolding side={oopSide} />
         </div>
         <div className="sv-felt-center">
-          <div className="sv-pot-pill"><span className="sv-pot-label">POT</span><span className="sv-pot-val">{pot} bb</span></div>
+          <div className="sv-pot-pill"><span className="sv-pot-label">POT</span><span className="sv-pot-val">{fmt(pot)} bb</span></div>
           <div className="sv-board">
             <BoardStrip board={board} onDeal={onDeal} onClearFrom={onClearFrom} size="md" />
           </div>
@@ -176,36 +179,53 @@ function SetupFelt({ board, oopSide, ipSide, pot, onDeal, onClearFrom }) {
 
 function BetSizeChip({ size, onChange, onRemove }) {
   const [editing, setEditing] = useState(false);
-  const [val, setVal] = useState(String(size.pct));
+  const shown = String(fmt(size.pct));
+  const [val, setVal] = useState(shown);
   const ref = useRef(null);
+  const [valueButton, returnFocus] = useReturnFocus(editing);
   useEffect(() => { if (editing && ref.current) ref.current.select(); }, [editing]);
-  function commit() { const n = Math.max(1, Math.min(900, Math.round(parseFloat(val) || size.pct))); onChange(n); setEditing(false); }
+  // leaving the field unchanged must keep the exact size
+  function commit() {
+    const n = parseFloat(val);
+    if (n && val !== shown) onChange(Math.max(1, Math.min(900, Math.round(n))));
+    setEditing(false);
+  }
   return (
     <span className="sv-size-chip">
       {editing ? (
         <input ref={ref} className="sv-size-input" aria-label="Bet size as a percentage of the pot" inputMode="numeric" value={val} onChange={(e) => setVal(e.target.value)} onBlur={commit}
-          onKeyDown={(e) => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') setEditing(false); }} />
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' && e.key !== 'Escape') return;
+            e.preventDefault(); // Enter would press the button that gets the focus
+            returnFocus();
+            if (e.key === 'Enter') commit(); else setEditing(false);
+          }} />
       ) : (
-        <button className="sv-size-val" onClick={() => { setVal(String(size.pct)); setEditing(true); }}>{size.pct}%</button>
+        <button ref={valueButton} className="sv-size-val" onClick={() => { setVal(shown); setEditing(true); }}>{shown}%</button>
       )}
-      <button className="sv-size-x" onClick={onRemove} aria-label="Remove" title={`Remove ${size.pct}%`}>×</button>
+      <button className="sv-size-x" onClick={onRemove} aria-label={`Remove ${shown}%`} title={`Remove ${shown}%`}>×</button>
     </span>
   );
 }
 
+const MAX_SIZES = 8; // the server saves no more
+
 function BetSizeEditor({ spot, setSpot }) {
   const PRESETS = [33, 50, 75, 100, 125, 150];
-  function setSizes(next) { setSpot((s) => ({ ...s, betSizes: next })); }
-  function updateSize(id, pct) { setSizes(spot.betSizes.map((b) => b.id === id ? { ...b, pct } : b)); }
+  const full = spot.betSizes.length >= MAX_SIZES;
+  function setSizes(next) { setSpot((s) => ({ ...s, betSizes: next.sort((a, b) => a.pct - b.pct) })); }
+  function updateSize(id, pct) { setSizes(spot.betSizes.filter((b) => b.id === id || b.pct !== pct).map((b) => b.id === id ? { ...b, pct } : b)); }
   function removeSize(id) { setSizes(spot.betSizes.filter((b) => b.id !== id)); }
   function addSize(pct) {
     if (spot.betSizes.some((b) => b.pct === pct)) return;
-    setSizes([...spot.betSizes, { id: 'b' + pct + '_' + spot.betSizes.length, pct, on: true }].sort((a, b) => a.pct - b.pct));
+    let n = 0; // strategies are stored by id, so take one that is free
+    while (spot.betSizes.some((b) => b.id === 'b' + n)) n++;
+    setSizes([...spot.betSizes, { id: 'b' + n, pct, on: true }]);
   }
   const present = new Set(spot.betSizes.map((b) => b.pct));
   return (
     <div className="sv-field">
-      <div className="sv-field-label">Bet sizes <span className="sv-field-hint">Select a percentage to edit it</span></div>
+      <div className="sv-field-label">Bet sizes <span className="sv-field-hint">{full ? `Up to ${MAX_SIZES} bet sizes` : 'Select a percentage to edit it'}</span></div>
       <div className="sv-size-chips">
         {spot.betSizes.slice().sort((a, b) => a.pct - b.pct).map((b) => (
           <BetSizeChip key={b.id} size={b} onChange={(p) => updateSize(b.id, p)} onRemove={() => removeSize(b.id)} />
@@ -214,7 +234,7 @@ function BetSizeEditor({ spot, setSpot }) {
       </div>
       <div className="sv-preset-row">
         <span className="sv-preset-lbl">Add</span>
-        {PRESETS.map((p) => (<button key={p} className="sv-preset-chip" disabled={present.has(p)} onClick={() => addSize(p)}>{p}%</button>))}
+        {PRESETS.map((p) => (<button key={p} className="sv-preset-chip" disabled={full || present.has(p)} onClick={() => addSize(p)}>{p}%</button>))}
       </div>
     </div>
   );
@@ -225,7 +245,7 @@ function NumField({ label, hint, value, onChange, suffix }) {
     <div className="sv-field sv-field-num">
       <div className="sv-field-label">{label}{hint && <span className="sv-field-hint">{hint}</span>}</div>
       <div className="sv-num-wrap">
-        <input className="sv-num-input" aria-label={label} type="number" min="0" value={value}
+        <input className="sv-num-input" aria-label={label} type="number" min="0" value={value === '' ? '' : Number(value.toFixed(4))}
           onChange={(e) => onChange(e.target.value === '' ? '' : Math.max(0, parseFloat(e.target.value) || 0))} />
         {suffix && <span className="sv-num-suffix">{suffix}</span>}
       </div>
@@ -250,7 +270,7 @@ function SideRow({ side, label, onEdit }) {
           <span className={'sv-pos-badge ' + (label === 'OOP' ? 'oop' : 'ip')}>{label}</span>
           {label === 'OOP' ? 'Out of position' : 'In position'}
         </div>
-        <div className="sv-range-meta">{isHand ? 'Specific hand · 1 combo' : hasRange ? `Range · ${combos} combos · ${pct}% of hands` : 'Choose a hand or range'}</div>
+        <div className="sv-range-meta">{isHand ? 'Specific hand · 1 combo · solved as if the other player knew it' : hasRange ? `Range · ${combos} combos · ${pct}% of hands` : 'Choose a hand or range'}</div>
         {isHand ? (
           <button className="btn btn-ghost sv-edit-range" onClick={() => onEdit('hand')}>Edit hand</button>
         ) : hasRange ? (
@@ -411,10 +431,12 @@ function VillainModel({ exploit, setExploit, pro, signedIn, opponents, openPlans
             {TENDENCIES.map((t) => {
               if (src.kind === 'custom') {
                 const v = exploit.custom[t.id];
+                // folds, calls and raises share one decision
+                const max = t.id === 'bet' ? 100 : 100 - exploit.custom[t.id === 'fold' ? 'raise' : 'fold'];
                 return (
                   <div key={t.id} className="sv-tend-row">
                     <span className="sv-tend-label">{t.label}<Info label={t.label} text={t.explain} /></span>
-                    <input type="range" className="sv-range" min="0" max="100" value={v} aria-label={t.label}
+                    <input type="range" className="sv-range" min="0" max={max} value={v} aria-label={t.label}
                       onChange={(e) => set({ custom: { ...exploit.custom, [t.id]: Number(e.target.value) } })} />
                     <span className="sv-tend-val">{v}%</span>
                   </div>
@@ -432,8 +454,8 @@ function VillainModel({ exploit, setExploit, pro, signedIn, opponents, openPlans
           </div>
           <div className="sv-villain-note">
             {src.kind === 'custom'
-              ? 'These rates lock the villain’s first river decision. Their later decisions stay at GTO.'
-              : `Small samples are pulled toward the GTO rate: rate = (n × observed + ${PRIOR_WEIGHT} × GTO) ÷ (n + ${PRIOR_WEIGHT}). The villain’s later decisions stay at GTO.`}
+              ? 'These rates lock the villain’s first river decision. Their later decisions stay at GTO. Fold and raise rates are for the bet nearest 75% pot. Bigger bets usually get more folds.'
+              : `Small samples are pulled toward the GTO rate: rate = (n × observed + ${PRIOR_WEIGHT} × GTO) ÷ (n + ${PRIOR_WEIGHT}). The villain’s later decisions stay at GTO. Fold and raise rates are for the bet nearest 75% pot. Bigger bets usually get more folds.`}
           </div>
         </>
       )}
@@ -489,7 +511,7 @@ export function SetupView({ spot, setSpot, board, setBoard, oopSide, setOopSide,
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="12" cy="12" r="9" /><path d="M12 8h.01M11 12h1v4h1" />
             </svg>
-            <div><strong>Heads-up river spots only.</strong> The solver compares both players’ strategies using the bet sizes you choose.</div>
+            <div><strong>Heads-up river spots only.</strong> The solver compares both players’ strategies using the bet sizes you choose. Raises are pot-sized or all-in.</div>
           </div>
         </div>
         <div className="sv-setup-right">

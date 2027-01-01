@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import App from './App.jsx';
 import { AuthProvider } from './AuthContext.jsx';
@@ -45,7 +45,7 @@ const listCalls = () =>
 const bodyOf = (substr, method) => JSON.parse(callsTo(substr, method)[0][1].body);
 
 const c = (s) => ({ v: s[0], s: s[1] });
-const USER = { name: 'Arun', email: 'a@b.c' };
+const USER = { name: 'user_test01', email: 'a@b.c' };
 const P_AA = { kind: 'hand', hand: [c('As'), c('Ah')] };
 const P_KK = { kind: 'hand', hand: [c('Ks'), c('Kh')] };
 
@@ -57,9 +57,9 @@ const REPLAY_HAND = {
   setup: {
     sb: 50, bb: 100, ante: 0, cents: false,
     seats: [
-      { name: 'rex', stack: 10000, pos: 'BTN', cards: null },
-      { name: 'pranad', stack: 8000, pos: 'SB', cards: [c('Ah'), c('Kh')] },
-      { name: 'luc', stack: 12000, pos: 'BB', cards: [c('Qd'), c('Qs')] },
+      { name: 'player_test01', stack: 10000, pos: 'BTN', cards: null },
+      { name: 'player_test02', stack: 8000, pos: 'SB', cards: [c('Ah'), c('Kh')] },
+      { name: 'player_test03', stack: 12000, pos: 'BB', cards: [c('Qd'), c('Qs')] },
     ],
   },
   actions: [
@@ -80,7 +80,7 @@ const linkRow = (over = {}) => ({
 
 const renderApp = () => render(<AuthProvider><App /></AuthProvider>);
 const at = (path) => window.history.replaceState(null, '', path);
-const findChip = () => screen.findByRole('button', { name: /Arun/ });
+const findChip = () => screen.findByRole('button', { name: /user_test01/ });
 const toastText = () => document.querySelector('.shared-toast')?.textContent;
 const longUrl = () => document.querySelector('.share-link').value;
 const createBtn = () => screen.getByRole('button', { name: 'Create' });
@@ -134,7 +134,7 @@ describe('/s/<code> auto-load', () => {
     mockFetch({ [`/api/share/${CODE}`]: ok({ kind: 'replay', payload: encodeReplay(REPLAY_HAND) }) });
     renderApp();
     expect(await screen.findByText('Hand Replayer')).toBeInTheDocument();
-    expect(screen.getByText('rex')).toBeInTheDocument();
+    expect(screen.getByText('player_test01')).toBeInTheDocument();
     expect(window.location.pathname).toBe('/replayer');
   });
 
@@ -146,18 +146,29 @@ describe('/s/<code> auto-load', () => {
     expect(screen.getByText('Pot odds')).toBeInTheDocument();
   });
 
-  it('toasts the server error for any other failure', async () => {
-    at(`/s/${CODE}`);
-    mockFetch({ [`/api/share/${CODE}`]: fail(500, { error: 'Server exploded' }) });
+  it.each([
+    ['a server error', () => fail(500, { error: 'Server exploded' })],
+    ['a lost connection', () => { throw new TypeError('Failed to fetch'); }],
+  ])('keeps the link in the address after %s, so that a reload opens it', async (_, broken) => {
+    at(`/s/${CODE}?ref=chat`);
+    let calls = 0;
+    mockFetch({ [`/api/share/${CODE}`]: () => (++calls === 1 ? broken() : ok({ kind: 'scenario', payload: scenarioEnc('100', '50') })) });
+    const { unmount } = renderApp();
+    expect(await screen.findByText('Could not load this link. Reload the page to try again.')).toBeInTheDocument();
+    expect(window.location.pathname).toBe(`/s/${CODE}`);
+    unmount();
     renderApp();
-    expect(await screen.findByText('Server exploded')).toBeInTheDocument();
+    expect(await screen.findByText('Loaded shared scenario')).toBeInTheDocument();
+    expect(window.location.pathname + window.location.search).toBe('/calculator?ref=chat');
   });
 
-  it('toasts a network error when the request never lands', async () => {
+  it('shares the hand on the table after a link that could not be loaded', async () => {
     at(`/s/${CODE}`);
-    mockFetch({ [`/api/share/${CODE}`]: () => { throw new TypeError('Failed to fetch'); } });
+    mockFetch({ '/api/auth/session': ok({ user: USER }), [`/api/share/${CODE}`]: fail(500) });
     renderApp();
-    expect(await screen.findByText('Network error')).toBeInTheDocument();
+    await screen.findByText(/^Could not load this link/);
+    await openShareModal();
+    expect(longUrl()).toContain(window.location.origin + '/calculator#s=');
   });
 
   it('toasts that an undecodable scenario payload is broken', async () => {
@@ -321,6 +332,35 @@ describe('Hand history Links tab', () => {
     expect(screen.getByText(`${window.location.host}/s/${CODE}`)).toBeInTheDocument();
   });
 
+  it.each(['pro', 'free'])('says that the links could not be loaded and retries (%s)', async (plan) => {
+    let down = true;
+    mockFetch(proRoutes({ '/api/billing/status': status({ plan }), '/api/share': () => (down ? fail(500, { error: 'Server error' }) : ok({ links: [linkRow()] })) }));
+    renderApp();
+    await openDrawer();
+    fireEvent.click(await screen.findByText('Links'));
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load your links");
+    expect(screen.queryByText('No short links yet')).toBeNull();
+    expect(linksTab()).toHaveTextContent(/^Links$/); // unknown, not 0
+    down = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Turn probe')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps the links it has when a later request fails', async () => {
+    let down = false;
+    mockFetch(proRoutes({ '/api/share': () => (down ? fail(500, { error: 'Server error' }) : ok({ links: [linkRow()] })) }));
+    renderApp();
+    const drawer = await openDrawer();
+    expect(within(await screen.findByText('Links')).getByText('1')).toBeInTheDocument();
+    fireEvent.click(within(drawer).getByLabelText('Close'));
+    down = true;
+    await openDrawer();
+    fireEvent.click(linksTab());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Server error');
+    expect(screen.getByText('Turn probe')).toBeInTheDocument();
+  });
+
   it('hides the tab from a free user with no links', async () => {
     mockFetch(proRoutes({ '/api/billing/status': status(), '/api/share': ok({ links: [] }) }));
     renderApp();
@@ -338,29 +378,28 @@ describe('Hand history Links tab', () => {
     expect(screen.getByText('Turn probe')).toBeInTheDocument();
   });
 
-  it('deletes optimistically and keeps the row gone when the request succeeds', async () => {
+  it('removes the row once the delete has succeeded', async () => {
     mockFetch(proRoutes({ codeRoute: ok({}) }));
     renderApp();
     await openDrawer();
     fireEvent.click(await screen.findByText('Links'));
     fireEvent.click(within(rowFor('Turn probe')).getByLabelText('Delete link'));
     fireEvent.click(screen.getByText('Delete link'));
-    expect(screen.queryByText('Turn probe')).toBeNull();
-    await waitFor(() => expect(callsTo(`/api/share/${CODE}`, 'DELETE')).toHaveLength(1));
-    expect(listCalls()).toHaveLength(1); // no rollback refetch
+    await waitFor(() => expect(screen.queryByText('Turn probe')).toBeNull());
+    expect(callsTo(`/api/share/${CODE}`, 'DELETE')).toHaveLength(1);
+    expect(listCalls()).toHaveLength(1); // no refetch
     expect(toastText()).toBeUndefined();
   });
 
-  it('rolls the delete back with a toast when the request fails', async () => {
+  it('keeps the row and shows a toast when the delete fails', async () => {
     mockFetch(proRoutes({ codeRoute: fail(500, { error: 'Could not delete' }) }));
     renderApp();
     await openDrawer();
     fireEvent.click(await screen.findByText('Links'));
     fireEvent.click(within(rowFor('Turn probe')).getByLabelText('Delete link'));
     fireEvent.click(screen.getByText('Delete link'));
-    expect(screen.queryByText('Turn probe')).toBeNull(); // optimistic
     expect(await screen.findByText('Could not delete')).toBeInTheDocument();
-    expect(await screen.findByText('Turn probe')).toBeInTheDocument(); // restored by the refetch
+    expect(await screen.findByText('Turn probe')).toBeInTheDocument();
     expect(listCalls()).toHaveLength(2);
   });
 
@@ -372,10 +411,10 @@ describe('Hand history Links tab', () => {
     fireEvent.click(await screen.findByText('Links'));
     fireEvent.click(within(rowFor('Turn probe')).getByLabelText('Delete link'));
     fireEvent.click(screen.getByText('Delete link'));
-    expect(screen.queryByText('Turn probe')).toBeNull();
+    await waitFor(() => expect(screen.queryByText('Turn probe')).toBeNull());
     expect(screen.queryByText('Links')).toBeNull();
     expect(screen.getByRole('dialog', { name: 'Hand history' })).toBeInTheDocument();
-    await waitFor(() => expect(callsTo(`/api/share/${CODE}`, 'DELETE')).toHaveLength(1));
+    expect(callsTo(`/api/share/${CODE}`, 'DELETE')).toHaveLength(1);
   });
 
   it('renames optimistically and PATCHes the trimmed name', async () => {
@@ -406,6 +445,20 @@ describe('Hand history Links tab', () => {
     expect(await screen.findByText('Rename failed')).toBeInTheDocument();
     expect(await screen.findByText('Turn probe')).toBeInTheDocument();
     expect(screen.queryByText('River bluff')).toBeNull();
+  });
+
+  it('a link that answers late does not pull the user off another page', async () => {
+    let answer;
+    mockFetch(proRoutes({ codeRoute: () => new Promise((resolve) => { answer = resolve; }) }));
+    renderApp();
+    await openDrawer();
+    fireEvent.click(await screen.findByText('Links'));
+    fireEvent.click(rowFor('Turn probe').querySelector('.link-load'));
+    expect(toastText()).toBe('Opening hand…');
+    fireEvent.click(screen.getByRole('button', { name: 'Solver' }));
+    await act(async () => { answer(ok({ kind: 'scenario', payload: scenarioEnc('80', '20') })); });
+    expect(window.location.pathname).toBe('/solver');
+    expect(toastText()).toBeUndefined();
   });
 
   it('opening a link from the drawer closes it and loads the scenario', async () => {

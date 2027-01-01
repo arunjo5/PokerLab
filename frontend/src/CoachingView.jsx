@@ -8,8 +8,10 @@ import { apiCall } from './api.js';
 import { AnalyticsNav } from './Site.jsx';
 import { CoachingInsights } from './CoachingInsights.jsx';
 import { OpponentProfiles } from './OpponentProfiles.jsx';
+import { missingOpponents } from './opponentProfiles.js';
 import { SavedRiverEV } from './SavedRiverEV.jsx';
-import { useAnalysis, useSavedImports, unitName } from './coachingData.js';
+import { useAnalysis, useSavedImports } from './coachingData.js';
+import { unitName } from './bankroll.js';
 import { countLabel } from './training.js';
 import './coaching.css';
 
@@ -39,7 +41,7 @@ function PracticeEV({ onProgress, active }) {
       <h2>River decisions in training</h2>
       <p>{solved ? <>Across your latest {countLabel(history.length, 'training session')}, {countLabel(solved, 'decision')} had a completed solve.
         The gap compares your choice with the highest estimated EV at the ranges and sizes used in practice.</> :
-        'Practice a heads-up river and let the solve finish to compare your choice with the other available actions.'}</p>
+        'Practice a heads-up river to compare your choice with the other available actions.'}</p>
       <button className="link-btn" onClick={onProgress}>{active ? 'Resume training' : 'View training progress'} <ArrowRight size={15}/></button>
     </div>
     {solved > 0 && <dl>
@@ -91,7 +93,7 @@ export default function CoachingView({ header, view, account, pro, selection, up
         <div>
           <h1 className="stats-title">{titles[view]}</h1>
           {rows && unit && <div className="stats-sub">
-            {empty ? 'No matching hands' : profiles ? countLabel(archive?.length || 0, 'table observation') :
+            {empty ? 'No matching hands' : profiles ? archive?.length ? countLabel(archive.length, 'table observation') : countLabel(replays.length, 'saved hand') :
               result ? countLabel(result.hands, 'hand') + ' played' +
                 (result.skipped ? ' · ' + result.skipped.toLocaleString('en-US') + ' excluded' : '') :
                 'Analyzing ' + countLabel(rows.length, 'saved hand') + '…'}
@@ -100,7 +102,7 @@ export default function CoachingView({ header, view, account, pro, selection, up
         </div>
         {rows && <div className="coach-controls">
           {units.length > 1 && <Dropdown aria-label="Result unit" value={unit}
-            onChange={e => update({ unit: e.target.value })}>
+            onChange={e => update({ filters: selection.filters, unit: e.target.value })}>
             {units.map(u => <option key={u} value={u}>{unitName(u)}</option>)}
           </Dropdown>}
           <button className="btn btn-ghost" onClick={onImport}><Upload size={15}/>Import hands</button>
@@ -121,7 +123,7 @@ export default function CoachingView({ header, view, account, pro, selection, up
           action="Import hands" onClick={onImport}>
           Import a hand history, select your player and choose Save session. Hands where you sat out or can’t be identified are excluded.
         </Message> :
-        profiles ? <OpponentProfiles rows={replays} archive={archive} directory={people.directory?.profiles} pro={paid} onOpenHand={openHand} onSolver={onSolver}
+        profiles ? <OpponentProfiles rows={replays} archive={archive} missing={missingOpponents(rows)} directory={people.directory?.profiles} pro={paid} onOpenHand={openHand} onSolver={onSolver}
           selected={selection.player || ''} onSelect={player => update({ ...selection, unit, player })}/> :
         result && <>
           {trainingActive && view === 'leaks' && <div className="coach-resume">

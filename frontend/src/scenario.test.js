@@ -175,14 +175,21 @@ describe('decodeScenario hostile input never throws', () => {
     expect(decodeScenario(enc)).toBeNull();
   });
 
-  it('pins lenient decode of out-of-range card ids (undefined v/s, no throw)', () => {
-    const enc = packV2({ p: [[999, -3]], b: [700] });
-    let out;
-    expect(() => { out = decodeScenario(enc); }).not.toThrow();
-    expect(out.players[0].kind).toBe('hand');
-    expect(out.players[0].hand).toHaveLength(2);
-    expect(out.players[0].hand[0].v).toBeUndefined();
-    expect(out.board[0].v).toBeUndefined();
+  it('returns null for names that the server would refuse to save', () => {
+    const link = n => decodeScenario(packV2({ p: [[50, 51]], b: [], n }));
+    expect(link(['x'.repeat(100), '', 'Ann']).playerNames.slice(0, 4)).toEqual(['x'.repeat(100), null, 'Ann', null]);
+    for (const n of [Array(10).fill('Ann'), ['x'.repeat(101)], [5], [{ a: 1 }]]) expect(link(n)).toBeNull();
+    expect(decodeScenario(btoa(JSON.stringify({ p: [], n: [5] })))).toBeNull();
+  });
+
+  it('returns null for cards, hands, names and seats that the table cannot show', () => {
+    const base = { p: [[0, 5], [4, 8]], b: [20], n: ['Hero'] };
+    expect(decodeScenario(packV2(base)).board).toHaveLength(1);
+    for (const edit of [{ p: [[999, -3]] }, { p: [[0], [1, 2]] }, { p: [[], [1, 2]] }, { b: [700] },
+      { b: [12, 13, 14, 15, 16, 17] }, { b: [5] }, { p: [[0, 5], [5, 8]] }, { n: [{ a: 1 }] }, { n: [7] }, { n: Array(10).fill('x') },
+      { p: Array.from({ length: 10 }, (_, i) => [2 * i, 2 * i + 1]) }]) {
+      expect(decodeScenario(packV2({ ...base, ...edit }))).toBeNull();
+    }
   });
 
   it('returns null for v1 fall-through with non-array p', () => {
@@ -378,12 +385,8 @@ describe('legacy v1 decode breadth', () => {
     expect(out.pot).toBe('10');
   });
 
-  it('pins odd-length v1 hand strings decoding without throwing', () => {
-    let out;
-    expect(() => { out = decodeScenario(v1({ p: [['h', 'AsA']] })); }).not.toThrow();
-    expect(out.players[0].hand).toHaveLength(2);
-    expect(out.players[0].hand[1].v).toBe('A');
-    expect(out.players[0].hand[1].s).toBeUndefined();
+  it('returns null for v1 hands with half a card, one card or a range that is not a list of hands', () => {
+    for (const p of [['h', 'AsA'], ['h', 'As'], ['r', { AA: 1 }], ['r', [null]]]) expect(decodeScenario(v1({ p: [p] }))).toBeNull();
   });
 
   it('migrates: decoded v1 re-encodes to a ~v2 string that decodes identically', () => {
@@ -427,9 +430,9 @@ describe('share URL building/reading', () => {
     expect(url.length).toBeLessThan(600);
   });
 
-  it('buildShareUrl is origin + pathname + #s= + encodeScenario, and round-trips', () => {
+  it('buildShareUrl is the calculator address + #s= + encodeScenario, and round-trips', () => {
     const url = buildShareUrl(SCEN);
-    expect(url).toBe(window.location.origin + window.location.pathname + '#s=' + encodeScenario(SCEN));
+    expect(url).toBe(window.location.origin + '/calculator#s=' + encodeScenario(SCEN));
     const out = decodeScenario(url.split('#s=')[1]);
     expect(out.players[0]).toEqual(SCEN.players[0]);
     expect(out.pot).toBe('100');

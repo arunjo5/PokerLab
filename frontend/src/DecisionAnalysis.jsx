@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import { CardChip } from './Cards.jsx';
 import { PickerDialog, RangePicker } from './Pickers.jsx';
+import { Backdrop } from './Backdrop.jsx';
 import { equityMatchup } from './solverEngine.js';
 import { analysisAt, riverDraft, reviewJob } from './reviewAnalysis.js';
 import './decision-analysis.css';
@@ -90,13 +91,13 @@ function Matchup({ context, onSolver }) {
     </div>
     {range && context.theirs.kind === 'hand' && <button className="link-btn" onClick={() => setRange(null)}>Use recorded cards</button>}
     <EquityAndSolve key={range?.keys.join(',') || 'recorded'} context={context} opponent={opponent} onSolver={onSolver}/>
-    {editing && <div className="picker-overlay" onClick={e => { if (e.currentTarget === e.target) setEditing(false); }}>
+    {editing && <Backdrop onClose={() => setEditing(false)}>
       <PickerDialog label="Opponent range" onClose={() => setEditing(false)}>
         <div className="picker-head"><div className="picker-title">Opponent range</div></div>
         <RangePicker initial={range?.keys || []} onCancel={() => setEditing(false)}
           onSave={keys => { setRange({ kind: 'range', keys }); setEditing(false); }}/>
       </PickerDialog>
-    </div>}
+    </Backdrop>}
   </>;
 }
 

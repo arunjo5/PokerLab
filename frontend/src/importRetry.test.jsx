@@ -38,6 +38,7 @@ async function startSave(upload) {
     if (url === '/api/auth/signout') { signedIn = false; return ok({}); }
     if (url === '/api/billing/status') return ok(signedIn ? { plan: 'pro', saveCap: 5000, saved: used } : { plan: 'free', saveCap: 25 });
     if (url.startsWith('/api/stats/review')) return ok({ sessions: [], previewLimit: null });
+    if (url === '/api/players') return ok({ profiles: [] });
     if (url === '/api/searches/import' && options.method === 'POST') {
       const response = await upload(JSON.parse(options.body).items);
       if (response.ok) used = (await response.json()).limit.used;

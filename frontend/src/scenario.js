@@ -1,5 +1,5 @@
 // scenario share codec (still reads old v1 links + rows)
-import { cardToId, idToCard } from './pokerEngine.js';
+import { cardToId, idToCard, validCards } from './pokerEngine.js';
 import { packV2, unpackV2, rangeToMask, maskToRange } from './shareCodec.js';
 
 /** @typedef {{ kind:'hand', hand: Array<{v:string,s:string}> } | { kind:'range', range:string[] }} Player */
@@ -67,13 +67,25 @@ function decodeScenarioV1(str) {
   }
 }
 
+// Links and browser storage can hold anything. The server saves no more than this.
+export const validNames = names => Array.isArray(names) && names.length <= 9 &&
+  names.every(n => n == null || (typeof n === 'string' && n.length <= 100));
+
+// Anyone can edit a link, so check what the table draws and computes with.
+function valid({ players, board, playerNames }) {
+  return players.length <= 9 && validNames(playerNames) &&
+    players.every(p => !p || (p.kind === 'hand' ? p.hand.length === 2 : p.range.every(k => typeof k === 'string'))) &&
+    board.length <= 5 && validCards([...board, ...players.flatMap(p => p?.hand || [])]);
+}
+
 export function decodeScenario(str) {
   const v2 = unpackV2(str);
-  if (v2 !== undefined) {
-    if (v2 === null) return null;
-    try { return expandScenarioV2(v2); } catch { return null; }
+  try {
+    const sc = v2 === undefined ? decodeScenarioV1(str) : v2 && expandScenarioV2(v2);
+    return sc && valid(sc) ? sc : null;
+  } catch {
+    return null;
   }
-  return decodeScenarioV1(str);
 }
 
 export function readScenarioFromUrl() {
@@ -84,5 +96,5 @@ export function readScenarioFromUrl() {
 
 export function buildShareUrl({ players, board, playerNames, pot, callAmt }) {
   const enc = encodeScenario({ players, board, playerNames, pot, callAmt });
-  return window.location.origin + window.location.pathname + '#s=' + enc;
+  return window.location.origin + '/calculator#s=' + enc;
 }

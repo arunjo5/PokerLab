@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Bookmark, Check, ChevronLeft, CircleHelp, Clock3, Flag, RotateCcw } from 'lucide-react';
 import { PlayingCard, SUIT_GLYPH } from './Cards.jsx';
 import { answerLabel, modeName, titleCase } from './training.js';
+import { focusHeading } from './hooks.js';
 import { grade } from './trainingDrills.js';
 import TrainingSolve from './TrainingSolve.jsx';
 
@@ -89,7 +90,8 @@ function Deadline({ seconds, since, expire }) {
 
 function Question({ drill, since, seconds, submit, retry }) {
   const [value, setValue] = useState(drill.kind === 'range' ? [] : '');
-  const [size, setSize] = useState(drill.sizing?.suggested ?? '');
+  // In a sizing exercise the size is the question, so do not suggest one.
+  const [size, setSize] = useState(drill.mode === 'sizing' ? '' : drill.sizing?.suggested ?? '');
   const [unsure, setUnsure] = useState(false);
   const [bookmark, setBookmark] = useState(false);
   const sent = useRef(false);
@@ -128,8 +130,9 @@ function Question({ drill, since, seconds, submit, retry }) {
       <span className="tr-kicker">{retry ? 'Retry' : modeName(drill.mode)}</span>
       {!!seconds && <Deadline seconds={seconds} since={since} expire={send}/>}
     </div>
-    <h2>{drill.prompt}</h2>
+    <h2 tabIndex={-1}>{drill.prompt}</h2>
     {drill.call > 0 && <p className="tr-amount">To call <b>{fmt(drill.call)} bb</b></p>}
+    {drill.eligiblePot < drill.pot && <small>Only {fmt(drill.eligiblePot)} bb of the current pot is available to win.</small>}
     {percent ? <Percent value={value} setValue={setValue}/> :
       <div className={'tr-options tr-' + drill.kind} role="group" aria-label={multiple ? 'Choose all that apply' : 'Your decision'}>
         {drill.options.map(opt => <button key={opt.value} type="button"
@@ -140,7 +143,7 @@ function Question({ drill, since, seconds, submit, retry }) {
     {sizing && <BetControl sizing={sizing} size={size} setSize={setSize}/>}
     {sizing && !badSize && Math.abs(numeric - size) > 1e-8 &&
       <small>Rounded to whole chips · {+numeric.toFixed(3)} bb</small>}
-    {badSize && <p className="tr-error" role="alert">Choose {fmt(sizing.min)} to {fmt(sizing.max)} bb in {drill.chipsPerBb ? 'whole chips' : fmt(increment) + ' bb increments'}.</p>}
+    {badSize && <p className={size === '' ? 'tr-fine' : 'tr-error'} role={size === '' ? undefined : 'alert'}>Choose {fmt(sizing.min)} to {fmt(sizing.max)} bb in {drill.chipsPerBb ? 'whole chips' : fmt(increment) + ' bb increments'}.</p>}
     {!retry && <div className="tr-toggles">
       <button type="button" aria-pressed={unsure} onClick={() => setUnsure(!unsure)}><CircleHelp size={16}/>Unsure</button>
       <button type="button" aria-pressed={bookmark} onClick={() => setBookmark(!bookmark)}><Bookmark size={15} fill={bookmark ? 'currentColor' : 'none'}/>Bookmark</button>
@@ -160,13 +163,13 @@ function Feedback({ record, pro, onSolver, onResult, onBookmark, onRetry, onNext
         <Bookmark size={17} fill={record.bookmark ? 'currentColor' : 'none'}/>
       </button>}
     </div>
-    <h2 className={result.correct === false ? 'tr-error' : result.correct ? 'tr-success' : ''}>{result.verdict}</h2>
+    <h2 tabIndex={-1} className={result.correct === false ? 'tr-error' : result.correct ? 'tr-success' : ''}>{result.verdict}</h2>
     <dl className="tr-answer">
       <div><dt>Your answer</dt><dd>{answerLabel(drill, answer)}</dd></div>
       {result.target && <div><dt>{drill.mode === 'personal' ? 'As played' : result.category === 'strategy' ? 'Baseline' : 'Answer'}</dt><dd>{result.target}</dd></div>}
     </dl>
     <p>{result.detail}</p>
-    {solve && <TrainingSolve key={trial ? 'trial' : record.entry.key} drill={drill} answer={answer}
+    {solve && <TrainingSolve key={trial ? 'trial' : record.entry.key} drill={drill} answer={answer} matched={result.matched}
       initialRanges={record.ranges} onResult={onResult} onSolver={onSolver}/>}
     <div className="tr-row">
       <button className="btn btn-ghost" onClick={onRetry}><RotateCcw size={14}/>Retry</button>
@@ -186,6 +189,8 @@ export default function TrainingExercise({ run, record, drill, pro, onSolver, su
     if (feedback && (!run.deferred || trial)) {
       decision.current?.scrollIntoView?.({ block: 'nearest' });
     }
+    // The pressed button is gone. Continue at the new question or verdict.
+    focusHeading(decision.current.querySelector('h2'));
   }, [feedback, run.deferred, trial]);
   const last = run.index + 1 === run.entries.length;
   const total = run.entries.length;

@@ -81,6 +81,7 @@ for (const touch of [true, false]) {
       await expect(save.getByText(/Your report covers all 61 hands/)).toBeVisible();
       await click(save.getByRole('button', { name: 'Cancel' }));
       await expect(save).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Save session', exact: true })).toBeFocused();
       expect(writes).toEqual([]);
     });
   });

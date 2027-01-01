@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ArrowLeft, ChevronLeft, ChevronRight, Play, Search } from 'lucide-react';
 import { PlayingCard, SUIT_GLYPH } from './Cards.jsx';
 import { screenHand } from './handReview.js';
+import { playedTime } from './historyDates.js';
 import { handLabel, sessionName } from './sessionStats.js';
 import { answerLabel, countLabel } from './training.js';
 import { personalDrill } from './trainingPersonal.js';
@@ -14,7 +15,7 @@ const bb = value => +value.toFixed(2) + ' bb';
 
 // Prepare only supported decisions. trainingSolve validates a spot and builds
 // its job description. Only the selected TrainingSolve starts a solver worker.
-function decisionsFor({ id, replay, name, createdAt }) {
+function decisionsFor({ id, replay, name, playedAt }) {
   const hero = replay?.hero;
   if (!Number.isInteger(hero) || replay.heroAbsent || replay.board?.length !== 5 ||
       replay.setup?.seats?.[hero]?.cards?.length !== 2) return [];
@@ -26,7 +27,9 @@ function decisionsFor({ id, replay, name, createdAt }) {
     const drill = personalDrill({ replay, hero, decisions: info.decisions }, frame);
     if (!drill || drill.river?.players !== 2 || !trainingSolve(drill, drill.original).job) continue;
     const label = handLabel(name);
-    const session = sessionName(replay.session, createdAt);
+    // Older imports kept the upload time in session.at.
+    const at = replay.session?.playedAt ?? playedTime({ playedAt, replay });
+    const session = sessionName({ ...replay.session, at });
     const action = answerLabel(drill, drill.original);
     const search = [label, session, action, drill.seats[hero].pos].join(' ').toLowerCase();
     spots.push({ id, frame, key: id + ':' + frame, drill, action, label, session, search });

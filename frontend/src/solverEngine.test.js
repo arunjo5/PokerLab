@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   solve, equityMatchup, rangeKey, comboCardsFor, cardsToKey, sideToRangeKeys,
-  comboCount, combosFromKeys, actionColor, CAT_NAME,
+  comboCount, combosFromKeys, liveCombos, actionColor, CAT_NAME,
 } from './solverEngine.js';
 import { cardToId, evaluate7 } from './pokerEngine.js';
 
@@ -141,6 +141,18 @@ describe('solve — closed-form spots', () => {
     expect(nuts.weights.call + nuts.weights.raise).toBeGreaterThan(0.99);
   });
 
+  it('learns the reply to a bet that no OOP hand ever makes', () => {
+    const r = solve(LOW, ['KK'], ['AA'], spotOf({ betSizes: sizes(100), allIn: false }), { iterations: 256 });
+    expect(r.nodeSolves.oop_first.byKey.KK.agg.b100).toBeLessThan(0.001);
+    expect(r.nodeSolves.ip_vs_bet.byKey.AA.agg.fold).toBeLessThan(0.001);
+  });
+
+  it('learns it for the sizes without a tab too, which the exploit figures use', () => {
+    // kings that always bet: the GTO aces must not fold to their all-in
+    const r = solve(LOW, ['KK'], ['AA'], spotOf({ betSizes: sizes(33) }), { iterations: 256, exploit: { villain: 0, model: { bet: { rate: 1 } } } });
+    expect(r.exploit.ev.gtoVsModel).toBeGreaterThan(37);
+  });
+
   it('board plays: both sides get ~pot/2 on a betting tree', () => {
     // linear averaging keeps ~1e-4 weight on early-iteration folds, so the
     // betting tree is near-exact; the check-only tree below is exact
@@ -195,6 +207,17 @@ describe('solve — card removal and the empty path', () => {
     expect(clean.oopCount).toBe(6);
   });
 
+  it('leaves out combos that share a card with every opposing combo', () => {
+    // hero holds AhKd, so the other side can never hold the ace of hearts or the king of diamonds
+    const r = solve(board('Qs', '7h', '2c', '9d', '4s'), ['AKo'], ['AA', 'KK', 'QQ', 'AKs'],
+      spotOf({ betSizes: sizes(75), allIn: false }), { iterations: 64, oopRestrict: new Set(['AhKd']) });
+    expect(r.ipCount).toBe(11); // 3 AA, 3 KK, 3 QQ, 2 AKs
+    for (const id of ['ip_vs_check', 'ip_vs_bet']) {
+      expect(r.nodeSolves[id].count).toBe(11);
+      expect(r.nodeSolves[id].combos.filter((c) => /Ah|Kd/.test(c.id))).toEqual([]);
+    }
+  });
+
   it('restrict ids match in either card order', () => {
     const r = solve(board('Qd', '7d', '2c', '8h', '3s'), ['AKs'], ['22'], spotOf(),
       { iterations: 8, oopRestrict: new Set(['KsAs']) });
@@ -232,19 +255,54 @@ describe('buildTree — action sets observed through solve()', () => {
     const r = solve(LOW, ['AA'], ['KK'], spotOf({ pot: 100, stack: 30 }), { iterations: 8 });
     const root = r.nodes.find((n) => n.id === 'oop_first');
     // all three sizes clamp to 30 and the all-in dedups away; the survivor
-    // keeps the b33 id/label even though it is economically an all-in
+    // keeps the b33 id
     expect(root.actions).toEqual([
       { id: 'check', kind: 'check', label: 'Check' },
-      { id: 'b33', kind: 'bet', sizePct: 33, label: 'Bet 33%' },
+      { id: 'b33', kind: 'bet', sizePct: 999, label: 'All-in' },
     ]);
+    expect(r.meta.sizeCount).toBe(1);
   });
 
-  it('drops zero-chip bets and the rep facing nodes with them', () => {
-    const r = solve(LOW, ['AA'], ['KK'], spotOf({ pot: 1, stack: 10, betSizes: sizes(33), allIn: false }), { iterations: 8 });
+  it('solves a typed spot at the sizes asked for, whatever the pot', () => {
+    const at = (pot) => solve(LOW, ['AA', 'KK', '65s'], ['QQ', 'JJ', 'A8s'],
+      spotOf({ pot, stack: 20 * pot, betSizes: sizes(75, 125) }), { iterations: 32 });
+    const small = at(2), big = at(200);
+    for (const id in big.nodeSolves) {
+      big.nodeSolves[id].combos.forEach((cm, i) => {
+        const other = small.nodeSolves[id].combos[i].weights;
+        for (const aid in cm.weights) expect(other[aid]).toBeCloseTo(cm.weights[aid], 6);
+      });
+    }
+  });
+
+  it('labels a bet by its real size', () => {
+    const labels = (over) => {
+      const r = solve(LOW, ['AA'], ['KK'], spotOf(over), { iterations: 8 });
+      return r.nodes[0].actions.map((a) => a.label);
+    };
+    // 33% of 2 bb is under the 1 bb minimum
+    expect(labels({ pot: 2 })).toEqual(['Check', 'Bet 50%', 'Bet 75%', 'Bet 125%', 'All-in']);
+    expect(labels({ pot: 1, stack: 10, betSizes: sizes(33), allIn: false })).toEqual(['Check', 'Bet 100%']);
+    // whole chips only: 2.31 bb becomes 2 bb
+    expect(labels({ pot: 7, chipsPerBb: 1, betSizes: sizes(33) })).toEqual(['Check', 'Bet 29%', 'All-in']);
+    expect(labels({ pot: 60, stack: 25 })).toEqual(['Check', 'Bet 33%', 'All-in']);
+    // an overbet that leaves chips behind is not an all-in
+    expect(labels({ pot: 2, stack: 100, betSizes: sizes(50, 1250) })).toEqual(['Check', 'Bet 50%', 'Bet 1250%', 'All-in']);
+  });
+
+  it('a tree without bets has no facing nodes', () => {
+    const r = solve(LOW, ['AA'], ['KK'], spotOf({ betSizes: [], allIn: false }), { iterations: 8 });
     expect(r.nodes.map((n) => n.id)).toEqual(['oop_first', 'ip_vs_check']);
     for (const n of r.nodes) expect(n.actions.map((a) => a.id)).toEqual(['check']);
     expect(Object.keys(r.nodeSolves).sort()).toEqual(['ip_vs_check', 'oop_first']);
-    expect(r.meta.evOOP + r.meta.evIP).toBeCloseTo(1, 6);
+    expect(r.meta.evOOP + r.meta.evIP).toBeCloseTo(20, 6);
+  });
+
+  it('rounds a long percentage in the label only', () => {
+    const pct = 39.99999999999999;
+    const r = solve(LOW, ['AA'], ['KK'], { pot: 20 / 3, stack: 290 / 3, chipsPerBb: 3, allIn: false, betSizes: [{ id: 'b0', pct, on: true }] }, { iterations: 8 });
+    expect(r.nodes[0].actions[1]).toMatchObject({ sizePct: pct, label: 'Bet 40%' });
+    expect(r.nodes[2].label).toBe('IP — facing OOP bet 40%');
   });
 
   it('appends a distinct all-in action on deep stacks', () => {
@@ -261,16 +319,54 @@ describe('buildTree — action sets observed through solve()', () => {
     expect(b.meta.repBetPct).toBe(50);
   });
 
+  it('shows the replies to an all-in that is the only bet', () => {
+    const r = solve(LOW, ['AA'], ['KK'], spotOf({ stack: 30, betSizes: [] }), { iterations: 8 });
+    expect(r.nodes.map((n) => n.id)).toEqual(['oop_first', 'ip_vs_check', 'ip_vs_bet', 'oop_vs_bet']);
+    expect(r.nodes.slice(2).map((n) => n.label)).toEqual(['IP — facing OOP all-in', 'OOP — facing IP all-in']);
+    for (const n of r.nodes.slice(2)) expect(n.actions.map((a) => a.id)).toEqual(['fold', 'call']);
+  });
+
+  it('shows the replies to another bet when the size nearest 75% was merged away', () => {
+    for (const [over, i] of [
+      [{ pot: 100, stack: 30 }, 1], // every size is the all-in
+      [{ pot: 3, stack: 60, chipsPerBb: 1, betSizes: sizes(33, 50, 75, 125) }, 2], // 50% and 75% are both 2 chips
+      [{ pot: 2, stack: 100, betSizes: sizes(1250) }, 1], // the all-in comes after every size
+    ]) {
+      const { nodes } = solve(LOW, ['AA'], ['KK'], spotOf(over), { iterations: 8 });
+      expect(nodes).toHaveLength(4);
+      expect(nodes[2].label).toBe('IP — facing OOP ' + nodes[0].actions[i].label.toLowerCase());
+    }
+  });
+
   it('suppresses the raise when the bet is already all-in', () => {
     const shortS = solve(LOW, ['AA'], ['KK'], spotOf({ stack: 15, betSizes: sizes(75), allIn: false }), { iterations: 8 });
     expect(shortS.nodes.find((n) => n.id === 'ip_vs_bet').actions.map((a) => a.id)).toEqual(['fold', 'call']);
     const deep = MAIN.nodes.find((n) => n.id === 'ip_vs_bet');
     expect(deep.actions.map((a) => a.id)).toEqual(['fold', 'call', 'raise']);
-    expect(deep.actions[2]).toEqual({ id: 'raise', kind: 'raise', label: 'Raise' });
+    expect(deep.actions[2]).toEqual({ id: 'raise', kind: 'raise', label: 'Raise to 65 bb' });
   });
 
-  // depth-1/2 raise nodes are not display nodes and buildTree is not exported
-  it.skip('caps raise depth at all-in then fold/call only', () => {});
+  it('names the size of a raise, or All-in when it takes the whole stack', () => {
+    const labels = (over) => {
+      const r = solve(LOW, ['AA'], ['KK'], spotOf({ betSizes: sizes(75), ...over }), { iterations: 8 });
+      return ['ip_vs_bet', 'oop_vs_bet'].map((id) => r.nodes.find((n) => n.id === id).actions[2].label);
+    };
+    expect(labels()).toEqual(['Raise to 65 bb', 'Raise to 65 bb']);
+    expect(labels({ stack: 60 })).toEqual(['All-in', 'All-in']);
+    // a pot of 6.5 makes a bet of 4.88
+    expect(labels({ pot: 6.5, chipsPerBb: 100 })).toEqual(['Raise to 21.14 bb', 'Raise to 21.14 bb']);
+  });
+
+  it('allows one pot-sized raise, then only all-in, then only fold or call', () => {
+    // One iteration keeps every action in play, so each node can be reached.
+    const choices = (hero, ...line) => solve(LOW, ['AA'], ['KK'], spotOf({ stack: 400, betSizes: sizes(50), allIn: false }), {
+      iterations: 1, oopRestrict: new Set(['AsAh']), ipRestrict: new Set(['KsKh']),
+      reviewNode: { hero, line: line.map(([type, to], i) => ({ seat: i % 2, type, to })) },
+    }).actionValues?.map((a) => a.label);
+    expect(choices(1, ['bet', 10], ['call'])).toEqual(['Fold', 'Call', 'Raise to 50 bb']);
+    expect(choices(0, ['bet', 10], ['raise', 50], ['call'])).toEqual(['Fold', 'Call', 'All-in']);
+    expect(choices(1, ['bet', 10], ['raise', 50], ['raise', 400], ['call'])).toEqual(['Fold', 'Call']);
+  });
 
   it('stack 0 yields a check-only tree', () => {
     const r = solve(LOW, ['AA'], ['KK'], spotOf({ stack: 0, betSizes: sizes(75), allIn: false }), { iterations: 8 });
@@ -279,7 +375,7 @@ describe('buildTree — action sets observed through solve()', () => {
 
   it('dedups two distinct bet sizes that round to the same chip amount, keeping the first', () => {
     // pot 10: 11% and 14% both round to 1 chip → the second is dropped, all-in stays distinct
-    const r = solve(LOW, ['AA'], ['KK'], spotOf({ pot: 10, stack: 400, betSizes: sizes(11, 14), allIn: true }), { iterations: 8 });
+    const r = solve(LOW, ['AA'], ['KK'], spotOf({ pot: 10, stack: 400, chipsPerBb: 1, betSizes: sizes(11, 14), allIn: true }), { iterations: 8 });
     const root = r.nodes.find((n) => n.id === 'oop_first');
     expect(root.actions.map((a) => a.id)).toEqual(['check', 'b11', 'allin']);
   });
@@ -290,6 +386,27 @@ describe('buildTree — action sets observed through solve()', () => {
     const root = r.nodes.find((n) => n.id === 'oop_first');
     expect(root.actions.map((a) => a.id)).toEqual(['check', 'b125']);
     expect(root.actions.some((a) => a.id === 'allin')).toBe(false);
+  });
+});
+
+describe('solve — many bet sizes', () => {
+  it('still converges with more than 16 options at one decision', () => {
+    const r = solve(DRY, ['AA', 'KK', 'QQ'], ['JJ', 'TT', '99'],
+      spotOf({ betSizes: sizes(...Array.from({ length: 20 }, (_, i) => 20 + 10 * i)) }), { iterations: 128 });
+    expect(r.nodes[0].actions).toHaveLength(22);
+    expect(r.meta.exploitPctPot).toBeLessThan(1);
+  });
+
+  it('gives every size its own colour', () => {
+    const r = solve(LOW, ['AA'], ['KK'], spotOf({ stack: 200, betSizes: sizes(33, 50, 75, 100, 125, 150) }), { iterations: 8 });
+    for (const n of r.nodes.slice(0, 2)) {
+      const colour = Object.fromEntries(n.actions.map((a) => [a.label, actionColor(a)]));
+      expect(new Set(Object.values(colour)).size).toBe(8);
+      expect(colour).toMatchObject({ 'Bet 33%': '#e69a8f', 'Bet 150%': '#9a2922', 'All-in': '#7c1d18' });
+    }
+    // an overbet of ten pots or more is not the all-in
+    const big = solve(LOW, ['AA'], ['KK'], spotOf({ pot: 2, stack: 100, betSizes: sizes(1250) }), { iterations: 8 }).nodes[0].actions;
+    expect(big.map((a) => a.label + ' ' + actionColor(a))).toEqual(['Check #57b98c', 'Bet 1250% #c06259', 'All-in #7c1d18']);
   });
 });
 
@@ -319,6 +436,17 @@ describe('buildNodeSolve — UI contract', () => {
       expect(g.agg[aid]).toBeCloseTo(mean, 12);
     }
     expect(g.dominant).toBe(aids.reduce((a, b) => (g.agg[a] >= g.agg[b] ? a : b)));
+  });
+
+  it('counts each combo at the facing-bet node as often as it checked', () => {
+    // Ah5h mostly bets first, the other A5s combos mostly check
+    const r = solve(board('Kh', '8h', '3h', 'Jc', '5d'), ['AQs', 'A5s', 'KQs', 'JTs', '88', '99'],
+      ['AJs', 'KJs', 'KQo', 'QTs', 'TT', '33'], spotOf({ betSizes: sizes(75), allIn: false }), { iterations: 128 });
+    const checks = new Map(r.nodeSolves.oop_first.combos.map((cm) => [cm.id, cm.weights.check]));
+    const g = r.nodeSolves.oop_vs_bet.byKey.A5s;
+    const sum = (f) => g.combos.reduce((s, cm) => s + checks.get(cm.id) * f(cm), 0);
+    expect(g.agg.fold).toBeCloseTo(sum((cm) => cm.weights.fold) / sum(() => 1), 6);
+    expect(g.agg.fold).toBeCloseTo(0.655, 2); // the three combos alone average 0.503
   });
 
   it('group combos sort by category descending', () => {
@@ -375,10 +503,18 @@ describe('equityMatchup — exact full-board path', () => {
 
   it('hero blockers thin a villain range to the live combos', () => {
     const q = equityMatchup(hand('Ah', 'Ad'), { kind: 'range', keys: ['AA'] }, FULL);
-    expect(q.villCount).toBe(6);
+    expect(q.villCount).toBe(1); // only AsAc survives the Ah/Ad blockers
     expect(q.heroCount).toBe(1);
-    expect(q.samples).toBe(1); // only AsAc survives the Ah/Ad blockers
+    expect(q.samples).toBe(1);
     expect(q.hero.tie).toBe(100);
+  });
+
+  it('leaves out combos with the cards of the other exact hand, on either side and any street', () => {
+    const range = { kind: 'range', keys: ['KK', 'AKs', 'QQ'] }, kings = hand('Ks', 'Kh');
+    expect(equityMatchup(kings, range, FULL).villCount).toBe(9);
+    expect(equityMatchup(range, kings, FULL).heroCount).toBe(9);
+    expect(equityMatchup(kings, range, []).villCount).toBe(9);
+    expect(equityMatchup(range, range, FULL).villCount).toBe(16);
   });
 
   it('hero dead on the board returns the null shape', () => {
@@ -392,17 +528,14 @@ describe('equityMatchup — exact full-board path', () => {
     expect(q.villain).toBeNull();
   });
 
-  it('falls back to capped sampling beyond 200k pairs', () => {
+  it('counts every pair of two full ranges', () => {
     const RANKS = ['A', 'K', 'Q', 'J', 'T', '9', '8', '7', '6', '5', '4', '3', '2'];
-    const offs = [];
-    for (let i = 0; i < 13; i++) for (let j = i + 1; j < 13; j++) offs.push(RANKS[i] + RANKS[j] + 'o');
-    const q = equityMatchup({ kind: 'range', keys: offs }, { kind: 'range', keys: offs }, FULL);
-    expect(q.heroCount).toBe(q.villCount);
-    expect(q.heroCount * q.villCount).toBeGreaterThan(200000);
-    expect(q.samples).toBeLessThanOrEqual(200000);
-    expect(q.samples).toBeGreaterThan(150000);
-    expect(Math.abs(q.hero.equity - 50)).toBeLessThan(1); // identical ranges
-    expect(q.method).toBe('exact'); // misleading: this path samples, see plan
+    const keys = RANKS.flatMap((_, r) => RANKS.map((__, c) => rangeKey(r, c)));
+    const q = equityMatchup({ kind: 'range', keys }, { kind: 'range', keys }, FULL);
+    // 47 live cards: 1081 hands, each against the 990 that share no card with it
+    expect(q.samples).toBe(1081 * 990);
+    expect(q.hero.equity).toBe(50);
+    expect(q.method).toBe('exact');
   });
 });
 
@@ -517,15 +650,24 @@ describe('pure helpers', () => {
     expect(combosFromKeys(null)).toBe(0);
   });
 
-  it('actionColor thresholds and fixed kind colors', () => {
+  it('liveCombos leaves out the board and the exact hand of the other player', () => {
+    const river = board('Ks', '9h', '9d', '4c', '2s');
+    const range = { kind: 'range', keys: ['99', 'KK', 'AKo'] };
+    const hand = (a, b) => ({ kind: 'hand', cards: [card(a), card(b)] });
+    expect(liveCombos(range, { kind: 'range', keys: ['AA'] }, river)).toHaveLength(13);
+    expect(liveCombos(range, hand('Ah', 'Kh'), river)).toHaveLength(6);
+    expect(liveCombos(hand('As', 'Kh'), range, river)).toHaveLength(1);
+    expect(liveCombos(hand('As', 'Ks'), range, river)).toHaveLength(0);
+  });
+
+  it('actionColor: fixed kind colors, and a ramp from the smallest to the biggest bet', () => {
     expect(actionColor({ kind: 'check' })).toBe('#57b98c');
     expect(actionColor({ kind: 'call' })).toBe('#3f9e96');
     expect(actionColor({ kind: 'fold' })).toBe('#6b9cdf');
     expect(actionColor({ kind: 'raise' })).toBe('#b3322b');
     expect(actionColor({ kind: 'bet', sizePct: 999 })).toBe('#7c1d18');
-    expect(actionColor({ kind: 'bet', sizePct: 40 })).toBe('#e69a8f');
-    expect(actionColor({ kind: 'bet', sizePct: 80 })).toBe('#d8463e');
-    expect(actionColor({ kind: 'bet', sizePct: 150 })).toBe('#bb352c');
-    expect(actionColor({ kind: 'bet', sizePct: 151 })).toBe('#9a2922');
+    expect(actionColor({ kind: 'bet', sizePct: 75, shade: 0 })).toBe('#e69a8f');
+    expect(actionColor({ kind: 'bet', sizePct: 75, shade: 0.5 })).toBe('#c06259'); // the only size
+    expect(actionColor({ kind: 'bet', sizePct: 75, shade: 1 })).toBe('#9a2922');
   });
 });

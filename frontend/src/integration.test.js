@@ -87,7 +87,7 @@ describe('decoded share state -> equity engine', () => {
       s.cards && s.cards.length === 2 ? { kind: 'hand', hand: s.cards } : null
     );
     const r = calculate(players, decoded.board, { sims: 3000 });
-    expect(r.sims).toBe(3000); // disjoint cards: every iteration valid
+    expect(r.sims).toBe(990); // disjoint cards on a flop: every runout once
     const equities = Object.values(r.perPlayer).map((p) => p.equity);
     expect(equities).toHaveLength(2);
     for (const e of equities) expect(e).toBeGreaterThan(0);

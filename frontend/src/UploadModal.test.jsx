@@ -60,6 +60,19 @@ describe('UploadModal file intake (drop phase)', () => {
     expect(screen.getByText(/Drag a log here/)).toBeInTheDocument();
   });
 
+  it.each([
+    ['the box', '.upload-dropzone'], ['the hint', '.li-hint'], ['the title', '.auth-title'], ['the backdrop', '.picker-overlay'],
+  ])('reads a file dropped on %s exactly once', async (_, target) => {
+    const read = vi.spyOn(FileReader.prototype, 'readAsText');
+    const { container } = renderModal();
+    const file = new File([JSON.stringify(abLog([1]))], 'log.json', { type: 'application/json' });
+    // false means that the browser's own handling was cancelled
+    expect(fireEvent.drop(container.querySelector(target), { dataTransfer: { files: [file] } })).toBe(false);
+    expect(await screen.findByText('alice')).toBeInTheDocument();
+    expect(read).toHaveBeenCalledTimes(1);
+    read.mockRestore();
+  });
+
   it('rejects an oversize file without ever reading it', () => {
     const created = vi.fn();
     vi.stubGlobal('FileReader', class { constructor() { created(); } readAsText() {} });
@@ -94,11 +107,14 @@ describe('UploadModal file intake (drop phase)', () => {
       hands: [hand(1, AB(), { gameType: 'plo' }), hand(2, [player(0, 'p_alice', 'alice')])],
     };
     dropFile(container, log, 'empty.json');
-    await screen.findByText('No hands found in this file');
+    await screen.findByText('No hands to review in this file');
+    expect(screen.getByText(/This file has 1 hand of other games/)).toBeInTheDocument();
     expect(screen.getByText('empty.json')).toBeInTheDocument();
     fireEvent.click(screen.getByText('Choose another file'));
     expect(screen.getByText(/Drag a log here/)).toBeInTheDocument();
-    expect(screen.queryByText('No hands found in this file')).toBeNull();
+    dropFile(container, { ...log, hands: log.hands.slice(1) }, 'short.json');
+    await screen.findByText('No hands found in this file');
+    expect(screen.getByText(/didn't contain any complete hands/)).toBeInTheDocument();
   });
 
   it('lists the roster sorted by count with a you badge and an all-hands total', async () => {
@@ -356,6 +372,22 @@ describe('UploadModal hand selection', () => {
     fireEvent.click(screen.getByText('Reopen upload'));
     expect(screen.getByText(/Drag a log here/)).toBeInTheDocument();
     expect(chips()).toEqual([]);
+  });
+
+  it('stays open when a text selection ends outside the dialog', () => {
+    const { container, onClose } = renderModal();
+    fireEvent.pointerDown(screen.getByText('Import hand history'));
+    fireEvent.click(container.querySelector('.picker-overlay'));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('takes the focus, announces a refused file and closes on Escape', () => {
+    const { container, onClose } = renderModal();
+    expect(screen.getByRole('dialog')).toHaveFocus();
+    dropFile(container, 'x', 'photo.png', 'image/png');
+    expect(screen.getByRole('alert')).toHaveTextContent("That's a .PNG file");
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('closes on backdrop click but not on clicks inside the dialog', () => {

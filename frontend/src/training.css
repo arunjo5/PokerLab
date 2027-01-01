@@ -153,6 +153,7 @@
 .tr-kicker, .tr-time { color: var(--gold); font-weight: 540; }
 .tr-time { display: inline-flex; gap: 5px; align-items: center; }
 .tr-question h2, .tr-feedback h2 { text-wrap: pretty; }
+.training :is(h1, h2):focus { outline: none; }
 .tr-amount { display: flex; align-items: center; justify-content: space-between; }
 .tr-options { display: flex; gap: 8px; flex-wrap: wrap; }
 .tr-options button {
@@ -161,9 +162,14 @@
 }
 .tr-choice button { flex: 1 1 100%; text-align: left; }
 .tr-range { display: grid; grid-template-columns: repeat(auto-fit, minmax(65px, 1fr)); }
-.tr-options button:hover, .tr-options button[aria-pressed=true] { background: var(--gold-soft); color: var(--gold); border-color: var(--gold); }
+.tr-options button[aria-pressed=true] { background: var(--gold-soft); color: var(--gold); border-color: var(--gold); }
 .tr-toggles { gap: 18px; }
-.tr-toggles button[aria-pressed=true], .tr-icon[aria-pressed=true], .tr-toggles button:hover { color: var(--gold); }
+.tr-toggles button[aria-pressed=true], .tr-icon[aria-pressed=true] { color: var(--gold); }
+/* touch screens keep :hover on the last button tapped */
+@media (hover: hover) {
+  .tr-options button:hover:not([aria-pressed=true]) { border-color: var(--gold-dim); }
+  .tr-toggles button:hover:not([aria-pressed=true]) { color: var(--text); }
+}
 .tr-decision small { display: flex; align-items: center; gap: 5px; }
 .tr-percent, .tr-bet { display: grid; gap: 12px; }
 .tr-percent label, .tr-bet label, .tr-bet label span { display: flex; align-items: center; gap: 7px; }
@@ -277,9 +283,9 @@
 }
 
 /* The suggested set and independent exercises share one training workspace. */
-.tr-daily-loading { font-size: 14px; color: var(--text-soft); }
+.tr-daily-loading { position: absolute; inset: -1px; visibility: visible; display: grid; align-items: center; color: var(--text-soft); }
 .tr-daily {
-  display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) auto;
+  position: relative; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) auto;
   gap: 12px 24px; align-items: center;
 }
 .tr-daily h2 { font-size: 20px; }

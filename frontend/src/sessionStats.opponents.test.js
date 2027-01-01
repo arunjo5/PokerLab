@@ -15,6 +15,11 @@ describe('riverActions', () => {
     expect(rv(['bob'], [river(0, 'bet', 200)])).toEqual({ bob: [1, 1, 1, 0, 0, 0, 0] });
   });
 
+  it('never ends a shortened name inside an emoji, which the API refuses', () => {
+    const out = rv(['c'.repeat(39) + '\u{1F0CF} from Friday', 'd'.repeat(38) + '\u{1F0CF} from Friday'], []);
+    expect(Object.keys(out)).toEqual(['c'.repeat(39), 'd'.repeat(38) + '\u{1F0CF}']);
+  });
+
   it('counts the bettor, the caller and the folder once each', () => {
     const out = rv(['bob', 'amy', 'cid'], [river(0, 'bet', 200), river(1, 'call'), river(2, 'fold')]);
     expect(out.bob).toEqual([1, 1, 1, 0, 0, 0, 0]);
@@ -41,6 +46,16 @@ describe('riverActions', () => {
     expect(out.bob).toEqual([1, 1, 1, 0, 0, 0, 0]);
     expect(out.amy).toEqual([1, 0, 0, 1, 0, 1, 0]);
     expect(out.cid).toEqual([1, 0, 0, 1, 0, 0, 1]);
+  });
+
+  it('stops at a raise, because nobody after it faces the bet alone', () => {
+    const out = rv(['bob', 'amy', 'cid'], [river(0, 'bet', 50), river(1, 'raise', 200), river(2, 'fold'), river(0, 'fold')]);
+    expect(out).toEqual({ bob: [1, 1, 1, 0, 0, 0, 0], amy: [1, 0, 0, 1, 0, 0, 1], cid: [1, 0, 0, 0, 0, 0, 0] });
+  });
+
+  it('leaves out only the opponents that the user has removed', () => {
+    const out = riverActions({ ...table(['bob', 'amy']), hiddenOpponents: [1], actions: [river(0, 'check'), river(1, 'check')] });
+    expect(out).toEqual({ bob: [1, 1, 0, 0, 0, 0, 0] });
   });
 
   it('keeps no row for the hero but still counts the bet it made as faced', () => {

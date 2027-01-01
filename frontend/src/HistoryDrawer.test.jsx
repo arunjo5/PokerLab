@@ -15,7 +15,7 @@ const item = (over = {}) => ({
 const baseProps = () => ({
   open: true, onClose: vi.fn(), history: [], loading: false, error: null,
   onLoad: vi.fn(), onToggleFavorite: vi.fn(), onDelete: vi.fn(), onClear: vi.fn(),
-  user: { name: 'Arun', email: 'a@b.c' },
+  user: { name: 'user_test01', email: 'a@b.c' },
 });
 
 function renderDrawer(over = {}) {
@@ -41,6 +41,23 @@ describe('HistoryDrawer', () => {
     expect(screen.getByText('two')).toBeInTheDocument();
     expect(screen.queryByText('one')).toBeNull();
     expect(screen.queryByText('three')).toBeNull();
+  });
+
+  it('holds the focus while it is open and gives it back afterwards', () => {
+    const opener = document.body.appendChild(document.createElement('button'));
+    opener.focus();
+    const { props, unmount } = renderDrawer({ history: [item()] });
+    const drawer = screen.getByRole('dialog', { name: 'Hand history' });
+    expect(drawer).toHaveFocus();
+    const last = within(drawer).getByRole('button', { name: 'Delete' });
+    last.focus();
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(within(drawer).getByRole('button', { name: 'Close' })).toHaveFocus();
+    fireEvent.keyDown(drawer, { key: 'Escape' });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    unmount();
+    expect(opener).toHaveFocus();
+    opener.remove();
   });
 
   it('clear-all requires the exact confirmation phrase before calling onClear', () => {
@@ -120,6 +137,20 @@ describe('HistoryDrawer', () => {
     expect(screen.getByText('No favorited hands yet')).toBeInTheDocument();
   });
 
+  it('a failed load keeps the count and the rows it has, and can be retried', () => {
+    const { props, rerender } = renderDrawer({ inline: true, cap: 500, saved: 70, error: 'HTTP 500', onRetry: vi.fn() });
+    expect(screen.getByText('70 of 500 hands saved')).toBeInTheDocument();
+    expect(tabFor('Starred')).toHaveTextContent(/^Starred$/);
+    expect(screen.queryByText('No saved hands yet')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(props.onRetry).toHaveBeenCalledTimes(1);
+    rerender(<HistoryDrawer {...props} history={[item({ name: 'one' })]} />);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.getByText('one')).toBeInTheDocument();
+    rerender(<HistoryDrawer {...props} saved={0} />);
+    expect(screen.queryByText(/hands saved/)).toBeNull(); // unknown, not 0
+  });
+
   it('renders replay rows with badge, blinds, and action count pluralization', () => {
     renderDrawer({
       history: [
@@ -151,7 +182,7 @@ describe('HistoryDrawer', () => {
     expect(screen.getByText('River')).toBeInTheDocument();
     expect(screen.getByText('2 board')).toBeInTheDocument();
     expect(screen.getAllByText('55.5%').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('10').length).toBeGreaterThan(0); // Td in boardPreview
+    expect(screen.getAllByRole('img', { name: '10 of diamonds' }).length).toBeGreaterThan(0); // Td in boardPreview
     // leader sub only where topName !== heroName
     expect(screen.getAllByText(/leader Bob 60\.2%/)).toHaveLength(1);
   });
@@ -162,6 +193,8 @@ describe('HistoryDrawer', () => {
     });
     const rowA = screen.getByText('one').closest('.hist-row');
     const rowB = screen.getByText('two').closest('.hist-row');
+    expect(within(rowA).getByLabelText('Favorite')).toHaveAccessibleDescription(/one/);
+    expect(within(rowB).getByLabelText('Delete')).toHaveAccessibleDescription(/two/);
     fireEvent.click(within(rowA).getByLabelText('Favorite'));
     expect(props.onToggleFavorite).toHaveBeenCalledWith('a', true);
     fireEvent.click(within(rowB).getByLabelText('Unfavorite'));

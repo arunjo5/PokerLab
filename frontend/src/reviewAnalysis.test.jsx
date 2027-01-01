@@ -46,7 +46,7 @@ describe('decision analysis', () => {
     const { job } = setup(replay);
     const values = run(job).actionValues;
     expect(values.find(a => a.played).ev).toBeCloseTo(-11.5);
-    delete job.spot.chipsPerBb;
+    job.spot.chipsPerBb = 1;
     expect(run(job).actionValues).toBeNull();
   });
 
@@ -68,6 +68,15 @@ describe('decision analysis', () => {
     expect(run(job).actionValues[1].ev).toBeCloseTo(-7.5);
   });
 
+  it('opens a river all-in in the solver with the call or fold that was reviewed', () => {
+    const replay = structuredClone(exampleReplay);
+    replay.actions.at(-2).amount = 160;
+    const { draft, job } = setup(replay);
+    expect(draft.spot.betSizes).toEqual([]);
+    const { nodes } = run({ ...job, opts: {} });
+    expect(nodes.find(n => n.label === 'IP — facing OOP all-in').actions.map(a => a.label)).toEqual(['Fold', 'Call']);
+  });
+
   it('prices only calls still owed after a raise, and declines an unsupported raise size', () => {
     const replay = structuredClone(exampleReplay);
     replay.actions.pop();
@@ -78,6 +87,31 @@ describe('decision analysis', () => {
     expect(values.find(a => a.played).ev).toBeCloseTo(80);
     replay.actions.at(-2).amount = 81;
     expect(run(setup(replay, 1).job).actionValues).toBeNull();
+  });
+
+  it('expects a beaten hand to fold to a raise and the best hand to call a shove', () => {
+    const replay = structuredClone(exampleReplay);
+    replay.setup.seats[0].cards = [{ v: 'Q', s: 'd' }, { v: 'Q', s: 'h' }];
+    // A set faces 10 bb from kings. No worse hand calls a raise, so raising only wins the same 30 bb.
+    const values = run(setup(replay).job).actionValues;
+    expect(values.find(a => a.label === 'Call').ev).toBeCloseTo(30);
+    expect(values.find(a => a.label === 'Raise to 50 bb').ev).toBeCloseTo(30);
+
+    replay.actions.splice(-2, 2, { seat: 1, type: 'bet', amount: 160, street: 3 }, { seat: 0, type: 'call', street: 3 });
+    const { context } = setup(replay, 1);
+    for (const opponent of [context.theirs, { kind: 'range', keys: ['QQ', '77'] }]) {
+      const { actionValues } = run(reviewJob(riverDraft(context, opponent), context.reviewNode));
+      expect(actionValues.find(a => a.played).ev).toBeCloseTo(-80);
+    }
+  });
+
+  it('compares nothing when hardly any hand of a chosen range takes the recorded line', () => {
+    const replay = structuredClone(exampleReplay);
+    replay.setup.seats[0].cards = [{ v: 'Q', s: 'd' }, { v: 'Q', s: 'h' }];
+    const { context } = setup(replay);
+    // They know about the set, so none of these hands bets into it.
+    const draft = riverDraft(context, { kind: 'range', keys: ['AA', 'KK', 'JJ'] });
+    expect(run(reviewJob(draft, context.reviewNode)).actionValues).toBeNull();
   });
 
   it('never uses later bets to set a sizing before the first check', () => {

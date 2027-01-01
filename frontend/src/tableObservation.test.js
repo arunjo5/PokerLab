@@ -7,12 +7,12 @@ import { rosterFromHands } from './pokernowImport.js';
 import { parseLedger, linkedLedger, ledgerSummary, matchLedger } from './ledgerImport.js';
 import { handDate, inPeriod, periodBounds, playedTime, timestamp } from './historyDates.js';
 import { filterHistory } from './HistoryFilters.jsx';
-import { observationFor, opponentProfiles, profileDraft, profileTrends } from './opponentProfiles.js';
+import { matchingHand, observationFor, opponentProfiles, profileDraft, profileTrends } from './opponentProfiles.js';
 import { historyHero } from './handFormat.js';
-import { analyzeHand } from './sessionStats.js';
+import { analyzeHand, riverActions } from './sessionStats.js';
 import { riverReads } from './opponentReads.js';
 import { exampleReplay } from './playgroundExample.js';
-import { observationInputs } from '../../backend/src/lib/players.ts';
+import { editDirectory, observationInputs } from '../../backend/src/lib/players.ts';
 
 const signal = () => new AbortController().signal;
 const ok = data => ({ ok: true, json: async () => data });
@@ -58,7 +58,7 @@ describe('Matching table participants', () => {
     expect(assignments(d).get('id-a').name).toBe('James');
     expect(assignments(d).get('id-c').profileId).toBeUndefined();
     expect(assignments(d,{ [c.ref]:{target:'p1'} }).get('id-c').name).toBe('James');
-    expect(() => assignments(d,{ [d.people.get('id-b').ref]:{target:'p1'} })).toThrow(/shared a hand/);
+    expect(() => assignments(d,{ [d.people.get('id-b').ref]:{target:'p1'} })).toThrow(/shared a hand.*Change one of the matches/);
     expect(JSON.stringify(fetch.mock.calls)).not.toMatch(/New nickname|James32|id-c/);
   });
   it('tracks active intervals under two IDs, skipping breaks, overlap and hands played by others', async () => {
@@ -72,7 +72,8 @@ describe('Matching table participants', () => {
     const summary = await ledgerSummary(linked,player,'$',1);
     expect(summary).toMatchObject({ hero:'Alex', minutes:60, net:100, start:'2026-01-01T10:00:00.000Z' });
     expect(JSON.stringify(summary)).not.toMatch(/id-a|id-c|stints/);
-    expect(() => linkedLedger(parseLedger(ledgerRows.replace('11:10','10:30')),members)).toThrow(/overlapping/);
+    const overlap = linkedLedger(parseLedger(ledgerRows.replace('11:10','10:30')),members).players[0];
+    expect(overlap).toMatchObject({ ids:['id-a','id-c'], minutes:90, net:100 });
     const scan = await screenFile(log,'id-c',{identity:{members, fallback:summary.start}});
     await markHands(scan.table,'me',signal());
     expect(scan.report.hands.map(r => r.number)).toEqual([1,3]);
@@ -92,6 +93,26 @@ describe('Matching table participants', () => {
     expect(observer.table.every(r => r.replay.hero == null)).toBe(true);
     expect(identifyPlayers(members,OBSERVE,true).some(p => p.isSelf)).toBe(false);
     expect(opponentProfiles(observer.table,{wholeTable:true}).reduce((n,p) => n+p.hands,0)).toBe(6);
+  });
+  it('sends only names the server accepts, whatever a player typed at the table', async () => {
+    const names = ['\u2068Dan\u2069', 'T\tom', '\u202e', 'x'.repeat(79) + '\u{1F0CF}', 'y'.repeat(120)];
+    const log = file(names.map((name, i) => hand(i, actor('id-' + i, name))));
+    const d = await prepareDirectory(log, null, 'me', signal());
+    const edits = { [d.people.get('id-b').ref]: { name:'\u202aKim\u202c' } };
+    const players = identifyPlayers(assignments(d, edits), 'id-0');
+    expect(players.map(p => p.name)).toEqual(['Dan', 'Kim', 'Tom', 'Unknown', 'x'.repeat(79), 'y'.repeat(80)]);
+    expect(players[0].aliases).toEqual(['Dan']);
+    expect(editDirectory([], { op:'identify', players }, true)).toHaveLength(6);
+  });
+  it('counts the hands of a linked ID that the ledger does not list', async () => {
+    const ledger = parseLedger(ledgerRows.replace(/id-a.*\n/, ''));
+    for (const [hands, count] of [[[hand(1),hand(2),hand(3,actor('id-c','C'))], 3], [[hand(1),hand(2)], 2]]) {
+      const log = file(hands);
+      const d = await prepareDirectory(log, ledger, 'me', signal());
+      const members = assignments(d, { [d.people.get('id-a').ref]: { peer: 'id-c' } });
+      const { matches } = matchLedger(log, linkedLedger(ledger, members));
+      expect(matches.find(p => p.id === 'id-c')).toMatchObject({ logId: 'id-a', count });
+    }
   });
   it('does not create a persistent identity for an absent ID or reuse a display name as a site ID', async () => {
     const log = file([hand(1,actor(null,'Missing'))]);
@@ -144,6 +165,52 @@ describe('Compact observations and historical recalculation', () => {
     expect(profileTrends(reloaded).periods.map(p => p.first.slice(0,4))).toEqual(['2025','2026']);
     expect(opponentProfiles([],{directory:split,archive}).map(p => p.hands)).toEqual([1,1,1]);
   });
+  it('counts an ID that was moved out of your own player like any other player', () => {
+    const archive = [observationFor(original,'s1')];
+    const james = person('James',[a]), friend = person('Friend',[b]), me = person('Me',[c],true);
+    const moved = { ...friend, refs:[{ ...friend.refs[0], other:true }] };
+    const read = (directory, rows = [original], history = archive) => opponentProfiles(rows,{directory,archive:history})
+      .map(p => [p.name,p.hands,profileTrends(p).versus.map(s => s.faced),p.history[0].shared]);
+    const mine = [['James',1,[1,0],true]], theirs = [['Friend',1,[0,2],false],['James',1,[0,1],false]];
+    expect(read([james,moved,me],[])).toEqual(theirs);
+    expect(read([james,moved,me])).toEqual(theirs);
+    expect(read([james,moved,me],[original],[])).toEqual(theirs);
+    expect(read([james,moved])).toEqual(theirs);
+    // Your own second ID can be saved as an opponent. The seat you chose stays yours.
+    expect(read([james,friend,me])).toEqual(mine);
+    expect(read([james,friend])).toEqual(mine);
+    expect(read([james,{ ...moved, isSelf:true }])).toEqual(mine);
+  });
+  it('puts a bet of one third of the pot in the same size group with and without its replay', () => {
+    // 4 into 12 on the flop and 10 into 20 on the turn.
+    const directory = [person('James',[a]),person('Self',[b],true)];
+    const archive = [observationFor(original,'s1')];
+    for (const [p] of [opponentProfiles([original],{directory}), opponentProfiles([],{directory,archive})]) {
+      expect(p.sizes).toEqual([0,2,0,0,0]);
+      expect(matchingHand(p.history[0],'size-0')).toBe(false);
+      expect(matchingHand(p.history[0],'size-1')).toBe(true);
+    }
+  });
+  it('takes player IDs from table history for replays saved before IDs existed', () => {
+    const known = { name:'James', id:'James', refs:[{ref:a,aliases:['Reed']}] }, me = person('Hero',[b],true);
+    const { refs:_refs, ...replay } = original.replay, { setup, actions } = replay;
+    const read = (row, directory = [known,me]) => opponentProfiles([{...original,replay}],{directory,archive:[row]});
+    const row = observationFor(original,'s1');
+    // After a dead button an older parser can start at another seat.
+    const turned = observationFor({ replay:{...replay, hero:0, refs:[b,a], setup:{...setup,seats:[...setup.seats].reverse()},
+      actions:actions.map(x => ({...x,seat:1 - x.seat}))} },'s1');
+    expect(turned.seats.map(s => s.ref)).toEqual([b,a]);
+    for (const archived of [row,turned]) {
+      const [james,...rest] = read(archived);
+      expect([james.name,james.hands,rest.length]).toEqual(['James',1,0]);
+      expect(profileTrends(james).versus[0]).toMatchObject({target:'you',calls:1});
+      // The chosen seat counts as yours even without an own profile.
+      expect(profileTrends(read(archived,[known])[0]).versus[0]).toMatchObject({target:'you',calls:1});
+    }
+    // A reset seat stays out. A nickname that does not fit is not guessed.
+    expect(read({...row,seats:[{ref:null,stats:[]},row.seats[1]]})).toEqual([]);
+    expect(read(row,[person('James',[a]),me]).map(p => p.name)).toEqual(['Reed']);
+  });
   it('uses archived reads in the solver and trainer without re-counting the same saved replay or merging unverified names', () => {
     const profiles = [person('James',[a,c]),person('Self',[b],true),person('Alex',[d])];
     const archive = [observationFor(original,'s1'),observationFor(guest,'s2')];
@@ -152,6 +219,24 @@ describe('Compact observations and historical recalculation', () => {
     expect(list.find(r => r.name === 'James')).toMatchObject({hands:3,faced:3,call:2,fold:1});
     expect(list.find(r => r.name === 'James · unlinked')?.hands).toBe(1);
     expect(list.some(r => r.name === 'Self')).toBe(false);
+    const stranger = {observationKey:d,stats:{opp:{'James · unlinked':[1,0,0,1,1,0,0]}}};
+    const rest = riverReads([stranger,{stats}],profiles,[]);
+    expect(rest).toEqual([expect.objectContaining({name:'James · unlinked',hands:2,fold:2})]);
+  });
+  it('takes corrected counts from table history instead of an older replay', () => {
+    const row = observationFor(original,'s1'), [james,hero] = row.seats;
+    const read = (stats, self = true) => opponentProfiles([original],{
+      directory:[person('James',[a]),person('Hero',[b],self)], archive:[{...row,seats:[{...james,stats},hero]}] });
+    // The replay has a raise from the button. The corrected import has a call from the small blind.
+    const corrected = [2,2,3,1,0,...james.stats.slice(5)];
+    const [p,...rest] = read(corrected);
+    expect([p.hands,p.vpip,p.pfr,p.history[0].position,rest.length]).toEqual([1,1,0,'SB',0]);
+    expect(p.history[0]).toMatchObject({id:'old',shared:true,river:{villain:'IP'}});
+    expect(profileTrends(p).versus[0]).toMatchObject({target:'you',calls:1});
+    // The chosen seat counts as yours even without an own profile.
+    expect(profileTrends(read(corrected,false)[0]).versus[0]).toMatchObject({target:'you',calls:1});
+    // The first format lacks the players per street, so the replay is better.
+    expect(read([1,...corrected.slice(1,19)])[0].pfr).toBe(1);
   });
   it('excludes cold folds after someone raises the opening river bet', () => {
     const replay = {...exampleReplay, refs:[a,b,c], observationKey:a,
@@ -163,6 +248,30 @@ describe('Compact observations and historical recalculation', () => {
     const profiles = opponentProfiles([],{directory,archive});
     expect(profiles.find(r => r.name === 'James').streets[3].faced).toBe(0);
     expect(profiles.find(r => r.name === 'Alex').streets[3]).toMatchObject({faced:1,raise:1});
+  });
+  it('counts a fold with no bet in front as a passed-up bet in profiles, table history and saved replays', () => {
+    const replay = {...original.replay, actions:[...exampleReplay.actions.slice(0,8),
+      {street:3,seat:1,type:'check'}, {street:3,seat:0,type:'fold'}]};
+    const directory = [person('Reed',[a]),person('Self',[b],true)];
+    const archive = [observationFor({replay},'s1')];
+    for (const [p] of [opponentProfiles([{replay}],{directory}), opponentProfiles([],{directory,archive})]) {
+      expect(p.streets[3]).toEqual({betOpp:1,bet:0,faced:0,fold:0,call:0,raise:0});
+    }
+    expect(riverReads([],directory,archive)[0]).toMatchObject({betOpp:1,bet:0,faced:0});
+    expect(riverActions(replay,1).Reed).toEqual([1,1,0,0,0,0,0]);
+  });
+  it('waits out the read limit without losing the pages already loaded', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce(ok({ hands:[{handKey:'1'}], nextCursor:'1' }))
+        .mockResolvedValueOnce({ ok:false, status:429, headers:new Headers({'Retry-After':'30'}), json:async () => ({ error:'Too many requests' }) })
+        .mockResolvedValueOnce(ok({ hands:[{handKey:'2'}], nextCursor:null })));
+      const load = loadObservations(signal());
+      load.catch(() => {});
+      await vi.advanceTimersByTimeAsync(30000);
+      expect((await load).map(h => h.handKey)).toEqual(['1','2']);
+    } finally { vi.useRealTimers(); }
   });
   it('refuses repeated pagination cursors instead of duplicating observations', async () => {
     vi.stubGlobal('fetch',vi.fn(async () => ok({ hands:[], nextCursor:'repeat' })));

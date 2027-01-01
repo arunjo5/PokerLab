@@ -1,4 +1,5 @@
 import { apiCall, jsonBody } from './api.js';
+import { IMPORT_VERSION } from './saveSession.js';
 
 const endpoint = '/api/sessions';
 
@@ -13,6 +14,24 @@ export async function writeSession(body, signal, onWait) {
   signal?.throwIfAborted();
   if (!result.ok) throw new Error(result.error || 'Could not update the session.');
   return result;
+}
+
+export async function checkExisting(hands, signal, onWait, gameKey) {
+  const existing = new Map(), sessions = new Map();
+  let currency;
+  for (let i = 0; i < hands.length; i += 1000) {
+    const handIds = hands.slice(i, i + 1000).map(h => h.handId);
+    const result = await writeSession({ op: 'check', handIds, id: gameKey }, signal, onWait);
+    if (!Array.isArray(result.existing)) throw new Error('Couldn’t check library space.');
+    result.existing.forEach(id => existing.set(id, true));
+    result.stored?.forEach(row => existing.set(row.handId, row));
+    for (const { handIds = [], ...session } of result.sessions || []) {
+      if (!sessions.has(session.id)) sessions.set(session.id, { ...session, deals: new Set() });
+      handIds.forEach(id => sessions.get(session.id).deals.add(id));
+      currency ??= session.currency;
+    }
+  }
+  return { existing, sessions: [...sessions.values()], currency };
 }
 
 // Read every page before publishing results. A stale cursor must never
@@ -59,8 +78,10 @@ export function mergeHistory(rows, items) {
     const { handId, session, replayId } = item;
     if (!session.complete || seen.has(handId)) continue;
     seen.add(handId);
-    const row = byId.get(replayId) || byKey.get(handId);
-    if (row) byId.delete(row.id);
+    const saved = byId.get(replayId) || byKey.get(handId);
+    if (saved) byId.delete(saved.id);
+    // An older release may have saved a replay of a bomb pot. Leave it out.
+    const row = item.insight === null ? null : saved;
     const opp = row?.stats?.opp || row?.replay?.stats?.opp;
     results.push({ ...row, ...item, id: row?.id || 'report-' + handId,
       stats: { ...item.stats, ...(opp && { opp }), ...(item.insight?.[2] && { unsettled: true }) }, archived: !row,
@@ -69,14 +90,23 @@ export function mergeHistory(rows, items) {
   return [...results, ...byId.values()];
 }
 
-async function prepareReport(hands, signal, progress) {
+async function prepareReport(hands, signal, progress, replaces) {
   signal.throwIfAborted();
-  if (typeof Worker !== 'function' || !Worker.prototype?.addEventListener) {
-    const { buildReportItems } = await import('./reportData.js');
+  const unavailable = () => {
+    throw new Error('Could not load the report tools. Retry, or reload the page and import the file again.');
+  };
+  const local = async () => {
+    const { buildReportItems } = await import('./reportData.js').catch(unavailable);
     signal.throwIfAborted();
     return buildReportItems(hands, null, false);
-  }
-  const worker = new Worker(new URL('./reportWorker.js', import.meta.url), { type: 'module' });
+  };
+  if (typeof Worker !== 'function' || !Worker.prototype?.addEventListener) return local();
+  // A tab that lost its worker may be outdated. It must not replace a stored report.
+  const fallback = async () => replaces ? unavailable() : local();
+  let worker;
+  try {
+    worker = new Worker(new URL('./reportWorker.js', import.meta.url), { type: 'module' });
+  } catch { return fallback(); }
   let abort;
   try {
     return await new Promise((resolve, reject) => {
@@ -87,7 +117,9 @@ async function prepareReport(hands, signal, progress) {
         else if (data.error) reject(new Error(data.error));
         else progress('Checking decisions', data.done, data.total);
       };
-      worker.onerror = worker.onmessageerror = () => reject(new Error('Could not prepare session statistics.'));
+      worker.onmessageerror = () => reject(new Error('Could not prepare session statistics.'));
+      // A deploy removes this file while the review is open.
+      worker.onerror = event => { event.preventDefault(); resolve(fallback()); };
       worker.postMessage(hands);
     });
   } finally {
@@ -96,8 +128,8 @@ async function prepareReport(hands, signal, progress) {
   }
 }
 
-export async function saveReport(session, hands, signal, progress, onPrepared, uploadId = crypto.randomUUID(), onWait) {
-  const records = await prepareReport(hands, signal, progress);
+export async function saveReport({ replaces, currency, ...session }, hands, signal, progress, onPrepared, uploadId = crypto.randomUUID(), onWait, extras = []) {
+  const records = [...await prepareReport(hands, signal, progress, replaces), ...extras];
   const expected = records.length, encoder = new TextEncoder();
   let offset = 0, receipt;
   while (offset < expected) {
@@ -113,11 +145,12 @@ export async function saveReport(session, hands, signal, progress, onPrepared, u
     }
     const final = offset + items.length === expected;
     progress('Saving statistics', offset, expected);
-    receipt = await writeSession({ op: 'save', session, expected, offset, items, final, ...((offset || !final) && { uploadId }) }, signal, onWait);
+    receipt = await writeSession({ op: 'save', session: { ...session, importVersion: IMPORT_VERSION, ...(currency && { currency }) }, expected, offset, items, final,
+      ...((offset || !final) && { uploadId }) }, signal, onWait);
     if (!receipt.id || (final && !receipt.complete)) throw new Error('Session incomplete. Retry with the full log.');
     session = { ...session, id: receipt.id, label: receipt.label || session.label };
     offset += items.length;
   }
   onPrepared?.(new Map(records.map(item => [item.handId, item])));
-  return session;
+  return { ...session, hands: receipt?.hands };
 }

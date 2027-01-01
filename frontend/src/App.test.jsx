@@ -39,7 +39,7 @@ const callsTo = (substr, method) =>
     String(u).includes(substr) && (!method || ((o && o.method) || 'GET') === method));
 
 const c = (s) => ({ v: s[0], s: s[1] });
-const USER = { name: 'Arun', email: 'a@b.c' };
+const USER = { name: 'user_test01', email: 'a@b.c' };
 const P_AA = { kind: 'hand', hand: [c('As'), c('Ah')] };
 const P_KK = { kind: 'hand', hand: [c('Ks'), c('Kh')] };
 
@@ -57,9 +57,9 @@ const REPLAY_HAND = {
   setup: {
     sb: 50, bb: 100, ante: 0, cents: false,
     seats: [
-      { name: 'rex', stack: 10000, pos: 'BTN', cards: null },
-      { name: 'pranad', stack: 8000, pos: 'SB', cards: [c('Ah'), c('Kh')] },
-      { name: 'luc', stack: 12000, pos: 'BB', cards: [c('Qd'), c('Qs')] },
+      { name: 'player_test01', stack: 10000, pos: 'BTN', cards: null },
+      { name: 'player_test02', stack: 8000, pos: 'SB', cards: [c('Ah'), c('Kh')] },
+      { name: 'player_test03', stack: 12000, pos: 'BB', cards: [c('Qd'), c('Qs')] },
     ],
   },
   actions: [
@@ -111,7 +111,7 @@ function pushBatch(w) {
   });
 }
 
-const findChip = () => screen.findByRole('button', { name: /Arun/ });
+const findChip = () => screen.findByRole('button', { name: /user_test01/ });
 
 function dealFlop() {
   fireEvent.click(document.querySelectorAll('.board .board-strip-btn')[0]);
@@ -214,7 +214,9 @@ describe('ResultsPanel pot odds / MDF', () => {
     expect(screen.getByRole('heading', { name: 'Pot Odds' })).toBeInTheDocument();
     expect(screen.getByText('Pot (before bet)')).toBeInTheDocument();
     expect(screen.getByText('To call')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'MDF' })).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(screen.getByRole('button', { name: 'MDF' }));
+    expect(screen.getByRole('button', { name: 'MDF' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('heading', { name: 'MDF' })).toBeInTheDocument();
     expect(screen.getByText('Pot (before bet)')).toBeInTheDocument();
     expect(screen.getByText('Bet')).toBeInTheDocument();
@@ -229,6 +231,7 @@ describe('ResultsPanel pot odds / MDF', () => {
     setPotCall('100', '50');
     expect(rowVal('MDF')).toBe('66.7%');
     expect(resultRow('Bet : pot').textContent).toMatch(/50into100/);
+    expect(screen.getByText(/^Defend at least this share of the range facing the bet/)).toBeInTheDocument();
   });
 
   it('shows N/A for empty, zero, negative, and non-numeric inputs in both modes', () => {
@@ -250,6 +253,8 @@ describe('ResultsPanel pot odds / MDF', () => {
     renderApp();
     setPotCall('100', '50');
     expect(resultRow('Risk : reward').textContent).toMatch(/50to win150/);
+    setPotCall('33.3', '16.65');
+    expect(rowVal('Risk : reward')).toBe('16.65to win49.95');
   });
 
   it('toggling MDF and back preserves the entered amounts', () => {
@@ -280,6 +285,55 @@ describe('ResultsPanel pot odds / MDF', () => {
     expect(rows()[0].className).toBe('eq-row-neutral');
     expect(rows()[1].className).toBe('eq-row-neutral');
     expect(document.querySelector('.results-meta').textContent).toBe('min defense frequency: 66.7%');
+  });
+
+  it.each([0, 3])('shows no percentages when each worker finds only %i legal deals', async (found) => {
+    window.location.hash = '#s=' + encodeScenario({
+      players: [P_AA, { kind: 'range', range: ['AA'] }], board: [c('Ad'), c('Ac'), c('7c')], playerNames: [], pot: '', callAmt: '',
+    });
+    renderApp();
+    await liveWorker();
+    const none = { 0: 0, 1: 0 };
+    act(() => {
+      for (const w of FakeWorker.instances.filter((x) => !x.terminated && x.posted.length)) {
+        const { jobId } = w.posted[0];
+        w.onmessage({ data: { jobId, type: 'batch', deltaValid: found, deltaWins: { 0: found, 1: 0 }, deltaTies: none, deltaTieShares: none } });
+        w.onmessage({ data: { jobId, type: 'done' } });
+      }
+    });
+    expect(document.querySelector('.results-table')).not.toHaveTextContent('%');
+    expect(document.querySelector('.results-meta')).toHaveTextContent('too few deals found');
+    // The message belongs to these cards only.
+    fireEvent.click(screen.getByRole('button', { name: 'Deal turn' }));
+    fireEvent.click(screen.getByLabelText('2 of clubs'));
+    fireEvent.click(document.querySelector('.picker-foot .btn-primary'));
+    expect(document.querySelector('.results-meta')).toBeEmptyDOMElement();
+  });
+});
+
+describe('equity workers', () => {
+  const equity = () => parseFloat(document.querySelector('.results-table td:nth-child(5)').textContent);
+  const live = () => FakeWorker.instances.filter(w => !w.terminated && w.posted.length);
+
+  it('calculates in the page when no worker can load', async () => {
+    window.location.hash = '#s=' + scenarioEnc();
+    renderApp();
+    await liveWorker();
+    act(() => live().forEach(w => w.onerror(new Event('error'))));
+    await waitFor(() => expect(equity()).toBeGreaterThan(78)); // AA v KK is about 82
+    expect(equity()).toBeLessThan(87);
+  });
+
+  it('finishes with the other workers when one cannot load', async () => {
+    window.location.hash = '#s=' + scenarioEnc();
+    renderApp();
+    pushBatch(await liveWorker());
+    const [broken, ...rest] = live();
+    act(() => broken.onerror(new Event('error')));
+    expect(document.querySelector('.status-bar')).toHaveTextContent('1,000 simulations');
+    act(() => rest.forEach(w => w.onmessage({ data: { jobId: w.posted[0].jobId, type: 'done' } })));
+    expect(document.querySelector('.status-bar')).toBeNull();
+    expect(equity()).toBe(82.5);
   });
 });
 
@@ -335,17 +389,18 @@ describe('optimistic history CRUD', () => {
     expect(await screen.findByText('one')).toBeInTheDocument();
   });
 
-  it('clear-all sends one bulk delete, keeps starred rows, and does not roll back on failure', async () => {
+  it('clear-all sends one bulk delete and keeps starred rows', async () => {
+    let cleared = false;
     mockFetch({
       '/api/auth/session': ok({ user: USER }),
-      '/api/searches/': () => { throw new Error('net'); },
-      '/api/searches': ok({
-        searches: [
+      '/api/searches': (_, o) => {
+        if (o.method === 'DELETE') cleared = true;
+        return ok({ searches: [
           histRow('h1', { name: 'one' }),
           histRow('h2', { name: 'two', favorite: true }),
           histRow('h3', { name: 'three' }),
-        ],
-      }),
+        ].filter(h => !cleared || h.favorite) });
+      },
     });
     renderApp();
     const drawer = await openDrawer();
@@ -422,6 +477,7 @@ describe('auto-save commitToHistory + page-exit', () => {
       '/api/players': ok({ profiles: [] }),
       '/api/account/data': save,
     });
+    localStorage.setItem('holdem_player_names_v1', JSON.stringify(['Hero']));
     localStorage.setItem('pokerlab:study-goal:owner', 'my goal');
     localStorage.setItem('pokerlab:study-goal:other', 'another goal');
     sessionStorage.setItem('pokerlab_redirect_v1', 'draft');
@@ -491,22 +547,128 @@ describe('auto-save commitToHistory + page-exit', () => {
     expect(callsTo('/api/searches', 'POST')).toHaveLength(1);
   });
 
-  it('uses sendBeacon when hidden via visibilitychange, and ignores visible', async () => {
-    await signedInSnapshot();
+  const hideTab = () => act(async () => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+
+  it('saves with fetch when the tab is hidden, ignores visible, and keeps the beacon for leaving the page', async () => {
+    await signedInSnapshot({ '/api/auth/session': ok({ user: { ...USER, id: 'owner' } }) });
     const beacon = vi.fn(() => true);
     Object.defineProperty(navigator, 'sendBeacon', { value: beacon, configurable: true });
     act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(callsTo('/api/searches', 'POST')).toHaveLength(0);
+    await hideTab();
     expect(beacon).not.toHaveBeenCalled();
-    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
-    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    const posts = callsTo('/api/searches', 'POST');
+    expect(posts).toHaveLength(1);
+    expect(posts[0][1].keepalive).toBe(true);
+    expect(JSON.parse(posts[0][1].body).scenario).toBe(scenarioEnc('100', ''));
+    fireEvent.change(potInputs().pot, { target: { value: '120' } });
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
     expect(beacon).toHaveBeenCalledTimes(1);
     const [url, blob] = beacon.mock.calls[0];
     expect(url).toBe('/api/searches');
     expect(blob.type).toBe('application/json');
     const body = JSON.parse(await readBlob(blob));
+    expect(body.account).toBe('owner');
     expect(body.name).toBeNull();
-    expect(body.scenario).toBe(scenarioEnc('100', ''));
-    expect(callsTo('/api/searches', 'POST')).toHaveLength(0);
+    expect(body.scenario).toBe(scenarioEnc('120', ''));
+    expect(callsTo('/api/searches', 'POST')).toHaveLength(1);
+  });
+
+  it('sends the hand again when the server refused it while the tab was hidden', async () => {
+    let refuse = true;
+    await signedInSnapshot({
+      '/api/searches': (_, o) => o?.method !== 'POST' ? ok({ searches: [] }) : refuse ? fail(500) : ok({ search: { id: 'x' } }),
+    });
+    Object.defineProperty(navigator, 'sendBeacon', { value: vi.fn(() => true), configurable: true });
+    await hideTab();
+    refuse = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    const posts = callsTo('/api/searches', 'POST');
+    expect(posts).toHaveLength(2);
+    expect(JSON.parse(posts[1][1].body).scenario).toBe(scenarioEnc('100', ''));
+  });
+
+  it('says in its own words that a save got no answer', async () => {
+    await signedInSnapshot({
+      '/api/searches': (_, o) => {
+        if (o?.method === 'POST') throw new TypeError('Failed to fetch');
+        return ok({ searches: [] });
+      },
+    });
+    await hideTab();
+    expect(document.querySelector('.shared-toast')).toHaveTextContent('Could not save hand.');
+  });
+
+  it('keeps a hand whose save failed after Clear all and sends it once at the next save point', async () => {
+    let refuse = true;
+    await signedInSnapshot({
+      '/api/searches': (_, o) => o?.method !== 'POST' ? ok({ searches: [] }) : refuse ? fail(500) : ok({ search: { id: 'x' } }),
+    });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Clear all' })); });
+    refuse = false;
+    await hideTab();
+    const posts = callsTo('/api/searches', 'POST');
+    expect(posts).toHaveLength(2);
+    expect(posts[1][1].body).toBe(posts[0][1].body);
+    await hideTab();
+    expect(callsTo('/api/searches', 'POST')).toHaveLength(2);
+  });
+
+  it.each(['before', 'after'])('does not store the older state of a hand that was edited while its save was failing, %s Clear all', async when => {
+    let refuse;
+    let posts = 0;
+    await signedInSnapshot({
+      '/api/searches': (_, o) => o?.method !== 'POST' ? ok({ searches: [] }) :
+        posts++ ? ok({ search: { id: 'x' } }) : new Promise(resolve => { refuse = () => resolve(fail(500)); }),
+    });
+    await hideTab();
+    fireEvent.change(potInputs().pot, { target: { value: '120' } });
+    if (when === 'before') await act(async () => refuse());
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Clear all' })); });
+    if (when === 'after') await act(async () => refuse());
+    await hideTab();
+    expect(callsTo('/api/searches', 'POST').map(([, o]) => JSON.parse(o.body).scenario))
+      .toEqual([scenarioEnc('100', ''), scenarioEnc('120', '')]);
+  });
+
+  it('shows the other account and says so when the server refuses a stale tab', async () => {
+    let user = { ...USER, id: 'owner' };
+    let checked;
+    let answer = Promise.resolve();
+    await signedInSnapshot({
+      '/api/auth/session': async () => { await answer; return ok({ user }); },
+      '/api/searches': (_, o) => o.method === 'POST' ? fail(409) : ok({ searches: [] }),
+    });
+    user = { name: 'Bea', email: 'bea', id: 'other' };
+    answer = new Promise(resolve => { checked = resolve; });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Clear all' })); });
+    checked();
+    expect(await screen.findByText('Another account signed in. Unsaved work in this tab was cleared.')).toBeVisible();
+    expect(screen.getByRole('button', { name: /Bea/ })).toBeVisible();
+    expect(window.location.pathname).toBe('/');
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    expect(callsTo('/api/searches', 'POST')).toHaveLength(1); // the refused hand is not kept for Bea
+  });
+
+  it.each(['running', 'finished'])('saves a changed hand without the equities of the previous cards, calculation %s', async (state) => {
+    await signedInSnapshot();
+    if (state === 'finished') {
+      const live = FakeWorker.instances.filter(w => !w.terminated && w.posted.length);
+      act(() => live.forEach(w => w.onmessage({ data: { jobId: w.posted[0].jobId, type: 'done' } })));
+    }
+    fireEvent.click(document.querySelector('.board .board-strip-btn'));
+    ['2 of clubs', '7 of diamonds', '9 of hearts'].forEach(l => fireEvent.click(screen.getByLabelText(l)));
+    fireEvent.click(document.querySelector('.picker-foot .btn-primary'));
+    const { classList } = document.querySelector('.calculator');
+    const hidden = classList.contains('equity-stale');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    const body = JSON.parse(callsTo('/api/searches', 'POST')[0][1].body);
+    expect(body.board).toEqual([c('2c'), c('7d'), c('9h')]);
+    expect(body.odds).toEqual({});
+    expect(hidden).toBe(true);
   });
 
   it('a rejected commit POST resets the dedupe ref so the next boundary retries', async () => {
@@ -521,6 +683,200 @@ describe('auto-save commitToHistory + page-exit', () => {
     await act(async () => {});
     act(() => { window.dispatchEvent(new Event('pagehide')); });
     expect(callsTo('/api/searches', 'POST')).toHaveLength(2);
+  });
+
+  it.each(['account menu', 'account page'])('saves the hand before signing out from the %s', async place => {
+    let session = ok({ user: { ...USER, id: 'owner' } });
+    await signedInSnapshot({
+      '/api/auth/session': () => session,
+      '/api/auth/signout': () => { session = ok(null); return ok({}); },
+      '/api/players': ok({ profiles: [] }),
+    });
+    fireEvent.click(await findChip());
+    if (place === 'account page') fireEvent.click(screen.getByText('Account settings'));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+    const posts = global.fetch.mock.calls.filter(([, o]) => o?.method === 'POST');
+    expect(posts.map(([url]) => url)).toEqual(['/api/searches', '/api/auth/signout']);
+    expect(JSON.parse(posts[0][1].body).scenario).toBe(scenarioEnc('100', ''));
+  });
+
+  it.each([
+    ['once the save is answered', 1500],
+    ['after two seconds if the save gets no answer', 2000],
+  ])('signs out %s', async (_, wait) => {
+    let session = ok({ user: { ...USER, id: 'owner' } });
+    let answer;
+    await signedInSnapshot({
+      '/api/auth/session': () => session,
+      '/api/auth/signout': () => { session = ok(null); return ok({}); },
+      '/api/searches': () => new Promise(resolve => { answer = () => resolve(ok({ search: { id: 'x' } })); }),
+    });
+    fireEvent.click(await findChip());
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(screen.getByText('Signing out…')).toBeVisible();
+    fireEvent.click(document.querySelector('.user-chip'));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await act(() => vi.advanceTimersByTimeAsync(wait - 1));
+    expect(callsTo('/api/auth/signout')).toHaveLength(0);
+    if (wait < 2000) answer();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(callsTo('/api/auth/signout')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+    expect(screen.queryByText('Signing out…')).toBeNull();
+  });
+
+  it('says that it is signing out until a slow sign-out ends', async () => {
+    let session = ok({ user: { ...USER, id: 'owner' } });
+    await signedInSnapshot({
+      '/api/auth/session': () => session,
+      '/api/auth/csrf': () => new Promise(resolve => setTimeout(resolve, 5000, ok({ csrfToken: 'tok' }))),
+      '/api/auth/signout': () => { session = ok(null); return ok({}); },
+    });
+    fireEvent.click(await findChip());
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await act(() => vi.advanceTimersByTimeAsync(4900));
+    expect(screen.getByText('Signing out…')).toBeVisible();
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(screen.queryByText('Signing out…')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+  });
+
+  it('saves a growing hand to one row, and a change to a starred spot to another', async () => {
+    await signedInSnapshot();
+    const beacon = vi.fn(() => true);
+    Object.defineProperty(navigator, 'sendBeacon', { value: beacon, configurable: true });
+    const leave = async () => {
+      act(() => { window.dispatchEvent(new Event('pagehide')); });
+      return JSON.parse(await readBlob(beacon.mock.lastCall[1])).id;
+    };
+    const id = await leave();
+    expect(id).toMatch(/^[a-z0-9]{32}$/);
+    fireEvent.click(document.querySelectorAll('.board .board-strip-btn')[0]);
+    for (const card of ['2 of clubs', '7 of diamonds', 'J of hearts']) fireEvent.click(screen.getByLabelText(card));
+    fireEvent.click(document.querySelector('.picker-foot .btn-primary'));
+    pushBatch(await liveWorker());
+    expect(await leave()).toBe(id);
+    fireEvent.change(potInputs().call, { target: { value: '50' } });
+    expect(await leave()).toBe(id);
+    expect(beacon).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole('button', { name: 'Favorite' }));
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Favorite' })); });
+    expect(JSON.parse(callsTo('/api/searches', 'POST')[0][1].body)).toMatchObject({ id, favorite: true });
+    fireEvent.change(potInputs().pot, { target: { value: '120' } });
+    expect(await leave()).not.toBe(id);
+  });
+
+  it('starts a new row when a hand on the table is replaced', async () => {
+    await signedInSnapshot();
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    fireEvent.click(document.querySelectorAll('.seat-body')[1]);
+    const picker = within(screen.getByRole('dialog'));
+    fireEvent.click(picker.getByRole('button', { name: 'Clear' }));
+    for (const card of ['Q of clubs', 'Q of diamonds']) fireEvent.click(picker.getByRole('button', { name: card }));
+    fireEvent.click(picker.getByRole('button', { name: 'Confirm hand' }));
+    pushBatch(await liveWorker());
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    const [first, second] = callsTo('/api/searches', 'POST').map(([, o]) => JSON.parse(o.body));
+    expect(second.players[1].hand).toEqual([c('Qc'), c('Qd')]);
+    expect(second.id).not.toBe(first.id);
+  });
+
+  it('stars the row of an opened hand instead of a copy, and knows a starred row with the old text', async () => {
+    const old = btoa(JSON.stringify({ p: [['h', 'AsAh'], ['h', 'KsKh']], b: '', n: ['Hero', 'Villain'], po: '100', ca: '50' }));
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/searches': (_, o) => ok(o?.method === 'POST' ? { search: { id: 'one' } } :
+        { searches: [histRow('one', { name: 'one' }), histRow('two', { name: 'two', scenario: old, favorite: true })] }),
+    });
+    renderApp();
+    await openDrawer();
+    fireEvent.click(await screen.findByText('one'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Favorite' }));
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Favorite' })); });
+    expect(JSON.parse(callsTo('/api/searches', 'POST')[0][1].body)).toMatchObject({ id: 'one', favorite: true });
+    await openDrawer();
+    fireEvent.click(await screen.findByText('two'));
+    expect(await screen.findByRole('button', { name: 'Favorited' })).toBeDisabled();
+  });
+
+  it('gives later changes one new row after the hand was starred in the list', async () => {
+    const ids = [];
+    await signedInSnapshot({
+      '/api/searches/': ok({}),
+      '/api/searches': (_, o) => {
+        if (o?.method === 'POST') ids.push(JSON.parse(o.body).id);
+        return ok({ searches: ids.length ? [histRow(ids[0], { name: 'on the table' })] : [] });
+      },
+    });
+    const leave = async () => { await act(async () => { window.dispatchEvent(new Event('pagehide')); }); };
+    await leave();
+    const drawer = await openDrawer();
+    await screen.findByText('on the table');
+    await act(async () => { fireEvent.click(within(drawer).getByLabelText('Favorite')); });
+    fireEvent.click(within(drawer).getByLabelText('Close'));
+    for (const value of ['120', '140']) {
+      fireEvent.change(potInputs().pot, { target: { value } });
+      await leave();
+    }
+    expect(ids).toHaveLength(3);
+    expect(ids[1]).not.toBe(ids[0]);
+    expect(ids[2]).toBe(ids[1]);
+  });
+
+  it('does not save over an old row whose range the list could not show', async () => {
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/searches': (_, o) => ok(o?.method === 'POST' ? { search: { id: 'new' } } :
+        { searches: [histRow('one', { name: 'one', scenario: null, players: [{ kind: 'range', rangeCount: 2 }, P_KK] })] }),
+    });
+    renderApp();
+    await openDrawer();
+    fireEvent.click(await screen.findByText('one'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Favorite' }));
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Favorite' })); });
+    const body = JSON.parse(callsTo('/api/searches', 'POST')[0][1].body);
+    expect(body.players[0].range).toEqual([]);
+    expect(body.id).not.toBe('one');
+  });
+
+  it('says only once that a full library turns calculator hands away', async () => {
+    let refused = 0;
+    await signedInSnapshot({
+      '/api/searches': (_, o) => o?.method !== 'POST' ? ok({ searches: [] }) :
+        ({ ok: false, status: 409, json: async () => ({ code: 'history_full', error: 'Library full ' + ++refused }) }),
+    });
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); });
+    expect(screen.getByRole('status')).toHaveTextContent('Library full 1');
+    fireEvent.change(potInputs().pot, { target: { value: '120' } });
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); });
+    expect(refused).toBe(2);
+    expect(screen.getByRole('status')).toHaveTextContent('Library full 1');
+  });
+
+  it('keeps a hand that a full library turned away, and says so only while the tab is in view', async () => {
+    let full = true;
+    await signedInSnapshot({
+      '/api/searches': (_, o) => o?.method !== 'POST' ? ok({ searches: [] }) : !full ? ok({ search: { id: 'x' } }) :
+        ({ ok: false, status: 409, json: async () => ({ code: 'history_full', error: 'Library full' }) }),
+    });
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    await hideTab();
+    expect(screen.queryByText('Library full')).toBeNull();
+    delete document.hidden;
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Clear all' })); });
+    expect(screen.getByText('Library full')).toBeInTheDocument();
+    const leave = () => act(async () => { window.dispatchEvent(new Event('pagehide')); });
+    await leave();
+    full = false;
+    await leave();
+    await leave();
+    const bodies = callsTo('/api/searches', 'POST').map(([, o]) => JSON.parse(o.body));
+    expect(bodies).toHaveLength(4);
+    expect(new Set(bodies.map(body => body.id + body.scenario)).size).toBe(1);
+    expect(bodies[0].id).toMatch(/^[a-z0-9]{32}$/);
   });
 
   it('signed out, a boundary never commits even with a populated snapshot', async () => {
@@ -575,6 +931,28 @@ describe('view switching and toolbar gating', () => {
     expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull();
     fireEvent.click(document.querySelector('.replayer-back'));
     expect(screen.getByRole('button', { name: 'Clear all' })).toBeInTheDocument();
+  });
+
+  it('keeps an unfinished replayer hand while a saved one is open', async () => {
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/searches/r1': ok({}),
+      '/api/searches': ok({ searches: [{ id: 'r1', name: 'saved hand', isReplay: true, replay: REPLAY_HAND, createdAt: '2026-01-01T00:00:00Z' }] }),
+    });
+    renderApp();
+    await findChip();
+    const nav = within(screen.getByRole('navigation', { name: 'Primary' }));
+    fireEvent.click(nav.getByRole('button', { name: 'Replayer' }));
+    fireEvent.change(screen.getByLabelText('Big blind'), { target: { value: '7' } });
+    // once from the builder itself and once from another page
+    for (const page of ['Replayer', 'Calculator']) {
+      fireEvent.click(nav.getByRole('button', { name: page }));
+      await openDrawer();
+      fireEvent.click(await screen.findByText('saved hand'));
+      expect(await screen.findByText('player_test02')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'New hand' }));
+      expect(screen.getByLabelText('Big blind')).toHaveValue(7);
+    }
   });
 
   it('signed out: no Favorite button, and no upload entry (it lives in the account menu)', async () => {
@@ -660,6 +1038,56 @@ describe('modal hoisting across views', () => {
     fireEvent.click(await findChip());
     fireEvent.click(screen.getByRole('button', { name: 'Import hand history' }));
     expect(screen.getByRole('dialog', { name: 'Import hand history' })).toBeInTheDocument();
+  });
+
+  it('keeps a hand entered with New hand on a replay opened from review', async () => {
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/players': ok({ profiles: [] }),
+      '/api/searches': ok({ searches: [] }),
+    });
+    renderApp();
+    fireEvent.click(await findChip());
+    fireEvent.click(screen.getByRole('button', { name: 'Import hand history' }));
+    dropPnLog(screen.getByRole('dialog', { name: 'Import hand history' }), pnAbLog([1]));
+    fireEvent.click((await screen.findByText('alice')).closest('button'));
+    fireEvent.click(await screen.findByRole('button', { name: /All hands/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Replay decision' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New hand' }));
+    fireEvent.click(screen.getByRole('button', { name: /Enter action/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fold' }));
+    for (const name of ['Calculator', 'Replayer']) {
+      fireEvent.click(within(screen.getByRole('navigation', { name: 'Primary' })).getByRole('button', { name }));
+    }
+    expect(screen.getByText(/1 action recorded/)).toBeInTheDocument();
+  });
+
+  it('asks before New hand on a replay from review drops a finished hand that was never saved', async () => {
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/players': ok({ profiles: [] }),
+      '/api/searches': ok({ searches: [] }),
+    });
+    renderApp();
+    await findChip();
+    const go = name => fireEvent.click(within(screen.getByRole('navigation', { name: 'Primary' })).getByRole('button', { name }));
+    go('Replayer');
+    fireEvent.click(screen.getByRole('button', { name: /Enter action/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fold' }));
+    fireEvent.click(screen.getByRole('button', { name: /Finish & replay/ }));
+    const steps = document.querySelector('.replay-step-count').textContent;
+    fireEvent.click(await findChip());
+    fireEvent.click(screen.getByRole('button', { name: 'Import hand history' }));
+    dropPnLog(screen.getByRole('dialog', { name: 'Import hand history' }), pnAbLog([1]));
+    fireEvent.click((await screen.findByText('alice')).closest('button'));
+    fireEvent.click(await screen.findByRole('button', { name: /All hands/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Replay decision' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New hand' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Start a new hand?' })).getByRole('button', { name: 'Cancel' }));
+    go('Calculator');
+    go('Replayer');
+    expect(document.querySelector('.replay-step-count').textContent).toBe(steps);
+    expect(screen.queryByText('alice')).toBeNull();
   });
 
   it('opens review from the replayer and saves only the selected hand without opening history', async () => {
@@ -762,6 +1190,33 @@ describe('account slot while the session loads', () => {
   });
 });
 
+describe('a replay favorite pressed while the session loads', () => {
+  const favorite = async saved => {
+    let answer;
+    mockFetch({ '/api/auth/session': () => new Promise(resolve => { answer = user => resolve(ok({ user })); }), '/api/searches': saved });
+    window.location.hash = '#r=' + encodeReplay(REPLAY_HAND);
+    renderApp();
+    fireEvent.click(await screen.findByRole('button', { name: 'Favorite' }));
+    await waitFor(() => expect(callsTo('/api/searches', 'POST')).toHaveLength(1));
+    return user => act(async () => answer(user));
+  };
+
+  it('saves the hand of someone who is signed in', async () => {
+    const answer = await favorite(ok({ search: { id: 'x1' } }));
+    expect(await screen.findByText('Added to favorites')).toBeInTheDocument();
+    await answer(USER);
+    expect(await findChip()).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('button', { name: '✓ Favorited' })).toBeInTheDocument();
+  });
+
+  it('asks a visitor to sign in', async () => {
+    await favorite(fail(401));
+    expect(await screen.findByRole('dialog', { name: 'Sign in' })).toBeInTheDocument();
+    expect(screen.queryByText('Could not update favorites. Try again.')).toBeNull();
+  });
+});
+
 describe('calculator table fit', () => {
   // jsdom lays nothing out: give the stage a wrapper width, a top offset and a window height
   function layout({ wrap, top = 70, height }) {
@@ -816,7 +1271,7 @@ describe('UserChip', () => {
     mockFetch({ '/api/auth/session': ok({ user: USER }) });
     const { unmount } = renderApp();
     const chip = await findChip();
-    expect(chip.querySelector('.user-avatar').textContent).toBe('A');
+    expect(chip.querySelector('.user-avatar').textContent).toBe('U');
     expect(document.querySelector('img.user-avatar-img')).toBeNull();
     unmount();
     mockFetch({ '/api/auth/session': ok({ user: { ...USER, image: 'http://x/a.png' } }) });
@@ -832,7 +1287,7 @@ describe('UserChip', () => {
     renderApp();
     fireEvent.click(await findChip());
     const menu = document.querySelector('.user-menu');
-    expect(within(menu).getByText('Arun')).toBeInTheDocument();
+    expect(within(menu).getByText('user_test01')).toBeInTheDocument();
     expect(within(menu).getByText('a@b.c')).toBeInTheDocument();
     expect(menu.querySelectorAll('.user-menu-item')).toHaveLength(7);
     expect(within(menu).getByText('Account settings')).toBeInTheDocument();
@@ -894,7 +1349,7 @@ describe('UserChip', () => {
     await screen.findByRole('heading', { name: /Poker analysis/ });
     expect(await screen.findByRole('button', { name: /sign in/i })).toBeInTheDocument();
     expect(callsTo('/api/auth/signout', 'POST')).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: /Arun/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /user_test01/ })).toBeNull();
   });
 });
 
@@ -921,9 +1376,77 @@ describe('URL hash auto-load', () => {
     renderApp();
     expect(await screen.findByText('Hand Replayer')).toBeInTheDocument();
     expect(window.location.hash).toBe('');
-    expect(screen.getByText('rex')).toBeInTheDocument();
+    expect(screen.getByText('player_test01')).toBeInTheDocument();
     expect(screen.getByText('Blinds posted')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Upload log' })).toBeNull();
+  });
+
+  it('shows why the server refused to favorite a replay, but not a server fault', async () => {
+    const error = 'History exceeds your plan. Export your hands and make space before saving.';
+    const answers = [
+      { ok: false, status: 409, json: async () => ({ code: 'over_cap', error }) },
+      { ok: false, status: 500, json: async () => ({ error: 'Internal server error' }) },
+    ];
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/searches': (_, o) => o?.method === 'POST' ? answers.shift() : ok({ searches: [] }),
+    });
+    window.location.hash = '#r=' + encodeReplay(REPLAY_HAND);
+    renderApp();
+    await findChip();
+    const favorite = screen.getByRole('button', { name: 'Favorite' });
+    await act(async () => { fireEvent.click(favorite); });
+    expect(screen.getByRole('status')).toHaveTextContent(error);
+    expect(favorite).toHaveTextContent('Favorite');
+    await act(async () => { fireEvent.click(favorite); });
+    expect(screen.getByRole('status')).toHaveTextContent('Could not update favorites. Try again.');
+  });
+
+  it('only asks a signed-out visitor to sign in when favoriting a replay', async () => {
+    window.location.hash = '#r=' + encodeReplay(REPLAY_HAND);
+    renderApp();
+    await screen.findByRole('button', { name: /sign in/i });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Favorite' })); });
+    expect(screen.getByRole('dialog', { name: /sign in/i })).toBeInTheDocument();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('sends the same row ID when a replay is favorited again after a lost answer', async () => {
+    let lost = true;
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/searches': (_, o) => {
+        if (o?.method !== 'POST') return ok({ searches: [] });
+        if (lost) { lost = false; throw new Error('connection reset'); }
+        return ok({ search: { id: 'x' } });
+      },
+    });
+    window.location.hash = '#r=' + encodeReplay(REPLAY_HAND);
+    renderApp();
+    await findChip();
+    for (let i = 0; i < 2; i++) await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Favorite' })); });
+    expect(screen.getByText('Added to favorites')).toBeInTheDocument();
+    const [first, second] = callsTo('/api/searches', 'POST').map(([, o]) => JSON.parse(o.body).id);
+    expect(first).toMatch(/^[a-z0-9]{32}$/);
+    expect(second).toBe(first);
+  });
+
+  it.each([
+    ['calculator', '/calculator#s=' + scenarioEnc().slice(0, -6)],
+    ['replay', '/replayer#r=' + encodeReplay(REPLAY_HAND).slice(0, -20)],
+  ])('says that a cut-off %s link is broken and removes it from the address', async (_, url) => {
+    window.history.replaceState(null, '', url);
+    renderApp();
+    expect(await screen.findByText('This link is broken')).toBeInTheDocument();
+    expect(window.location.pathname + window.location.hash).toBe(url.split('#')[0]);
+  });
+
+  it('leaves other anchors alone', async () => {
+    window.history.replaceState(null, '', '/#demo');
+    renderApp();
+    await screen.findByRole('button', { name: /sign in/i });
+    expect(screen.queryByText('This link is broken')).toBeNull();
+    expect(window.location.hash).toBe('#demo');
   });
 
   it('a hash-loaded scenario is pre-marked saved, so the first boundary does not auto-save', async () => {
@@ -938,6 +1461,168 @@ describe('URL hash auto-load', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
     expect(callsTo('/api/searches', 'POST')).toHaveLength(0);
   });
+
+  const pasteLink = async hash => {
+    const changed = new Promise(resolve => window.addEventListener('hashchange', resolve, { once: true }));
+    await act(async () => { window.location.hash = hash; await changed; });
+  };
+
+  it('opens a calculator link pasted into the open calculator and saves the hand it replaces', async () => {
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/searches': ok({ search: { id: 'x' } }),
+    });
+    window.location.hash = '#s=' + scenarioEnc();
+    renderApp();
+    await findChip();
+    pushBatch(await liveWorker());
+    fireEvent.change(potInputs().pot, { target: { value: '9' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Share this hand' }));
+    expect(screen.getByRole('dialog', { name: 'Share scenario' })).toBeInTheDocument();
+    await pasteLink('#s=' + scenarioEnc('100', '50'));
+    expect(screen.queryByRole('dialog', { name: 'Share scenario' })).toBeNull();
+    expect(potInputs().pot).toHaveValue(100);
+    expect(potInputs().call).toHaveValue(50);
+    expect(window.location.hash).toBe('');
+    const posts = callsTo('/api/searches', 'POST');
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(posts[0][1].body).scenario).toBe(scenarioEnc('9', ''));
+  });
+
+  it('says that a pasted link is broken and leaves the hand on the table', async () => {
+    mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/searches': ok({ searches: [] }) });
+    window.location.hash = '#s=' + scenarioEnc('9');
+    renderApp();
+    await findChip();
+    await pasteLink('#s=' + scenarioEnc('100', '50').slice(0, -6));
+    expect(screen.getByText('This link is broken')).toBeInTheDocument();
+    expect(window.location.hash).toBe('');
+    expect(potInputs().pot).toHaveValue(9);
+  });
+
+  it.each(['link', 'history'])('sends a refused hand again after a hand from a %s took its place', async source => {
+    let refuse = true;
+    const other = encodeScenario({ players: [{ kind: 'hand', hand: [c('7h'), c('6h')] }, P_KK], board: [], playerNames: [], pot: '40', callAmt: '' });
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/searches/h1': ok({}),
+      '/api/searches': (_, o) => o?.method !== 'POST' ? ok({ searches: [histRow('h1', { name: 'one', scenario: other })] }) :
+        refuse ? fail(500) : ok({ search: { id: 'x' } }),
+    });
+    window.location.hash = '#s=' + scenarioEnc();
+    renderApp();
+    await findChip();
+    pushBatch(await liveWorker());
+    fireEvent.change(potInputs().pot, { target: { value: '9' } });
+    if (source === 'link') await pasteLink('#s=' + other);
+    else {
+      await openDrawer();
+      await act(async () => { fireEvent.click(screen.getByText('one')); });
+    }
+    expect(potInputs().pot).toHaveValue(40);
+    refuse = false;
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    const [first, second, ...more] = callsTo('/api/searches', 'POST').map(([, o]) => JSON.parse(o.body));
+    expect(first.scenario).toBe(scenarioEnc('9'));
+    expect(second).toEqual(first); // its own row ID too, not that of the hand on the table
+    expect(more).toEqual([]);
+  });
+
+  it('keeps the Favorite dialog of a running save when a link replaces the hand', async () => {
+    let finish;
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/searches': (_, o) => o?.method === 'POST' ? new Promise(resolve => { finish = resolve; }) : ok({ searches: [] }),
+    });
+    window.location.hash = '#s=' + scenarioEnc();
+    renderApp();
+    await findChip();
+    const dialog = () => screen.queryByRole('dialog', { name: 'Save hand' });
+    fireEvent.click(screen.getByRole('button', { name: 'Favorite' }));
+    await pasteLink('#s=' + scenarioEnc('100', '50'));
+    expect(dialog()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Favorite' }));
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Favorite' }));
+    await pasteLink('#s=' + scenarioEnc('9'));
+    await act(async () => finish({ ok: false, status: 409, json: async () => ({ error: 'History is full.' }) }));
+    expect(dialog()).toHaveTextContent('History is full.');
+  });
+
+  it('opens a second replay link pasted into the open replayer', async () => {
+    window.history.replaceState(null, '', '/replayer#r=' + encodeReplay(REPLAY_HAND));
+    renderApp();
+    expect(await screen.findByText('player_test01')).toBeInTheDocument();
+    const seats = REPLAY_HAND.setup.seats.map((seat, i) => ({ ...seat, name: ['cat', 'dan', 'eve'][i] }));
+    await pasteLink('#r=' + encodeReplay({ ...REPLAY_HAND, setup: { ...REPLAY_HAND.setup, seats } }));
+    expect(await screen.findByText('cat')).toBeInTheDocument();
+    expect(screen.queryByText('player_test01')).toBeNull();
+    expect(window.location.pathname + window.location.hash).toBe('/replayer');
+  });
+});
+
+describe('remembered seat names', () => {
+  const KEY = 'holdem_player_names_v1';
+  const own = ['Riley', 'Jordan', 'Sam', null, null, null, null, null, null];
+  const stored = () => JSON.parse(localStorage.getItem(KEY));
+  const names = () => [...document.querySelectorAll('.seat-name-btn')].slice(0, 3).map(el => el.textContent);
+  const rename = (seat, name) => {
+    fireEvent.click(document.querySelectorAll('.seat-name-btn')[seat]);
+    const input = document.querySelector('.seat-name-input');
+    fireEvent.change(input, { target: { value: name } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+  };
+  const link = playerNames => '#s=' + encodeScenario({ players: [P_AA, P_KK], board: [], playerNames, pot: '', callAmt: '' });
+  beforeEach(() => localStorage.setItem(KEY, JSON.stringify(own)));
+
+  it.each([['without names', []], ['with names', ['Cat', 'Dan']]])('survive a shared hand %s and return with Clear all', async (_, theirs) => {
+    window.location.hash = link(theirs);
+    renderApp();
+    await screen.findByText('Loaded shared scenario');
+    expect(names()).toEqual([theirs[0] || 'Player 1', theirs[1] || 'Player 2', 'Player 3']);
+    expect(stored()).toEqual(own);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(names()).toEqual(['Riley', 'Jordan', 'Sam']);
+    expect(stored()).toEqual(own);
+  });
+
+  it('survive a saved hand from history', async () => {
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/searches/h1': ok({}),
+      '/api/searches': ok({ searches: [histRow('h1', { name: 'one' })] }),
+    });
+    renderApp();
+    await openDrawer();
+    fireEvent.click(await screen.findByText('one'));
+    expect(names()).toEqual(['Hero', 'Villain', 'Player 3']);
+    expect(stored()).toEqual(own);
+  });
+
+  it('change only in the seat the user renames, and are forgotten with Clear all on the own table', async () => {
+    window.location.hash = link(['Cat', 'Dan']);
+    const shared = renderApp();
+    await screen.findByText('Loaded shared scenario');
+    rename(1, 'Max');
+    expect(names()).toEqual(['Cat', 'Max', 'Player 3']);
+    expect(stored().slice(0, 3)).toEqual(['Riley', 'Max', 'Sam']);
+    shared.unmount();
+    renderApp();
+    expect(names()).toEqual(['Riley', 'Max', 'Sam']);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(names()).toEqual(['Player 1', 'Player 2', 'Player 3']);
+    expect(localStorage.getItem(KEY)).toBeNull();
+    await screen.findByRole('button', { name: 'Sign in' });
+  });
+});
+
+describe('stored seat names', () => {
+  it.each(['{"0":"Ann"}', '5', 'true', '[{"a":1}]', JSON.stringify(Array(10).fill('Ann')), JSON.stringify(['x'.repeat(101)])])(
+    'ignores %s and opens the calculator', async stored => {
+      localStorage.setItem('holdem_player_names_v1', stored);
+      renderApp();
+      expect(await screen.findByText('Player 1')).toBeInTheDocument();
+    });
 });
 
 describe('release navigation and unsaved work', () => {
@@ -1026,6 +1711,43 @@ describe('release navigation and unsaved work', () => {
     expect(callsTo('/api/searches', 'POST')).toHaveLength(1);
   });
 
+  it.each([
+    ['/calculator', 'Pot (before bet)', '84'],
+    ['/solver', 'Pot size', '27'],
+    ['/replayer', 'Player 1 name', 'Kim'],
+  ])('puts the work on %s back when browser Back leaves Google or Stripe', async (path, field, value) => {
+    window.history.replaceState(null, '', path);
+    const beforeRedirect = renderApp();
+    await screen.findByRole('button', { name: 'Sign in' });
+    if (path === '/calculator') fireEvent.click(screen.getByRole('button', { name: 'Try sample hand' }));
+    fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    window.dispatchEvent(new Event('pokerlab:redirect'));
+    beforeRedirect.unmount();
+    const next = within(renderApp().container);
+    await waitFor(() => expect(next.getByLabelText(field)).toHaveDisplayValue(value));
+    expect(window.location.pathname).toBe(path);
+    expect(sessionStorage.getItem('pokerlab_redirect_v1')).toBeNull();
+  });
+
+  it('shows a shared link instead of an older draft', async () => {
+    sessionStorage.setItem('pokerlab_redirect_v1', JSON.stringify({ view: 'calc', accountId: null, scenario: scenarioEnc('84', '28'), at: Date.now() }));
+    window.location.hash = '#s=' + scenarioEnc('100', '50');
+    renderApp();
+    await screen.findByRole('button', { name: 'Sign in' });
+    expect(potInputs().pot).toHaveValue(100);
+    expect(sessionStorage.getItem('pokerlab_redirect_v1')).toBeNull();
+  });
+
+  it('drops the draft when the browser restores the page from memory', async () => {
+    renderApp();
+    await screen.findByRole('button', { name: 'Sign in' });
+    window.dispatchEvent(new Event('pokerlab:redirect'));
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false }));
+    expect(sessionStorage.getItem('pokerlab_redirect_v1')).toBeTruthy();
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    expect(sessionStorage.getItem('pokerlab_redirect_v1')).toBeNull();
+  });
+
   it('does not save an empty favorite or duplicate one if the tab is hidden during the request', async () => {
     let finish;
     const pending = new Promise(resolve => { finish = resolve; });
@@ -1050,6 +1772,84 @@ describe('release navigation and unsaved work', () => {
     expect(screen.getByRole('button', { name: 'Favorited' })).toBeDisabled();
     expect(callsTo('/api/searches', 'POST')).toHaveLength(1);
   });
+
+  it('closes the Favorite dialog on a page change unless a save is still running', async () => {
+    let finish;
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/searches': (_, options) => options.method === 'POST' ? new Promise(resolve => { finish = resolve; }) : ok({ searches: [] }),
+    });
+    renderApp();
+    await findChip();
+    const goTo = path => act(() => {
+      window.history.replaceState(null, '', path);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Try sample hand' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Favorite' }));
+    goTo('/library');
+    goTo('/calculator');
+    expect(screen.queryByRole('dialog', { name: 'Save hand' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Favorite' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Save hand' })).getByRole('button', { name: 'Favorite' }));
+    goTo('/library');
+    await act(async () => finish({ ok: false, status: 409, json: async () => ({ error: 'History is full.' }) }));
+    goTo('/calculator');
+    expect(screen.getByRole('dialog', { name: 'Save hand' })).toHaveTextContent('History is full.');
+  });
+
+  it('closes the Favorite dialog on Escape, but not while it is saving', async () => {
+    let finish;
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/searches': (_, options) => options.method === 'POST' ? new Promise(resolve => { finish = resolve; }) : ok({ searches: [] }),
+    });
+    renderApp();
+    await findChip();
+    fireEvent.click(screen.getByRole('button', { name: 'Try sample hand' }));
+    const dialog = () => screen.queryByRole('dialog', { name: 'Save hand' });
+    fireEvent.click(screen.getByRole('button', { name: 'Favorite' }));
+    fireEvent.keyDown(dialog(), { key: 'Escape' });
+    expect(dialog()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Favorite' }));
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Favorite' }));
+    fireEvent.keyDown(dialog(), { key: 'Escape' });
+    expect(dialog()).toBeInTheDocument();
+    await act(async () => finish(ok({ search: { id: 'favorite' } })));
+    expect(dialog()).toBeNull();
+  });
+});
+
+it('keeps the range picker open when a drag that started inside ends on the backdrop', async () => {
+  renderApp();
+  fireEvent.click(screen.getByRole('button', { name: 'Deal cards to Player 1' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Range' }));
+  const backdrop = document.querySelector('.picker-overlay');
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'AA' }));
+  fireEvent.click(backdrop);
+  expect(screen.getByText(/^6 combos/)).toBeInTheDocument();
+  fireEvent.pointerDown(backdrop);
+  fireEvent.click(backdrop);
+  expect(screen.queryByRole('dialog', { name: 'Player 1' })).toBeNull();
+  await screen.findByRole('button', { name: 'Sign in' });
+});
+
+it('keeps the painted range while the Hand tab is open, until the picker closes', async () => {
+  renderApp();
+  const open = () => fireEvent.click(screen.getByRole('button', { name: 'Deal cards to Player 1' }));
+  const tab = name => fireEvent.click(screen.getByText(name, { selector: 'button' }));
+  open();
+  tab('Range');
+  fireEvent.mouseDown(screen.getByRole('button', { name: 'AA' }));
+  tab('Hand');
+  tab('Range');
+  expect(screen.getByText(/^6 combos/)).toBeInTheDocument();
+  tab('Cancel');
+  open();
+  tab('Range');
+  expect(screen.getByText(/^0 combos/)).toBeInTheDocument();
+  await screen.findByRole('button', { name: 'Sign in' });
 });
 
 it('labels all four suits in the calculator hand picker and asks for a second player', async () => {
@@ -1057,6 +1857,8 @@ it('labels all four suits in the calculator hand picker and asks for a second pl
   fireEvent.click(screen.getByRole('button', { name: 'Deal cards to Player 1' }));
   const picker = within(screen.getByRole('dialog', { name: 'Player 1' }));
   expect(picker.getAllByRole('button', { name: /^A of / })).toHaveLength(4);
+  expect(picker.getByRole('button', { name: 'Hand' })).toHaveAttribute('aria-pressed', 'true');
+  expect(picker.getByRole('button', { name: 'Range' })).toHaveAttribute('aria-pressed', 'false');
   const ace = picker.getByRole('button', { name: 'A of spades' });
   fireEvent.click(ace);
   expect(ace).toHaveAttribute('aria-pressed', 'true');

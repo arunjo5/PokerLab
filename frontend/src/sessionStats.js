@@ -1,7 +1,7 @@
 // hero stats from imported replays. per-hand records are stored on the replay
 // (replay.stats) so the stats page only ever aggregates small objects.
 import { ReplayEngine } from './replayerEngine.js';
-import { dealtIn, dealtCount, formatForCount } from './handFormat.js';
+import { CURRENCIES, cutName, dealtIn, dealtCount, formatForCount } from './handFormat.js';
 import { playedTime } from './historyDates.js';
 
 export const STATS_VERSION = 3;
@@ -48,7 +48,7 @@ export function riverActions(replay, hero) {
   const seats = (replay.setup && replay.setup.seats) || [];
   // This compact legacy breakdown only has display names. If two active
   // players share one, let the ID-based profile view handle attribution.
-  const names = seats.map(s => dealtIn(s) && typeof s.name === 'string' ? s.name.trim().slice(0, 40) : '');
+  const names = seats.map(s => dealtIn(s) && !s.away && typeof s.name === 'string' ? cutName(s.name.trim(), 40) : '');
   const rec = (i) => {
     const name = names[i];
     if (i === hero || !name || names.indexOf(name) !== names.lastIndexOf(name) ||
@@ -140,7 +140,7 @@ export function analyzeHand(replay, heroSeat) {
         const raised = a.type === 'raise' || a.type === 'bet';
         // The first raise can be a shove. A side pot must still be possible
         // to count this as a 3-bet opportunity. Preflop has no deal frames.
-        if (raisesBefore === 1 && !pfr && !tbOpp) {
+        if (raisesBefore === 1 && !pfr && !tbOpp && !setup.seats[hero].away) {
           if (threeBetOpportunity(frames[index], hero)) { tbOpp = true; tb = raised; }
         }
         if (raised) pfr = true;
@@ -155,7 +155,7 @@ export function analyzeHand(replay, heroSeat) {
   const flop = board.length >= 3 && (foldStreet == null || foldStreet >= 1);
   const sd = board.length >= 5 && live >= 2 && !last.folded[hero];
   const won = (replay.won && Number(replay.won[hero])) || 0;
-  const net = won - (last.committed[hero] || 0);
+  const net = won + (replay.bounty?.[hero] || 0) + (Number(replay.cashOut?.[hero]) || 0) - (last.committed[hero] || 0);
 
   return {
     v: STATS_VERSION,
@@ -178,13 +178,26 @@ export function analyzeHand(replay, heroSeat) {
 const pct = (n, d) => (d > 0 ? (100 * n) / d : null);
 const bb100 = (netBb, hands) => (hands > 0 ? (netBb / hands) * 100 : null);
 
+// Bomb pots and other games are saved without an insight. Their result
+// counts, their play doesn't.
+export const moneyOnly = row => row.insight === null;
+export const moneyNote = n => n.toLocaleString('en-US') + (n === 1 ? ' hand counts' : ' hands count') +
+  ' toward the net result only. Bomb pots, All-In or Fold, Omaha, other games and hands dealt while you were away are left out of the playing stats.';
+
+// Everyone folded to this player's blind. Trackers leave these hands out of
+// VPIP and PFR. A row without the flop flag stays in.
+export const isWalk = s => !s.vpip && s.flop === false && !s.unsettled &&
+  (s.net > 0 || (s.net === 0 && s.pos === 'BB'));
+
 function bucket() {
-  return { hands: 0, bbHands: 0, net: 0, netBb: 0, vpip: 0, pfr: 0, tbOpp: 0, tb: 0, flop: 0, sd: 0, wsd: 0, agg: 0, calls: 0 };
+  return { hands: 0, extra: 0, acted: 0, bbHands: 0, net: 0, netBb: 0, vpip: 0, pfr: 0, tbOpp: 0, tb: 0, flop: 0, sd: 0, wsd: 0, agg: 0, calls: 0 };
 }
-function add(b, s) {
-  b.hands++;
+function add(b, s, extra) {
   if (s.unsettled) b.unsettled = true;
   b.net += s.net;
+  if (extra) { b.extra++; return; }
+  b.hands++;
+  if (!isWalk(s)) b.acted++;
   if (!s.unsettled && s.bb > 0) { b.netBb += s.net / s.bb; b.bbHands++; }
   if (s.vpip) b.vpip++;
   if (s.pfr) b.pfr++;
@@ -199,44 +212,54 @@ function add(b, s) {
 function finish(b) {
   return {
     hands: b.hands,
+    extra: b.extra,
+    played: b.hands + b.extra,
     net: b.unsettled ? null : b.net,
     bb100: b.unsettled ? null : bb100(b.netBb, b.bbHands),
-    vpip: pct(b.vpip, b.hands),
-    pfr: pct(b.pfr, b.hands),
+    vpip: pct(b.vpip, b.acted),
+    pfr: pct(b.pfr, b.acted),
     threeBet: pct(b.tb, b.tbOpp),
     wtsd: pct(b.sd, b.flop),
     wsd: b.unsettled ? null : pct(b.wsd, b.sd),
     af: b.calls > 0 ? b.agg / b.calls : (b.agg > 0 ? Infinity : null),
     // raw counts so the page can say "3 of 12 opportunities"
-    counts: { vpip: b.vpip, pfr: b.pfr, tb: b.tb, tbOpp: b.tbOpp, flop: b.flop, sd: b.sd, wsd: b.wsd, agg: b.agg, calls: b.calls, bbHands: b.bbHands },
+    counts: { acted: b.acted, vpip: b.vpip, pfr: b.pfr, tb: b.tb, tbOpp: b.tbOpp, flop: b.flop, sd: b.sd, wsd: b.wsd, agg: b.agg, calls: b.calls, bbHands: b.bbHands },
   };
 }
 
-// Retain grouped legacy imports even when we only know the upload day.
+// Old imports have no session. Group them by upload day, like sessionKey in backend/src/lib/sessionSql.ts.
 export function sessionKey(item) {
-  return item.session?.id || 'day:' + String(playedTime(item) || item.createdAt || '').slice(0, 10);
+  return item.session?.id || 'day:' + String(item.createdAt || '').slice(0, 10);
 }
 
 // drop PokerNow's generated export names; keep anything a person would have typed
 export function cleanSessionLabel(label) {
   if (!label) return null;
-  const s = String(label)
+  const name = String(label)
     .replace(/\.(json|csv|txt)$/i, '')
     .replace(/^poker[_ -]?now[_ -]?(log|hand[_ -]?history)?[_ -]*/i, '')
-    .replace(/[_-]+/g, ' ')
     .trim();
-  if (!s || /^(?:hands game )?pgl/i.test(s) || /^[A-Za-z0-9]{12,}$/.test(s)) return null;
-  return s;
+  const s = name.replace(/[_-]+/g, ' ').trim();
+  // A game ID has about 25 characters, with digits among them.
+  if (!s || /^(?:hands game )?pgl/i.test(s) || /^(?=.*\d)[A-Za-z0-9]{20,}$/.test(s)) return null;
+  // PokerStars file names have spaces, and stakes such as $0.05-$0.10
+  return name.includes(' ') ? name : s;
 }
 
-const DATE_TIME = { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' };
+const DATE = { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' };
+const DATE_TIME = { ...DATE, hour: 'numeric', minute: '2-digit', timeZoneName: 'short' };
+// Older releases stored the suggested name without its time zone.
+export const withZone = name => /^[A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d\d\s[AP]M$/.test(name) ? name + ' UTC' : name;
 export function sessionName(session, fallbackAt) {
-  if (session?.complete != null && !session.legacy && session.label) return session.label;
+  if (session?.complete != null && !session.legacy && session.label) return withZone(session.label);
   const label = cleanSessionLabel(session && session.label);
-  if (label) return label;
+  if (label) return withZone(label);
   const d = new Date((session && session.at) || fallbackAt || NaN);
   return Number.isNaN(d.getTime()) ? 'Session' : d.toLocaleString('en-US', DATE_TIME);
 }
+
+// A session without a typed name is named by its start. Lists need not repeat that day.
+export const dateInName = (name, at) => !!at && name.includes(new Date(at).toLocaleDateString('en-US', DATE));
 
 // "PokerNow #12" was the import default; anything else is the user's own name
 export function handLabel(name) {
@@ -249,22 +272,24 @@ export function handLabel(name) {
 // Separate units before ranking results, computing rates or drawing a chart.
 function unitOf(stats) {
   if (!stats.cents) return 'chips';
-  return ['€', '£', '¥'].includes(stats.currency) ? stats.currency : '$';
+  return CURRENCIES.includes(stats.currency) ? stats.currency : '$';
 }
 export function resultUnits(items) {
   const units = new Set();
   for (const { stats } of items) if (stats) units.add(unitOf(stats));
-  return ['$', '€', '£', '¥', 'chips'].filter(unit => units.has(unit));
+  return ['$', ...CURRENCIES, 'chips'].filter(unit => units.has(unit));
 }
 
 // running total in hand order, for the chart
 export function cumulativeNet(items, unit = resultUnits(items)[0]) {
   const rows = items
     .filter(it => it.stats && !it.stats.unsettled && unitOf(it.stats) === unit)
-    .map(it => ({ ...it, playedAt: playedTime(it) }))
+    .map(it => ({ ...it, playedAt: playedTime(it), number: Number(/#(\d+)$/.exec(it.name)?.[1]) || 0 }))
+    // hands of one report share the import time, so their numbers settle a tie
     .sort((a, b) => Number(!a.playedAt) - Number(!b.playedAt) ||
       String(a.playedAt || '').localeCompare(String(b.playedAt || '')) ||
-      String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || String(a.id).localeCompare(String(b.id)));
+      String(a.createdAt || '').localeCompare(String(b.createdAt || '')) ||
+      a.number - b.number || String(a.id).localeCompare(String(b.id)));
   let run = 0;
   return rows.map((it, i) => {
     run += it.stats.net;
@@ -283,18 +308,19 @@ export function aggregate(items, unit = resultUnits(items)[0]) {
   for (const it of items) {
     const s = it.stats;
     if (!s || unitOf(s) !== unit) continue;
-    add(all, s);
-    const pos = s.pos || '?';
-    if (!byPos.has(pos)) byPos.set(pos, bucket());
-    add(byPos.get(pos), s);
+    const extra = moneyOnly(it);
+    add(all, s, extra);
+    const pos = extra ? null : s.pos || '?';
+    if (pos && !byPos.has(pos)) byPos.set(pos, bucket());
+    if (pos) add(byPos.get(pos), s);
     const key = sessionKey(it);
     const playedAt = playedTime(it);
     if (!bySession.has(key)) {
-      bySession.set(key, { key, label: it.session?.label || null, ...(it.insight && { complete: true }), at: playedAt, added: it.createdAt, b: bucket() });
+      bySession.set(key, { key, label: it.session?.label || null, ...(it.insight !== undefined && { complete: true }), at: playedAt, added: it.createdAt, b: bucket() });
     }
     const group = bySession.get(key);
     if (playedAt && (!group.at || playedAt < group.at)) group.at = playedAt;
-    add(group.b, s);
+    add(group.b, s, extra);
     scored.push({ ...(it.archived && { archived: true }), id: it.id, name: it.name || null, net: s.net, pot: s.pot, pos, bb: s.bb, playedAt, createdAt: it.createdAt || null, session: it.session || null });
   }
   const won = scored.filter(h => h.net > 0).sort((a, b) => b.net - a.net).slice(0, 5);
@@ -314,3 +340,6 @@ export function sessionLabel(fileName) {
   const base = String(fileName || '').replace(/\.(json|csv|txt)$/i, '').trim();
   return base || null;
 }
+
+// The API takes 100 characters, without control characters or half an emoji.
+export const fitLabel = s => s.replace(/\p{Cc}+/gu, ' ').trim().slice(0, 100).replace(/\p{Cs}/gu, '');

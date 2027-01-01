@@ -4,6 +4,9 @@ import { defaults, modes, finishPayload, allowed, combinedBank, estimatedRates,
   recordAnswer, reasonFor, accuracy, answerLabel } from './training.js';
 import { exercise, makeSet, loadExercise, personalSet, grade } from './trainingDrills.js';
 import { screenSession } from './reviewSession.js';
+import { solve } from './solverEngine.js';
+import { personalDrill } from './trainingPersonal.js';
+import { trainingResult, trainingSolve } from './trainingSolve.js';
 import { exampleReplay } from './playgroundExample.js';
 
 const when = Date.parse('2026-12-17T12:00:00Z');
@@ -20,8 +23,9 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('training reports', () => {
   it('uses first attempts, groups by seat and street and separates strategies and solver EV from math', () => {
+    const other = { grade: { correct: null, matched: false } };
     const rows = [sample('equity'), sample('odds', { grade: { correct: false } }),
-      sample('river', { loss: 1.2567 }), sample('exploit', { loss: .499 })];
+      sample('river', { ...other, loss: 1.2567 }), sample('exploit', { ...other, loss: .499 })];
     const { body } = submit('mistakes', rows);
     expect(validOperation(body)).toBe(true);
     expect(body.summary).toMatchObject({ count: 4, correct: 1, graded: 2, ms: 6000, solved: 2, evLoss: 1.7557 });
@@ -64,6 +68,76 @@ describe('training reports', () => {
     expect(Date.parse(later.due)).toBe(when + 4 * day);
     expect(combinedBank([spot], [later])).toEqual([later]);
     expect(revisit({ ...clean, timeout: true }, later, when + 5 * day).stage).toBe(0);
+  });
+
+  it('never files or counts a solver gap for the recommended answer', () => {
+    const right = sample('river', { loss: 1.2567 });
+    const { body } = submit('river', [right]);
+    expect(body.changes).toEqual([]);
+    expect(body.summary).toMatchObject({ solved: 1, evLoss: 0 });
+    const other = right.drill.options.find(option => option.value !== right.answer.value);
+    const missed = { ...right, grade: grade(right.drill, { ...other, size: right.drill.sizing?.min }) };
+    const filed = submit('river', [missed]).body.changes[0].item;
+    expect(filed).toMatchObject({ reason: 'ev', stage: 0 });
+    const review = submit('mistakes', [right], [filed]).body;
+    expect(review.summary.reviews).toEqual({ recurring: 0, resolved: 1 });
+    expect(review.changes[0].item.stage).toBe(1);
+  });
+
+  it('does not file or count folding a bluff catcher to a big river bet, as the session score does', () => {
+    const cards = str => str.match(/../g).map(([v, s]) => ({ v, s }));
+    const act = (street, seat, type, amount) => ({ street, seat, type, amount });
+    const fold = (key, bet) => {
+      const [row] = screenSession([{ id: 'r1', replay: { hero: 0, board: cards('KsTd4c7h2s'),
+        setup: { sb: 1, bb: 2, seats: ['BTN', 'SB', 'BB'].map((pos, i) => ({ pos, stack: 200, cards: i ? null : cards(key) })) },
+        actions: [act(0, 0, 'raise', 5), act(0, 1, 'fold'), act(0, 2, 'call'), act(1, 2, 'check'), act(1, 0, 'bet', 8), act(1, 2, 'call'),
+          act(2, 2, 'check'), act(2, 0, 'check'), act(3, 2, 'bet', bet), act(3, 0, 'fold')] } }]).hands;
+      const [entry] = personalSet([{ ...row, best: row.decisions.at(-1) }], true);
+      const drill = personalDrill(row, row.decisions.at(-1).frame), answer = { value: 'fold' };
+      const { job } = trainingSolve(drill, answer);
+      const { loss } = trainingResult(solve(job.board, job.oopKeys, job.ipKeys, job.spot, job.opts));
+      expect(loss).toBeGreaterThan(1);
+      const { body } = submit('personal', [{ entry, drill, answer, grade: grade(drill, answer), ms: 900, loss }]);
+      return [body.changes.map(c => c.item.reason), body.summary.evLoss > 0];
+    };
+    // Bets of the pot and of three quarters, rounded down. Then top pair, and half the pot.
+    expect(fold('8h8d', 27)).toEqual([[], false]);
+    expect(fold('8h8d', 20)).toEqual([[], false]);
+    expect(fold('AhKh', 27)).toEqual([['ev'], true]);
+    expect(fold('8h8d', 14)).toEqual([['ev'], true]);
+    // Above the pot only a hand that beats the stronger third of the range has to call.
+    expect(fold('KhQh', 27)).toEqual([['ev'], true]);
+    expect(fold('KhQh', 40)).toEqual([[], false]);
+    expect(fold('AhKh', 40)).toEqual([['ev'], true]);
+  });
+
+  it('moves a spot saved for its EV gap on only with a new estimate or the recommended answer', () => {
+    const answered = sample('river', { grade: { correct: null, matched: false } });
+    const review = (stage, fields, pro = true) => {
+      const spot = { key: answered.entry.key, reason: 'ev', stage };
+      const { body } = finishPayload({ mode: 'mistakes', id: 'set-1', records: [{ ...answered, ...fields }] }, [spot], when, pro);
+      const { item } = body.changes[0];
+      return [item.stage, (Date.parse(item.due) - when) / day, body.summary.reviews.resolved];
+    };
+    for (const loss of [undefined, null]) {
+      expect(review(0, { loss })).toEqual([0, 1, 0]);
+      expect(review(3, { loss })).toEqual([3, 7, 0]);
+      expect(review(0, { loss }, false)).toEqual([1, 1, 0]);
+      expect(review(0, { loss, grade: { correct: null, matched: true } })).toEqual([1, 1, 1]);
+    }
+    expect(review(0, { loss: .1 })).toEqual([1, 1, 1]);
+    expect(review(0, { loss: 4 })).toEqual([0, 0, 0]);
+  });
+
+  it('reviews a spot from a page of the bank that is no longer loaded', () => {
+    const record = sample('odds');
+    record.entry = { ...record.entry, reason: 'incorrect', stage: 0 };
+    const { body } = submit('mistakes', [record]);
+    expect(body.changes[0].item).toMatchObject({ stage: 1, due: new Date(when + day).toISOString() });
+    expect(body.summary.reviews).toEqual({ recurring: 0, resolved: 1 });
+    const missed = submit('mistakes', [{ ...record, grade: { correct: false } }]).body;
+    expect(missed.summary.reviews).toEqual({ recurring: 1, resolved: 0 });
+    expect(submit('mistakes', [record], [{ ...record.entry, stage: 3 }]).body.changes[0].item.stage).toBe(4);
   });
 
   it('reveals deferred feedback only after the last response', () => {

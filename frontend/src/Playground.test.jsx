@@ -56,7 +56,7 @@ describe('interactive playground', () => {
     const api = vi.fn();
     vi.stubGlobal('fetch', api);
     const view = render(<Playground />);
-    await screen.findByRole('button', { name: /^KK,/ }, { timeout: 3000 });
+    await screen.findByRole('button', { name: /^KK,/ });
     const gain = () => view.container.querySelector('.pg-pos').textContent;
     const initial = gain();
     fireEvent.click(button(/^KK,/));
@@ -66,7 +66,7 @@ describe('interactive playground', () => {
     fireEvent.change(screen.getByRole('slider', { name: 'Opponent fold rate' }), { target: { value: '15' } });
     expect(screen.getByText('75%')).toBeVisible();
     expect(button('Exploit')).toHaveAttribute('aria-pressed', 'true');
-    await waitFor(() => expect(gain()).not.toBe(initial), { timeout: 3000 });
+    await waitFor(() => expect(gain()).not.toBe(initial));
     expect(api).not.toHaveBeenCalled();
   });
   it('inspects a second session then opens its selected hand without account calls', () => {

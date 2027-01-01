@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { expandNotation } from './Pickers.jsx';
+import { POS_9MAX, presetOpens } from './openingRanges.js';
 
 const expand = (n) => [...expandNotation(n)];
 
@@ -87,5 +88,17 @@ describe('expandNotation malformed tokens', () => {
   it('passes a suitless non-pair through as garbage (documented quirk)', () => {
     // 'AK' has no suit char, so the missing third char concatenates as undefined
     expect(expand('AK')).toEqual(['AKundefined']);
+  });
+});
+
+describe('presetOpens', () => {
+  it('uses the chart for the players behind, and the nearest one beyond the charts', () => {
+    // [players behind, chart]: 8 is UTG at a full table, 1 the small blind
+    for (const [left, chart] of [[9, 0], [8, 0], [3, 5], [2, 6], [1, 7], [0, 7]]) {
+      const keys = expand(POS_9MAX[chart][1]);
+      for (const key of ['AA', '77', '44', 'A5s', 'K9s', 'K2s', 'Q3s', 'K7o', 'K4o', '72o']) {
+        expect([left, key, presetOpens(key, left)]).toEqual([left, key, keys.includes(key)]);
+      }
+    }
   });
 });

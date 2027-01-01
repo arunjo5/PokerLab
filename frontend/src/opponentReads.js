@@ -2,6 +2,7 @@ import { aggregateOpponents, OPP } from './sessionStats.js';
 import { cachedStatsHands, loadStatsHands } from './statsHands.js';
 import { directoryRequest, loadObservations } from './playerDirectory.js';
 import { archivedRivers } from './opponentProfiles.js';
+import { cutName } from './handFormat.js';
 
 // The same hand can be saved both as a replay and in the compact table
 // history. Count it once. Pre-linking imports have no reliable identity
@@ -10,24 +11,24 @@ export function riverReads(items, directory, archive) {
   const observed = new Set(archive.map(h => h.handKey));
   const labels = new Map();
   for (const p of directory) {
-    const name = p.name.slice(0, 40);
+    const name = cutName(p.name, 40);
     labels.set(name, (labels.get(name) || 0) + 1);
   }
   const list = archivedRivers(directory, archive).map(({key,name,...totals}) => {
-    const short = name.slice(0, 40);
-    const unique = labels.get(short) === 1 ? short : short.slice(0, 31) + ' · ' + key.slice(-6);
+    const short = cutName(name, 40);
+    const unique = labels.get(short) === 1 ? short : cutName(short, 31) + ' · ' + key.slice(-6);
     return {name: unique, ...totals};
   });
   const linked = new Map(list.map(p => [p.name,p]));
-  const extra = aggregateOpponents(items.filter(h => h.observationKey && !observed.has(h.observationKey)));
-  for (const p of extra) {
+  function add(p) {
     const prior = linked.get(p.name);
     if (prior) for (const k of Object.keys(OPP)) prior[k] += p[k];
     else { linked.set(p.name,p); list.push(p); }
   }
+  aggregateOpponents(items.filter(h => h.observationKey && !observed.has(h.observationKey))).forEach(add);
   for (const p of aggregateOpponents(items.filter(h => !h.observationKey))) {
-    if (linked.has(p.name) || labels.has(p.name)) p.name = p.name.slice(0, 29) + ' · unlinked';
-    list.push(p);
+    if (linked.has(p.name) || labels.has(p.name)) p.name = cutName(p.name, 29) + ' · unlinked';
+    add(p);
   }
   return list.sort((a,b) => b.hands - a.hands || a.name.localeCompare(b.name));
 }
@@ -75,7 +76,11 @@ export async function loadOpponentReads(account) {
   if (hit?.until > Date.now()) return hit.list;
   // An older server may have saved-hand stats but no identity endpoints.
   const signal = new AbortController().signal;
-  const directory = await directoryRequest(null,signal).catch(() => null);
+  // Any other failure would quietly leave out the table history.
+  const directory = await directoryRequest(null,signal).catch(e => {
+    if (e.status === 404) return null;
+    throw e;
+  });
   const archive = directory?.profiles.length ? await loadObservations(signal) : [];
   const list = opponentSamples(items, directory?.profiles || [], archive);
   if (directory) reads.set(items, { list, until: Date.now()+120000 });

@@ -1,6 +1,7 @@
 import { ConfirmDialog } from './ConfirmDialog.jsx';
 import React, { useState } from 'react';
 import { PlayingCard } from './Cards.jsx';
+import { fmt } from './solverEngine.js';
 
 // saved spots under the setup screen; clicking one reloads it and re-solves
 export function SavedSolvesPanel({ lib, onLoad }) {
@@ -22,10 +23,13 @@ export function SavedSolvesPanel({ lib, onLoad }) {
         “{pending.name}” will be permanently removed from your saved solves.
       </ConfirmDialog>}
       <div className="sv-section-label">
-        Saved solves <span className="sv-field-hint">{lib.solves.length} of {lib.limits ? lib.limits.solves : '—'}</span>
+        Saved solves {lib.solvesLoaded && <span className="sv-field-hint">{lib.solves.length} of {lib.limits ? lib.limits.solves : '—'}</span>}
       </div>
+      {lib.solvesError && <div className="sv-saved-empty" role="alert">
+        Couldn’t load your saved solves. <button type="button" className="link-btn" onClick={lib.refreshSolves}>Try again</button>
+      </div>}
       {lib.solves.length === 0 ? (
-        <div className="sv-saved-empty">{lib.solvesLoaded ? 'Solve a spot and hit Save solve to keep it here.' : 'Loading…'}</div>
+        !lib.solvesError && <div className="sv-saved-empty">{lib.solvesLoaded ? 'Solve a spot and hit Save solve to keep it here.' : 'Loading…'}</div>
       ) : (
         <div className="sv-saved-list">
           {lib.solves.map((s) => (
@@ -39,7 +43,7 @@ export function SavedSolvesPanel({ lib, onLoad }) {
                   {(s.config.board || []).filter(Boolean).map((c, i) => <PlayingCard key={i} card={c} size="sm" />)}
                 </div>
                 <div className="sv-saved-meta">
-                  {s.summary.oopCombos} vs {s.summary.ipCombos} combos · pot {s.config.spot.pot} bb · {s.summary.sizes}-size tree · {Number(s.summary.exploit).toFixed(2)}% pot
+                  {s.summary.oopCombos} vs {s.summary.ipCombos} combos · pot {fmt(s.config.spot.pot)} bb · {s.summary.sizes}-size tree · {Number(s.summary.exploit).toFixed(2)}% pot
                   {s.summary.villain && <span className="sv-saved-exploit"> · exploit vs {s.summary.villain.name}</span>}
                 </div>
               </button>
@@ -77,7 +81,7 @@ export function SaveSolveControl({ onSave, openPlans }) {
     const res = await onSave(n);
     setBusy(false);
     if (res.ok) { setMsg({ kind: 'ok', text: 'Saved' }); setOpen(false); setName(''); }
-    else setMsg({ kind: res.code === 'limit_reached' ? 'limit' : 'err', text: res.error || 'Could not save' });
+    else setMsg({ kind: res.code === 'limit_reached' ? 'limit' : 'err', text: res.error || 'Could not save', pro: res.plan === 'pro' });
   }
 
   return (
@@ -94,7 +98,8 @@ export function SaveSolveControl({ onSave, openPlans }) {
       {msg && (
         <span className={'range-save-msg ' + msg.kind} role={msg.kind === 'ok' ? 'status' : 'alert'}>
           {msg.text}
-          {msg.kind === 'limit' && <button type="button" className="link-btn" onClick={openPlans}>Upgrade to Pro</button>}
+          {msg.kind === 'limit' && (msg.pro ? '. Delete a saved solve to make space.' :
+            <button type="button" className="link-btn" onClick={openPlans}>Upgrade to Pro</button>)}
         </span>
       )}
     </div>

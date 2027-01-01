@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, within, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { SiteHeader } from './Site.jsx';
 import { SolverView } from './SolverView.jsx';
 
 class FakeWorker {
@@ -104,6 +105,16 @@ describe('runSolve', () => {
     expect(screen.queryByText('Spot configuration')).toBeNull();
   });
 
+  it('posts an edited size in its place, not in its old one', () => {
+    renderReady();
+    fireEvent.click(document.querySelector('.sv-size-val')); // 33%
+    const input = screen.getByLabelText('Bet size as a percentage of the pot');
+    fireEvent.change(input, { target: { value: '150' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.click(solveBtn());
+    expect(worker().posted[0].spot.betSizes.map((b) => b.pct)).toEqual([75, 125, 150]);
+  });
+
   it('restricts a hand side to both card orderings and leaves a range side null', () => {
     renderReady();
     fireEvent.click(solveBtn());
@@ -117,7 +128,7 @@ describe('solving stage', () => {
   it('shows combo counts, tree size, and 0% before any progress', () => {
     renderReady();
     fireEvent.click(solveBtn());
-    expect(document.querySelector('.sv-solving-sub').textContent).toBe('4 × 6 combos · 4-size tree · pot 20 bb');
+    expect(document.querySelector('.sv-solving-sub').textContent).toBe('1 × 3 combos · 4-size tree · pot 20 bb');
     expect(pctText()).toBe('0%');
   });
 
@@ -158,6 +169,35 @@ describe('done / error messages', () => {
     expect(screen.getByText('Spot configuration')).toBeInTheDocument();
     fireEvent.click(solveBtn());
     expect(document.querySelector('.sv-error-banner')).toBeNull();
+  });
+});
+
+describe('a worker that cannot load', () => {
+  const failed = (n) => act(() => FakeWorker.instances[n].onerror(new Event('error')));
+  const banner = () => document.querySelector('.sv-error-banner');
+
+  it('returns to setup with an error, and the next solve uses a new worker', () => {
+    renderReady();
+    fireEvent.click(solveBtn());
+    failed(0);
+    expect(screen.getByText('Spot configuration')).toBeInTheDocument();
+    expect(banner()).toHaveTextContent('could not load');
+    fireEvent.click(solveBtn());
+    expect(FakeWorker.instances).toHaveLength(2);
+    expect(FakeWorker.instances[1].posted).toHaveLength(1);
+    expect(banner()).toBeNull();
+    expect(screen.getByText(/Running CFR iterations/)).toBeInTheDocument();
+    failed(1);
+    expect(banner()).toHaveTextContent('could not load');
+    expect(FakeWorker.instances).toHaveLength(2); // no loop on a missing file
+  });
+
+  it('keeps the spot when the worker fails before the first solve', () => {
+    renderReady();
+    failed(0);
+    expect(banner()).toHaveTextContent('could not load');
+    fireEvent.click(solveBtn());
+    expect(FakeWorker.instances[1].posted[0]).toMatchObject({ board: BOARD, oopKeys: ['AKs'], ipKeys: ['AA'] });
   });
 });
 
@@ -230,7 +270,7 @@ describe('solving sub-line + error banner structure', () => {
     fireEvent.click(solveBtn());
     const spans = document.querySelectorAll('.sv-solving-sub span');
     expect(spans).toHaveLength(3);
-    expect(spans[0].textContent).toBe('4 × 6 combos');
+    expect(spans[0].textContent).toBe('1 × 3 combos');
     expect(spans[1].textContent).toBe('4-size tree');
     expect(spans[2].textContent).toBe('pot 20 bb');
   });
@@ -247,7 +287,8 @@ describe('solving sub-line + error banner structure', () => {
 
 it('restores a sample spot with edits and can cancel a solve from the shared layout', () => {
   const draftRef = { current: null };
-  const props = { header: <div>App navigation</div>, draftRef };
+  const Nav = () => <div>App navigation</div>;
+  const props = { header: <Nav/>, draftRef };
   const { unmount } = render(<SolverView {...props} />);
   fireEvent.click(screen.getByRole('button', { name: 'Try sample spot' }));
   expect(solveBtn()).toBeEnabled();
@@ -268,6 +309,24 @@ it('restores a sample spot with edits and can cancel a solve from the shared lay
   expect(solveBtn()).toBeEnabled();
 });
 
+it('Back in the site header returns to the spot before it leaves the solver', () => {
+  const onExit = vi.fn();
+  render(<SolverView onExit={onExit} header={<SiteHeader view="solver" navigate={() => {}} onBack={onExit}/>}/>);
+  const back = () => fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Try sample spot' }));
+  fireEvent.click(solveBtn());
+  back(); // cancels the solve
+  expect(worker().terminated).toBe(true);
+  fireEvent.click(solveBtn());
+  act(() => { FakeWorker.instances.at(-1).onmessage({ data: { type: 'done', jobId: 3, result: fixtureResult() } }); });
+  expect(screen.getByRole('button', { name: 'Edit spot' })).toBeInTheDocument();
+  back();
+  expect(onExit).not.toHaveBeenCalled();
+  expect(solveBtn()).toBeEnabled();
+  back();
+  expect(onExit).toHaveBeenCalledTimes(1);
+});
+
 it('prevents dealing a board card already assigned to a player', () => {
   render(<SolverView />);
   setOopHandAhKh();
@@ -284,7 +343,7 @@ it('disables solving a zero pot or an empty set of bet sizes', () => {
   expect(solveBtn()).toBeDisabled();
   fireEvent.change(pot, { target: { value: '25' } });
   expect(solveBtn()).toBeEnabled();
-  for (const remove of screen.getAllByRole('button', { name: 'Remove' })) fireEvent.click(remove);
+  for (const remove of screen.getAllByRole('button', { name: /^Remove/ })) fireEvent.click(remove);
   expect(solveBtn()).toBeDisabled();
   expect(screen.getByText('Choose at least one bet size.')).toBeInTheDocument();
 });

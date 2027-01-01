@@ -1,7 +1,10 @@
 import { ConfirmDialog } from './ConfirmDialog.jsx';
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { useLibrary } from './LibraryContext.jsx';
 import { PlayingCard, EmptyCardSlot, SuitGlyph, SUIT_RED, SUIT_NAME, Chevron } from './Cards.jsx';
+import { expandNotation, POS_6MAX, POS_9MAX, RIDX } from './openingRanges.js';
+
+export { expandNotation };
 
 export const SUIT_ORDER = ['s', 'h', 'c', 'd'];
 export const VALUE_ORDER = ['A','K','Q','J','T','9','8','7','6','5','4','3','2'];
@@ -21,17 +24,27 @@ export function PickerDialog({ label, onClose, children, className = 'picker', s
       onClose();
     }
     if (event.key !== 'Tab') return;
-    const controls = [...dialog.current.querySelectorAll('button, input, a[href], select, textarea, [tabindex]')]
-      .filter(el => !el.disabled && el.tabIndex >= 0);
-    const first = controls[0], last = controls.at(-1);
-    if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) {
+    const controls = [...dialog.current.querySelectorAll('button, input, a[href], select, textarea, summary, [tabindex]')]
+      .filter(el => !el.disabled && !el.hidden && el.tabIndex >= 0);
+    const first = controls[0], last = controls.at(-1), active = document.activeElement;
+    const outside = !dialog.current.contains(active);
+    if (event.shiftKey && (outside || active === first || active === dialog.current)) {
       event.preventDefault();
       last?.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
+    } else if (!event.shiftKey && (outside || active === last)) {
       event.preventDefault();
       first?.focus();
     }
   }
+  // Keys go to the page once the focused button is disabled or removed.
+  useEffect(() => {
+    const stray = event => {
+      const top = [...document.querySelectorAll('[aria-modal="true"]')].at(-1);
+      if (event.target === document.body && top === dialog.current) handleKey(event);
+    };
+    document.addEventListener('keydown', stray);
+    return () => document.removeEventListener('keydown', stray);
+  });
   return (
     <div ref={dialog} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1} onKeyDown={handleKey} className={className} style={style}>
       {children}
@@ -112,7 +125,6 @@ export function CardPicker({
 }
 
 export const RANK_ORDER = ['A','K','Q','J','T','9','8','7','6','5','4','3','2'];
-const RANK_VAL = {'A':14,'K':13,'Q':12,'J':11,'T':10,'9':9,'8':8,'7':7,'6':6,'5':5,'4':4,'3':3,'2':2};
 
 export function rangeKey(r, c) {
   const a = RANK_ORDER[r], b = RANK_ORDER[c];
@@ -121,30 +133,24 @@ export function rangeKey(r, c) {
   return b + a + 'o';
 }
 
+// grid row and column of a hand key; offsuit hands sit below the diagonal
+const cellOf = (key) => (key[2] === 'o' ? [RIDX[key[1]], RIDX[key[0]]] : [RIDX[key[0]], RIDX[key[1]]]);
+
 function comboCount(key) {
   if (key.length === 2) return 6;
   return key.endsWith('s') ? 4 : 12;
 }
 
-function buildHandRanking() {
-  const all = [];
-  for (let r = 0; r < 13; r++) for (let c = 0; c < 13; c++) all.push(rangeKey(r, c));
-  function score(key) {
-    const a = RANK_VAL[key[0]], b = RANK_VAL[key[1]];
-    if (a === b) return 200 + a * 6;
-    const high = Math.max(a, b), low = Math.min(a, b);
-    const gap = high - low;
-    let s = high * 4 + low * 2;
-    if (key[2] === 's') s += 20;
-    if (gap === 1) s += 8;
-    else if (gap === 2) s += 4;
-    else if (gap === 3) s += 2;
-    return s;
-  }
-  all.sort((a, b) => score(b) - score(a));
-  return all;
-}
-const HAND_RANKING = buildHandRanking();
+// strongest first, by all-in equity against three random hands
+const HAND_RANKING = (
+  'AA KK QQ JJ TT AKs 99 AQs AKo AJs KQs 88 ATs AQo KJs QJs KTs AJo KQo QTs A9s 77 ATo JTs KJo A8s K9s QJo A7s ' +
+  'KTo Q9s A5s 66 QTo A6s J9s A9o A4s T9s K8s JTo A3s K7s A8o Q8s K9o A2s J8s K6s 55 T8s A7o 98s Q9o K5s A5o ' +
+  'J9o Q7s T9o K4s A6o A4o K8o J7s Q6s T7s K3s 97s 87s A3o 44 Q5s K7o K2s Q8o Q4s J8o A2o T8o K6o J6s 76s 98o ' +
+  'T6s 86s Q3s 96s J5s K5o Q2s J4s 33 Q7o 65s K4o 75s J7o J3s T5s T7o 85s Q6o 87o 95s 97o K3o T4s J2s 54s Q5o ' +
+  '64s T3s K2o 22 74s Q4o T2s 84s 76o 94s J6o 86o T6o 53s 96o 93s Q3o J5o 63s 43s 92s Q2o 73s J4o 65o 83s 75o ' +
+  '52s 82s 85o T5o J3o 95o 42s 54o 62s T4o J2o 72s 64o 32s T3o 74o 84o T2o 94o 53o 93o 63o 43o 92o 73o 83o 52o ' +
+  '82o 42o 62o 72o 32o'
+).split(' ');
 
 function topRangeByPercent(pct) {
   if (pct <= 0) return [];
@@ -165,81 +171,44 @@ function combosFromKeys(keys) {
   return n;
 }
 
-// Expand standard range notation ("44+, A2s+, K9s+, T9s, ATo+, A4s-A5s") into hand keys.
-const RIDX = Object.fromEntries(RANK_ORDER.map((r, i) => [r, i])); // A=0 (best) … 2=12
-
-function expandToken(tok) {
-  tok = tok.trim();
-  if (!tok) return [];
-  if (tok.includes('-')) { // dash range, e.g. 55-99 or A4s-A5s
-    const [a, b] = tok.split('-').map(s => s.trim());
-    const out = [];
-    if (a.length === 2 && a[0] === a[1]) {
-      for (let i = Math.min(RIDX[a[0]], RIDX[b[0]]); i <= Math.max(RIDX[a[0]], RIDX[b[0]]); i++) out.push(RANK_ORDER[i] + RANK_ORDER[i]);
-    } else {
-      const hi = a[0], suit = a[2]; // same high card + suitedness, varying low card
-      for (let i = Math.min(RIDX[a[1]], RIDX[b[1]]); i <= Math.max(RIDX[a[1]], RIDX[b[1]]); i++) out.push(hi + RANK_ORDER[i] + suit);
-    }
-    return out;
-  }
-  const plus = tok.endsWith('+');
-  const core = plus ? tok.slice(0, -1) : tok;
-  if (core.length === 2 && core[0] === core[1]) { // pair
-    if (!plus) return [core];
-    const out = [];
-    for (let i = RIDX[core[0]]; i >= 0; i--) out.push(RANK_ORDER[i] + RANK_ORDER[i]);
-    return out;
-  }
-  const hi = core[0], lo = core[1], suit = core[2]; // suited / offsuit
-  if (!plus) return [hi + lo + suit];
-  const out = [];
-  for (let i = RIDX[lo]; i > RIDX[hi]; i--) out.push(hi + RANK_ORDER[i] + suit);
-  return out;
-}
-
-export function expandNotation(notation) {
-  const out = new Set();
-  for (const tok of notation.split(',')) for (const k of expandToken(tok)) out.add(k);
-  return [...out];
-}
-
-// Standard RFI (raise-first-in) opening ranges by position.
-const POS_6MAX = [
-  ['UTG',         '44+, A2s+, K9s+, Q9s+, J9s+, T9s, 98s, 87s, 76s, ATo+, KJo+'],
-  ['UTG+1',       '22+, A2s+, K8s+, Q9s+, J9s+, T9s, 98s, 87s, 76s, 65s, 54s, ATo+, KTo+, QJo, JTo'],
-  ['Cutoff',      '22+, A2s+, K6s+, Q8s+, J8s+, T8s+, 97s+, 86s+, 75s+, 65s, 54s, 43s, 32s, A8o+, A5o, KTo+, QTo+, JTo, T9o, 98o'],
-  ['Button',      '22+, A2s+, K2s+, Q4s+, J6s+, T6s+, 95s+, 85s+, 74s+, 63s+, 53s+, 43s, 32s, A2o+, K7o+, Q9o+, J9o+, T9o, 98o'],
-  ['Small Blind', '22+, A2s+, K2s+, Q3s+, J4s+, T4s+, 94s+, 84s+, 73s+, 63s+, 53s+, 43s, 32s, A2o+, K4o+, Q8o+, J9o+, T9o, 98o'],
-];
-const POS_9MAX = [
-  ['UTG',         '77+, ATs+, A5s, KTs+, QTs+, J9s+, T9s, 98s, AQo+'],
-  ['UTG+1',       '77+, ATs+, A5s, KTs+, QTs+, J9s+, T9s, 98s, AQo+'],
-  ['UTG+2',       '77+, A8s+, A4s-A5s, K9s+, Q9s+, J9s+, T9s, 98s, AJo+'],
-  ['Lojack',      '44+, A2s+, K9s+, Q9s+, J9s+, T9s, 98s, 87s, 76s, ATo+, KJo+'],
-  ['Hijack',      '22+, A2s+, K8s+, Q9s+, J9s+, T9s, 98s, 87s, 76s, 65s, 54s, ATo+, KTo+, QJo, JTo'],
-  ['Cutoff',      '22+, A2s+, K6s+, Q8s+, J8s+, T8s+, 97s+, 86s+, 75s+, 65s, 54s, 43s, 32s, A8o+, A5o, KTo+, QTo+, JTo, T9o, 98o'],
-  ['Button',      '22+, A2s+, K2s+, Q4s+, J6s+, T6s+, 95s+, 85s+, 74s+, 63s+, 53s+, 43s, 32s, A2o+, K7o+, Q9o+, J9o+, T9o, 98o'],
-  ['Small Blind', '22+, A2s+, K2s+, Q3s+, J4s+, T4s+, 94s+, 84s+, 73s+, 63s+, 53s+, 43s, 32s, A2o+, K4o+, Q8o+, J9o+, T9o, 98o'],
-];
-
 const PRESET_GROUPS = [
   { label: '6-max opening ranges', presets: POS_6MAX.map(([label, n]) => ({ label, keys: expandNotation(n) })) },
   { label: '9-max opening ranges', presets: POS_9MAX.map(([label, n]) => ({ label, keys: expandNotation(n) })) },
 ];
 
-// Themed preset dropdown (replaces the native <select> so it matches the app).
-function PresetMenu({ groups, onPick }) {
+// Escape closes the open menu first. Focus may be on the dialog itself, so listen on the document.
+function useMenu() {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
+  const trigger = useRef(null);
+  const close = useCallback(() => {
+    setOpen(false);
+    trigger.current?.focus({ preventScroll: true });
+  }, []);
   useEffect(() => {
     if (!open) return;
     const onDoc = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    const onKey = (e) => {
+      if (e.key !== 'Escape' || e.target.closest?.('dialog')) return;
+      e.preventDefault();
+      close();
+    };
     document.addEventListener('mousedown', onDoc);
-    return () => document.removeEventListener('mousedown', onDoc);
-  }, [open]);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('mousedown', onDoc);
+      document.removeEventListener('keydown', onKey, true);
+    };
+  }, [open, close]);
+  return { open, setOpen, close, ref, trigger };
+}
+
+// Themed preset dropdown (replaces the native <select> so it matches the app).
+function PresetMenu({ groups, onPick }) {
+  const { open, setOpen, close, ref, trigger } = useMenu();
   return (
     <div className="preset-menu-wrap" ref={ref}>
-      <button type="button" className="preset-trigger" onClick={() => setOpen(o => !o)}>
+      <button ref={trigger} type="button" className="preset-trigger" aria-expanded={open} onClick={() => setOpen(o => !o)}>
         Preset… <Chevron className="preset-caret" />
       </button>
       {open && (
@@ -248,7 +217,7 @@ function PresetMenu({ groups, onPick }) {
             <div key={g.label} className="preset-group">
               <div className="preset-group-label">{g.label}</div>
               {g.presets.map(p => (
-                <button type="button" key={p.label} className="preset-item" onClick={() => { onPick(p); setOpen(false); }}>
+                <button type="button" key={p.label} className="preset-item" onClick={() => { onPick(p); close(); }}>
                   {p.label}
                 </button>
               ))}
@@ -263,17 +232,10 @@ function PresetMenu({ groups, onPick }) {
 // saved ranges dropdown, next to the presets
 function MyRangesMenu({ lib, onPick }) {
   const [pending, setPending] = useState(null);
-  const [open, setOpen] = useState(false);
-  const ref = useRef(null);
-  useEffect(() => {
-    if (!open) return;
-    const onDoc = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
-    document.addEventListener('mousedown', onDoc);
-    return () => document.removeEventListener('mousedown', onDoc);
-  }, [open]);
+  const { open, setOpen, close, ref, trigger } = useMenu();
   return (
     <div className="preset-menu-wrap" ref={ref}>
-      <button type="button" className="preset-trigger" onClick={() => setOpen(o => !o)}>
+      <button ref={trigger} type="button" className="preset-trigger" aria-expanded={open} onClick={() => setOpen(o => !o)}>
         My ranges <Chevron className="preset-caret" />
       </button>
       {pending && <ConfirmDialog title="Delete saved range?" action="Delete range" onCancel={() => setPending(null)}
@@ -286,11 +248,14 @@ function MyRangesMenu({ lib, onPick }) {
       </ConfirmDialog>}
       {open && (
         <div className="preset-menu myranges-menu">
+          {lib.rangesError && <div className="myranges-empty" role="alert">
+            Couldn’t load your ranges. <button type="button" className="link-btn" onClick={lib.refreshRanges}>Try again</button>
+          </div>}
           {lib.ranges.length === 0 ? (
-            <div className="myranges-empty">{lib.rangesLoaded ? 'No saved ranges yet' : 'Loading…'}</div>
+            !lib.rangesError && <div className="myranges-empty">{lib.rangesLoaded ? 'No saved ranges yet' : 'Loading…'}</div>
           ) : lib.ranges.map(r => (
             <div key={r.id} className="myrange-row">
-              <button type="button" className="myrange-item" onClick={() => { onPick(r); setOpen(false); }}>
+              <button type="button" className="myrange-item" onClick={() => { onPick(r); close(); }}>
                 <span className="myrange-name">{r.name}</span>
                 <span className="myrange-count">{combosFromKeys(r.keys)} combos</span>
               </button>
@@ -303,8 +268,11 @@ function MyRangesMenu({ lib, onPick }) {
   );
 }
 
-export function RangePicker({ initial, onCancel, onSave }) {
-  const [keys, setKeys] = useState(() => new Set(initial || []));
+export function RangePicker({ initial, draftRef, onCancel, onSave }) {
+  const [keys, setKeys] = useState(() => new Set(draftRef?.current || initial || []));
+  // keeps the painted range while the Hand tab is open
+  useEffect(() => { if (draftRef) draftRef.current = [...keys]; }, [draftRef, keys]);
+  const [top, setTop] = useState(null); // slider position behind the current selection
   const drag = useRef(null);
   const [focusIndex, setFocusIndex] = useState(0);
   const grid = useRef(null);
@@ -346,14 +314,20 @@ export function RangePicker({ initial, onCancel, onSave }) {
     toggle(key, mode);
   }
 
+  // the browser reports about one position per frame, so fill the line from the last cell
   function paint(key) {
-    if (key && drag.current && drag.current.last !== key) {
-      drag.current.last = key;
-      toggle(key, drag.current.mode);
+    const stroke = drag.current;
+    if (!key || !stroke || stroke.last === key) return;
+    const [r, c] = cellOf(stroke.last), [r2, c2] = cellOf(key);
+    const steps = Math.max(Math.abs(r2 - r), Math.abs(c2 - c));
+    for (let i = 1; i <= steps; i++) {
+      toggle(rangeKey(r + Math.round((r2 - r) * i / steps), c + Math.round((c2 - c) * i / steps)), stroke.mode);
     }
+    stroke.last = key;
   }
 
   function moveFocus(event, index) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const step = { ArrowUp: -13, ArrowDown: 13, ArrowLeft: -1, ArrowRight: 1 }[event.key];
     if (!step) return;
     event.preventDefault();
@@ -375,16 +349,22 @@ export function RangePicker({ initial, onCancel, onSave }) {
   }
 
   function onSliderChange(value) {
-    const v = parseFloat(value);
-    setKeys(new Set(topRangeByPercent(v)));
+    const next = new Set(topRangeByPercent(parseFloat(value)));
+    setKeys(next);
+    setTop({ value, keys: next });
   }
 
   // account library: pick a saved range, or save this one
   const lib = useLibrary();
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState('');
-  const [saveMsg, setSaveMsg] = useState(null); // { kind: 'ok' | 'err' | 'limit', text }
+  const [saveMsg, setSaveMsg] = useState(null); // { kind: 'ok' | 'err' | 'limit', text, pro }
   const [saving, setSaving] = useState(false);
+  const saveButton = useRef(null);
+  function closeSave() {
+    setSaveOpen(false);
+    saveButton.current?.focus({ preventScroll: true });
+  }
   const { available: libAvailable, rangesLoaded, refreshRanges } = lib;
   useEffect(() => { if (libAvailable && !rangesLoaded) refreshRanges(); }, [libAvailable, rangesLoaded, refreshRanges]);
 
@@ -395,8 +375,8 @@ export function RangePicker({ initial, onCancel, onSave }) {
     setSaving(true);
     const res = await lib.saveRange(name, Array.from(keys));
     setSaving(false);
-    if (res.ok) { setSaveMsg({ kind: 'ok', text: `Saved “${name}”` }); setSaveOpen(false); setSaveName(''); }
-    else setSaveMsg({ kind: res.code === 'limit_reached' ? 'limit' : 'err', text: res.error || 'Could not save' });
+    if (res.ok) { setSaveMsg({ kind: 'ok', text: `Saved “${name}”` }); closeSave(); setSaveName(''); }
+    else setSaveMsg({ kind: res.code === 'limit_reached' ? 'limit' : 'err', text: res.error || 'Could not save', pro: res.plan === 'pro' });
   }
 
   return (
@@ -417,7 +397,7 @@ export function RangePicker({ initial, onCancel, onSave }) {
           min="0"
           max="100"
           step="0.5"
-          value={pct.toFixed(1)}
+          value={top?.keys === keys ? top.value : pct.toFixed(1)}
           onChange={e => onSliderChange(e.target.value)}
           className="range-slider"
         />
@@ -476,7 +456,8 @@ export function RangePicker({ initial, onCancel, onSave }) {
       {lib.available && (saveOpen || saveMsg) && (
         <div className="range-save-row">
           {saveOpen && (
-            <form className="range-save-form" onSubmit={saveToLibrary}>
+            <form className="range-save-form" onSubmit={saveToLibrary}
+              onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); setSaveMsg(null); closeSave(); } }}>
               <input
                 className="range-save-input"
                 value={saveName}
@@ -487,13 +468,14 @@ export function RangePicker({ initial, onCancel, onSave }) {
                 aria-label="Range name"
               />
               <button type="submit" className="btn btn-primary" disabled={!saveName.trim() || saving}>{saving ? 'Saving…' : 'Save'}</button>
-              <button type="button" className="btn btn-ghost" onClick={() => { setSaveOpen(false); setSaveMsg(null); }}>Cancel</button>
+              <button type="button" className="btn btn-ghost" onClick={() => { setSaveMsg(null); closeSave(); }}>Cancel</button>
             </form>
           )}
           {saveMsg && (
             <div className={'range-save-msg ' + saveMsg.kind} role={saveMsg.kind === 'ok' ? 'status' : 'alert'}>
               {saveMsg.text}
-              {saveMsg.kind === 'limit' && <button type="button" className="link-btn" onClick={lib.openPlans}>Upgrade to Pro</button>}
+              {saveMsg.kind === 'limit' && (saveMsg.pro ? '. Delete one in My ranges to make space.' :
+                <button type="button" className="link-btn" onClick={lib.openPlans}>Upgrade to Pro</button>)}
             </div>
           )}
         </div>
@@ -503,7 +485,7 @@ export function RangePicker({ initial, onCancel, onSave }) {
         <div className="picker-foot-left">
           <button className="btn btn-ghost" onClick={() => setKeys(new Set())}>Clear</button>
           {lib.available && (
-            <button className="btn btn-ghost" disabled={keys.size === 0} onClick={() => { setSaveMsg(null); setSaveOpen(o => !o); }}>
+            <button ref={saveButton} className="btn btn-ghost" disabled={keys.size === 0} onClick={() => { setSaveMsg(null); setSaveOpen(o => !o); }}>
               Save to My ranges
             </button>
           )}

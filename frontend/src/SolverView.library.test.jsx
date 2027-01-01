@@ -38,7 +38,7 @@ const callsTo = (substr, method) =>
     String(u).includes(substr) && (!method || ((o && o.method) || 'GET') === method));
 const bodyOf = (substr, method) => JSON.parse(callsTo(substr, method)[0][1].body);
 
-const USER = { name: 'Arun', email: 'a@b.c' };
+const USER = { name: 'user_test01', email: 'a@b.c' };
 const status = (over = {}) => ok({ plan: 'free', saveCap: 25, saved: 0, billingEnabled: true, ...over });
 
 const VALS = ['A', 'K', 'Q', 'J', 'T', '9', '8', '7', '6', '5', '4', '3', '2'];
@@ -91,6 +91,7 @@ const fixtureResult = () => ({
   nodeSolves: { oop_first: { byKey: {}, combos: [], count: 0 } },
   meta: { potBb: 20, evOOP: 10, evIP: 9.9, exploitPctPot: 0.42, iterations: 256, sizeCount: 4 },
   trace: [5, 3, 1, 0.4],
+  oopCount: 1, ipCount: 3,
 });
 
 const worker = () => FakeWorker.instances[0];
@@ -197,6 +198,41 @@ describe('loading a saved solve', () => {
     expect(worker().posted[0].spot.betSizes[0]).not.toBe(solve.config.spot.betSizes[0]);
   });
 
+  it('asks before a saved solve replaces a spot that is not saved', async () => {
+    renderSolver({ '/api/solves': ok({ solves: [savedSolve()] }) });
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    await setUpSpot();
+    fireEvent.change(screen.getByLabelText('Pot size'), { target: { value: '37' } });
+    const load = () => act(async () => { fireEvent.click(rows()[0].querySelector('.sv-saved-load')); });
+    await load();
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Replace this spot?' })).getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByLabelText('Pot size')).toHaveValue(37);
+    expect(worker().posted).toHaveLength(0);
+    await load();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open saved solve' })); });
+    expect(worker().posted[0].spot).toEqual(SPOT);
+    // nothing is lost by loading it once more
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel solve' }));
+    await load();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText(/Running CFR iterations/)).toBeInTheDocument();
+  });
+
+  it('gives two saved sizes with one id an id each', async () => {
+    const betSizes = [{ id: 'b50_3', pct: 50, on: true }, { id: 'b50_3', pct: 60, on: true }];
+    renderSolver({ '/api/solves': ok({ solves: [savedSolve({ config: { ...savedSolve().config, spot: { ...SPOT, betSizes } } })] }) });
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    await act(async () => { fireEvent.click(rows()[0].querySelector('.sv-saved-load')); });
+    await waitFor(() => expect(worker().posted).toHaveLength(1));
+    const posted = worker().posted[0].spot.betSizes;
+    expect(posted.map((b) => b.pct)).toEqual([50, 60]);
+    expect(posted[0].id).not.toBe(posted[1].id);
+    // the repaired spot still counts as saved
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel solve' }));
+    await act(async () => { fireEvent.click(rows()[0].querySelector('.sv-saved-load')); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('deleting a saved row drops it without loading anything', async () => {
     renderSolver({
       '/api/solves': (u, o) => (o.method === 'DELETE' ? ok({}) : ok({ solves: [savedSolve(), savedSolve({ id: 's2', name: 'Turn probe' })] })),
@@ -238,7 +274,7 @@ describe('saving a solve from the results screen', () => {
     expect(body.config.ipSide).toEqual(IP_RANGE);
     expect(body.config.spot).toMatchObject({ pot: 20, stack: 80, allIn: true });
     expect(body.summary).toEqual({
-      exploit: 0.42, evOOP: 10, evIP: 9.9, iterations: 256, sizes: 4, oopCombos: 4, ipCombos: 6,
+      exploit: 0.42, evOOP: 10, evIP: 9.9, iterations: 256, sizes: 4, oopCombos: 1, ipCombos: 3,
     });
     expect(screen.getByRole('status')).toHaveTextContent('Saved');
   });
@@ -258,7 +294,7 @@ describe('saving a solve from the results screen', () => {
   it('surfaces a limit refusal with the upgrade link', async () => {
     await toResults({
       '/api/solves': (u, o) => (o.method === 'POST'
-        ? fail(403, { error: 'Free accounts keep 3 saved solves.', code: 'limit_reached', cap: 3 })
+        ? fail(409, { error: 'Saved solve limit reached (10 on Free)', code: 'limit_reached', cap: 10, plan: 'free' })
         : ok({ solves: [] })),
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save solve' }));
@@ -266,7 +302,7 @@ describe('saving a solve from the results screen', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
     const msgEl = document.querySelector('.range-save-msg');
     expect(msgEl).toHaveClass('limit');
-    expect(msgEl.textContent).toContain('Free accounts keep 3 saved solves.');
+    expect(msgEl.textContent).toContain('Saved solve limit reached (10 on Free)');
     expect(within(msgEl).getByRole('button', { name: 'Upgrade to Pro' })).toBeInTheDocument();
   });
 });

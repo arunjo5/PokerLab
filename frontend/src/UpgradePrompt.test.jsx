@@ -24,7 +24,7 @@ describe('UpgradePrompt', () => {
 
   it('names the cap in the copy and quotes the annual price', () => {
     renderPrompt({ cap: 25 });
-    expect(within(dialog()).getByText(/Free accounts keep up to 25 hands/)).toHaveTextContent(/favorites kept first/);
+    expect(within(dialog()).getByText(/Free accounts keep up to 25 hands/)).toHaveTextContent(/Replays and favorites stay/);
     expect(within(dialog()).getByText('Pro is $36 a year ($3 a month). Cancel anytime.')).toBeInTheDocument();
   });
 
@@ -60,6 +60,13 @@ describe('UpgradePrompt', () => {
     expect(screen.getByRole('button', { name: 'Upgrade to Pro' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Not now' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Compare plans' })).toBeEnabled();
+  });
+
+  it('takes the focus and closes on Escape', () => {
+    const { props } = renderPrompt();
+    expect(dialog()).toHaveFocus();
+    fireEvent.keyDown(dialog(), { key: 'Escape' });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
   it('closes on a backdrop click but not on a click inside the modal', () => {

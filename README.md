@@ -61,7 +61,7 @@ Track your results and study up to three opponents for free. Pro adds session co
 
 ## Quick start guide
 
-With Node.js 20, [configure the backend](./backend/README.md#setup) and run each server in a separate terminal from the repository root.
+With Node.js 24 for the backend and 22 for the frontend, [configure the backend](./backend/README.md#setup) and run each server in a separate terminal from the repository root.
 
 ```bash
 # Frontend (Vite + React)

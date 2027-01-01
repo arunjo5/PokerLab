@@ -62,13 +62,31 @@ export function accuracy(row) {
   return row.graded ? Math.round(100 * row.correct / row.graded) + '%' : '—';
 }
 
+// The example ranges ignore the bet size. Against a big river bet a call must also beat the
+// stronger half of the range, which takes an EV of half the pot. A bet above the pot stands
+// for the stronger third, and that takes two thirds of the pot.
+export function onlyBeatsBluffs(ev, pot, call, chipsPerBb) {
+  const before = pot - call;
+  // PokerNow rounds a bet of three quarters of the pot down.
+  return call + 1 / chipsPerBb > .75 * before && ev < pot * (call > before ? 2 / 3 : 1 / 2);
+}
+
+// Folding such a hand is no mistake. The session score leaves these folds ungraded too.
+export function foldedBluffCatcher({ drill, answer, loss }) {
+  const { mode, call, eligiblePot, chipsPerBb } = drill;
+  return mode === 'personal' && answer?.value === 'fold' && onlyBeatsBluffs(loss, eligiblePot, call, chipsPerBb);
+}
+
+// The solver can disagree with an exercise's own baseline. Never count that against the player.
+const evGap = row => row.grade.matched || foldedBluffCatcher(row) ? 0 : row.loss;
+
 function scores(records) {
   const graded = records.filter(r => typeof r.grade.correct === 'boolean');
   const solved = records.filter(r => Number.isFinite(r.loss));
   return {
     count: records.length, graded: graded.length, correct: graded.filter(r => r.grade.correct).length,
     ms: records.reduce((sum, row) => sum + row.ms, 0),
-    solved: solved.length, evLoss: +solved.reduce((sum, row) => sum + row.loss, 0).toFixed(4),
+    solved: solved.length, evLoss: +solved.reduce((sum, row) => sum + evGap(row), 0).toFixed(4),
   };
 }
 
@@ -86,7 +104,7 @@ export const EV_THRESHOLD = .5;
 export const reasonLabels = { ev: 'EV gap', incorrect: 'Incorrect', unsure: 'Unsure', bookmark: 'Bookmarked' };
 export function reasonFor(row) {
   if (row.grade.correct === false) return 'incorrect';
-  if (row.loss >= EV_THRESHOLD) return 'ev';
+  if (evGap(row) >= EV_THRESHOLD) return 'ev';
   if (row.unsure || row.timeout) return 'unsure';
   if (row.bookmark) return 'bookmark';
   return null;
@@ -115,7 +133,7 @@ function reviewOutcomes(rows, previous) {
     // A clean ungraded comparison or an unavailable solve cannot establish
     // improvement. Only count the first clean review after a miss.
     else if (!reason && prior.stage === 0 &&
-      (prior.reason === 'incorrect' ? row.grade.correct === true : Number.isFinite(row.loss))) resolved++;
+      (prior.reason === 'incorrect' ? row.grade.correct === true : Number.isFinite(evGap(row)))) resolved++;
   }
   return { recurring, resolved };
 }
@@ -143,25 +161,30 @@ export function summarize(run, now, previous = new Map()) {
 }
 
 const intervals = [0, 1, 3, 7, 14, 30, 60, 90, 120, 180, 365];
-function schedule(row, previous, now) {
+function schedule(row, previous, now, pro) {
   const reason = reasonFor(row);
   if (!reason && !previous) return null;
-  const stage = reason ? 0 : Math.min(previous.stage + 1, intervals.length - 1);
+  // Only a new estimate or the baseline clears an EV gap. Otherwise repeat the step.
+  const open = pro && !reason && previous.reason === 'ev' && !Number.isFinite(evGap(row));
+  const stage = reason ? 0 : open ? previous.stage : Math.min(previous.stage + 1, intervals.length - 1);
+  const days = open ? Math.max(1, intervals[stage]) : intervals[stage];
   const { drill, entry } = row;
   const title = modeName(drill.mode) + ' · ' + titleCase(drill.street) + ' · ' + (drill.seats[drill.hero].pos || 'Hero');
   return {
     key: entry.key, mode: drill.mode, title,
-    reason: reason || previous.reason, due: new Date(now + intervals[stage] * 86400000).toISOString(), stage,
+    reason: reason || previous.reason, due: new Date(now + days * 86400000).toISOString(), stage,
     ref: entry.ref,
   };
 }
 
-export function finishPayload(run, bank, now = Date.now()) {
-  const old = new Map(bank.map(item => [item.key, item]));
+export function finishPayload(run, bank, now = Date.now(), pro = false) {
+  // A reviewed spot can be on a page of the bank that is not loaded.
+  const reviewed = run.records.map(row => row.entry).filter(entry => entry.reason);
+  const old = new Map([...reviewed, ...bank].map(item => [item.key, item]));
   const changes = new Map(), local = new Map();
   for (const row of run.records) {
     const { key } = row.entry;
-    const item = schedule(row, old.get(key), now);
+    const item = schedule(row, old.get(key), now, pro);
     if (!item) continue;
     if (row.entry.local) {
       local.set(key, { ...item, local: true, drill: row.drill });

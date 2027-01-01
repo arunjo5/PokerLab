@@ -17,13 +17,12 @@ beforeAll(() => {
 
 function renderResults(over = {}) {
   const onResolve = vi.fn(), onBackToSetup = vi.fn();
-  render(
-    <ResultsView spot={SPOT} board={BOARD}
-      oopSide={{ kind: 'range', keys: OOP_KEYS }} ipSide={{ kind: 'range', keys: IP_KEYS }}
-      oopKeys={OOP_KEYS} ipKeys={IP_KEYS}
+  const { unmount } = render(
+    <ResultsView spot={over.spot || SPOT} board={BOARD}
+      oopSide={over.oopSide || { kind: 'range', keys: OOP_KEYS }} ipSide={{ kind: 'range', keys: IP_KEYS }}
       result={over.result || result} onResolve={onResolve} onBackToSetup={onBackToSetup} />
   );
-  return { onResolve, onBackToSetup };
+  return { onResolve, onBackToSetup, unmount };
 }
 
 const grid = () => document.querySelector('.sv-grid');
@@ -49,12 +48,38 @@ describe('header readout', () => {
     expect(document.querySelector('.sv-spark polyline')).not.toBeNull();
   });
 
+  it('prints long fractions and tiny losses rounded', () => {
+    renderResults({
+      spot: { ...SPOT, pot: 20 / 3, stack: 290 / 3 },
+      result: { ...result, meta: { ...result.meta, evOOP: -0.003 } },
+    });
+    expect(document.querySelector('.sv-spot-line.dim').textContent).toBe('Pot 6.67 bb · 96.67 bb eff · 1-size tree');
+    expect(document.querySelector('.sv-stat-value').textContent).toBe('0.00');
+  });
+
+  it('counts the combos left on this board, like the detail panel', () => {
+    renderResults();
+    expect(document.querySelector('.sv-spot-line').textContent).toBe('OOP12 combosvsIP9 combos');
+    expect(detail().textContent).toContain('OOP · 12 combos in range');
+    fireEvent.click(tabs()[1]);
+    expect(detail().textContent).toContain('IP · 9 combos in range');
+  });
+
   it('Edit spot and Re-solve fire their callbacks', () => {
     const { onResolve, onBackToSetup } = renderResults();
     fireEvent.click(screen.getByRole('button', { name: 'Edit spot' }));
     expect(onBackToSetup).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Re-solve' }));
     expect(onResolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('says when a specific hand is solved as if the other player knew it', () => {
+    const { unmount } = renderResults({ oopSide: { kind: 'hand', cards: [c('A', 's'), c('A', 'h')] } });
+    const note = () => document.querySelector('.sv-caveat').textContent;
+    expect(note()).toContain('The specific hand is solved as if the other player knew it.');
+    unmount();
+    renderResults();
+    expect(note()).not.toContain('specific hand');
   });
 
   it('sparkline renders an empty svg for traces shorter than 2', () => {
@@ -157,12 +182,44 @@ describe('combo drill-in', () => {
     expect(within(detail()).getByText('Range summary')).toBeInTheDocument();
   });
 
+  it('prints the share of every action in each combo row', () => {
+    renderResults();
+    fireEvent.click(cellOf('AA'));
+    const node = result.nodes[0], combos = result.nodeSolves.oop_first.byKey.AA.combos;
+    const rows = Array.from(detail().querySelectorAll('.sv-combo-mix'));
+    expect(rows).toHaveLength(6);
+    rows.forEach((row, i) => {
+      const shown = node.actions.filter((a) => combos[i].weights[a.id] > 0.012);
+      expect(row.textContent).toBe(shown.map((a) => `${a.label} ${(combos[i].weights[a.id] * 100).toFixed(1)}%`).join(''));
+    });
+  });
+
   it('switching node clears the selection back to the range summary', () => {
     renderResults();
     fireEvent.click(cellOf('AA'));
     expect(within(detail()).getByText('6 combos')).toBeInTheDocument();
     fireEvent.click(tabs()[1]);
     expect(within(detail()).getByText('Range summary')).toBeInTheDocument();
+  });
+
+  it('the facing-bet summary weights each hand by how often it checks', () => {
+    renderResults();
+    const checks = new Map(result.nodeSolves.oop_first.combos.map((cm) => [cm.id, cm.weights.check]));
+    const s = result.nodeSolves.oop_vs_bet;
+    const reach = s.combos.reduce((sum, cm) => sum + checks.get(cm.id), 0);
+    fireEvent.click(tabs()[3]);
+    expect(within(detail()).getByText(`OOP · ${s.count} combos in range · ${Math.round(100 * reach / s.count)}% check`)).toBeInTheDocument();
+    const rows = detail().querySelectorAll('.sv-freq-row');
+    result.nodes[3].actions.forEach((a, i) => {
+      const mean = s.combos.reduce((sum, cm) => sum + checks.get(cm.id) * cm.weights[a.id], 0) / reach;
+      expect(rows[i].querySelector('.sv-freq-val').textContent).toBe((mean * 100).toFixed(1) + '%');
+    });
+  });
+
+  it('counts a single combo in the singular', () => {
+    const { oop_first } = result.nodeSolves;
+    renderResults({ result: { ...result, nodeSolves: { ...result.nodeSolves, oop_first: { ...oop_first, count: 1 } } } });
+    expect(within(detail()).getByText('OOP · 1 combo in range')).toBeInTheDocument();
   });
 
   it('range summary aggregates weights as count-weighted means', () => {
