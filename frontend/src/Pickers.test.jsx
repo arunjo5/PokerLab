@@ -1,9 +1,10 @@
 import { act, render, screen, fireEvent } from '@testing-library/react';
+import { useState } from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { CardPicker, RangePicker, rangeKey, expandNotation } from './Pickers.jsx';
+import { ModalDialog } from './ConfirmDialog.jsx';
+import { CardPicker, PickerDialog, RangePicker, rangeKey, expandNotation } from './Pickers.jsx';
 
 const comboCount = (k) => (k.length === 2 ? 6 : k.endsWith('s') ? 4 : 12);
-const PAIRS = Array.from({ length: 13 }, (_, i) => rangeKey(i, i));
 
 const cellEls = (container) => [...container.querySelectorAll('.rg-cell')];
 const cellFor = (container, key) => cellEls(container).find((el) => el.textContent === key);
@@ -116,6 +117,28 @@ describe('RangePicker', () => {
     expect(activeKeys(container).sort()).toEqual(['AA', 'KK']);
   });
 
+  it('a fast drag also paints the cells it jumps over', () => {
+    const { container } = renderRange([]);
+    fireEvent.mouseDown(cellFor(container, 'AA'));
+    enterCell(container, 'A2s');
+    expect(activeKeys(container)).toHaveLength(13);
+    enterCell(container, '22');
+    fireEvent.mouseUp(window);
+    expect(activeKeys(container)).toHaveLength(25);
+    fireEvent.mouseDown(cellFor(container, '22')); // erase the last column again
+    enterCell(container, 'A2s');
+    fireEvent.mouseUp(window);
+    expect(activeKeys(container)).toEqual(Array.from({ length: 12 }, (_, i) => rangeKey(0, i)));
+  });
+
+  it('a fast diagonal drag stays on the line', () => {
+    const { container } = renderRange([]);
+    fireEvent.mouseDown(cellFor(container, '32o'));
+    enterCell(container, 'AKo');
+    fireEvent.mouseUp(window);
+    expect(activeKeys(container)).toEqual(Array.from({ length: 12 }, (_, i) => rangeKey(i + 1, i)));
+  });
+
   it('drag starting on an active cell erases instead of painting', () => {
     const { container } = renderRange(['AA', 'KK', 'QQ']);
     fireEvent.mouseDown(cellFor(container, 'AA'));
@@ -159,14 +182,12 @@ describe('RangePicker', () => {
     expect(activeKeys(container).sort()).toEqual(['AA', 'KK', 'QQ']);
   });
 
-  it('ranks all pairs and AKs above AKo', () => {
+  it('ranks hands by strength, not every pair first', () => {
     const { container } = renderRange([]);
-    setSlider(container, '6');
-    const keys = activeKeys(container);
-    expect(keys).toHaveLength(14);
-    for (const p of PAIRS) expect(keys).toContain(p);
-    expect(keys).toContain('AKs');
-    expect(keys).not.toContain('AKo');
+    setSlider(container, '5');
+    expect(activeKeys(container).sort()).toEqual(expandNotation('88+, AJs+, KQs, AKo').sort());
+    setSlider(container, '10');
+    expect(activeKeys(container).sort()).toEqual(expandNotation('77+, A9s+, KTs+, QTs+, AJo+, KQo').sort());
   });
 
   it('larger top-% ranges contain smaller ones', () => {
@@ -192,6 +213,17 @@ describe('RangePicker', () => {
       // dropping the last-ranked key must fall below the target
       expect(Math.max(...keys.map(comboCount))).toBeGreaterThan(sum - target);
     }
+  });
+
+  it('leaves the slider where it was put until the range is edited another way', () => {
+    const { container } = renderRange([]);
+    const slider = container.querySelector('.range-slider');
+    for (const pct of ['5', '8', '20', '40']) {
+      setSlider(container, pct);
+      expect(slider.value).toBe(pct);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(Number(slider.value)).toBe(0);
   });
 
   it('preset menu lists both table sizes and closes on outside mousedown', () => {
@@ -345,4 +377,51 @@ it('exposes the range as keyboard-accessible pressed buttons with one tab stop',
   fireEvent.click(cell('KK'), { detail: 0 });
   expect(cell('KK')).toHaveAttribute('aria-pressed', 'true');
   expect(cellEls(container).filter(el => el.tabIndex === 0)).toEqual([cell('KK')]);
+});
+
+describe('PickerDialog keyboard', () => {
+  const onClose = vi.fn();
+  function Example({ covered }) {
+    const [created, create] = useState(false);
+    return <>
+      <button>Behind</button>
+      <PickerDialog label="Share" onClose={onClose}>
+        <button>Copy</button>
+        {!created && <button onClick={() => create(true)}>Create</button>}
+        <input type="file" hidden/>
+      </PickerDialog>
+      {covered && <ModalDialog title="On top" onCancel={() => {}}>Preview</ModalDialog>}
+    </>;
+  }
+  const press = (key, target = document.body) => fireEvent.keyDown(target, { key });
+
+  it('keeps working after the focused button is removed', () => {
+    onClose.mockClear();
+    render(<Example/>);
+    const create = screen.getByRole('button', { name: 'Create' });
+    create.focus();
+    fireEvent.click(create);
+    expect(document.body).toHaveFocus();
+    press('Tab');
+    expect(screen.getByRole('button', { name: 'Copy' })).toHaveFocus();
+    document.activeElement.blur();
+    press('Escape');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the hidden file input when Tab wraps around', () => {
+    render(<Example/>);
+    const create = screen.getByRole('button', { name: 'Create' });
+    create.focus();
+    press('Tab', create);
+    expect(screen.getByRole('button', { name: 'Copy' })).toHaveFocus();
+  });
+
+  it('leaves keys alone while another dialog is on top', () => {
+    onClose.mockClear();
+    render(<Example covered/>);
+    document.activeElement.blur();
+    press('Escape');
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

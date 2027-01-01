@@ -12,7 +12,10 @@ if (!url || !['localhost', '127.0.0.1'].includes(url.hostname) || url.pathname !
 export default defineConfig({
   testDir: './e2e',
   testMatch: '**/*.postgres.js',
-  use: { baseURL: 'http://127.0.0.1:5199', timezoneId: 'UTC', screenshot: 'only-on-failure' },
+  use: {
+    baseURL: 'http://127.0.0.1:5199', timezoneId: 'UTC',
+    trace: 'retain-on-failure', screenshot: 'only-on-failure',
+  },
   timeout: 90000,
   expect: { timeout: 10000 },
   webServer: [{

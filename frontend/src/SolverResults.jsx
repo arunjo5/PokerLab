@@ -5,7 +5,7 @@ import React, { useState, useEffect } from 'react';
 import { PlayingCard, CardChip } from './Cards.jsx';
 import { rangeKey } from './Pickers.jsx';
 import { SegBar, Legend } from './solverBits.jsx';
-import { actionColor, CAT_NAME, combosFromKeys } from './solverEngine.js';
+import { actionColor, CAT_NAME, fmt } from './solverEngine.js';
 
 function GridCell({ r, c, g, node, layout, focusAction, selected, onSelect }) {
   const key = rangeKey(r, c);
@@ -52,13 +52,13 @@ function StrategyGrid({ solve, node, layout, focusAction, selected, onSelect }) 
 function ComboDetail({ solve, node, selectedKey }) {
   if (!selectedKey || !solve.byKey[selectedKey]) {
     const agg = {}; let total = 0;
-    for (const k in solve.byKey) { const g = solve.byKey[k]; total += g.count; for (const aid in g.agg) agg[aid] = (agg[aid] || 0) + g.agg[aid] * g.count; }
+    for (const k in solve.byKey) { const g = solve.byKey[k]; total += g.reach; for (const aid in g.agg) agg[aid] = (agg[aid] || 0) + g.agg[aid] * g.reach; }
     for (const aid in agg) agg[aid] /= (total || 1);
     return (
       <div className="sv-detail">
         <div className="sv-detail-head">
           <div className="sv-detail-title">Range summary</div>
-          <div className="sv-detail-sub">{node.actor} · {solve.count} combos in range</div>
+          <div className="sv-detail-sub">{node.actor} · {solve.count} combo{solve.count === 1 ? '' : 's'} in range{node.id === 'oop_vs_bet' && ` · ${Math.round(100 * total / (solve.count || 1))}% check`}</div>
         </div>
         <div className="sv-detail-block">
           <div className="sv-block-label">Aggregate strategy</div>
@@ -103,6 +103,7 @@ function ComboDetail({ solve, node, selectedKey }) {
               <span className="sv-combo-cards"><CardChip card={c.cards[0]} /><CardChip card={c.cards[1]} /></span>
               <span className="sv-combo-cat">{CAT_NAME[c.cat]}</span>
               <span className="sv-combo-bar"><SegBar node={node} weights={c.weights} height={10} radius={2} /></span>
+              <span className="sv-combo-mix">{node.actions.filter((a) => c.weights[a.id] > 0.012).map((a) => <span key={a.id}>{a.label} <b>{(c.weights[a.id] * 100).toFixed(1)}%</b></span>)}</span>
             </div>
           ))}
         </div>
@@ -140,6 +141,9 @@ function Sparkline({ trace }) {
 const signed = (x, digits = 1) => { const v = Math.abs(x) < 0.05 ? 0 : x; return (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(digits); };
 const toneOf = (x) => (x >= 0.05 ? 'pos' : x <= -0.05 ? 'neg' : '');
 
+// no minus sign on a value that rounds to zero
+const evText = (x) => (Math.abs(x) < 0.005 ? 0 : x).toFixed(2);
+
 // "folds 70% (GTO 55% · 14 of 20)" for one locked tendency
 function lockText(verb, lock) {
   if (!lock) return `${verb} at GTO`;
@@ -157,7 +161,7 @@ function LockGlyph() {
   );
 }
 
-export function ResultsView({ spot, board, oopSide, ipSide, oopKeys, ipKeys, result, onResolve, onBackToSetup, onSaveSolve = null, openPlans, exploitName = null }) {
+export function ResultsView({ spot, board, oopSide, ipSide, result, onResolve, onBackToSetup, onSaveSolve = null, openPlans, exploitName = null, modelUnused = false, pro = false }) {
   const nodes = result.nodes;
   const meta = result.meta, trace = result.trace;
   const ex = result.exploit || null;
@@ -176,6 +180,13 @@ export function ResultsView({ spot, board, oopSide, ipSide, oopKeys, ipKeys, res
   const vsGto = ex ? pctPot(ex.ev.exploitVsGto - ex.ev.eq) : 0;
   const vsAdapt = ex ? pctPot(ex.ev.exploitVsBr - ex.ev.eq) : 0;
 
+  // An all-in cannot be raised. The raise rate is then the one for the next smaller bet.
+  const replies = ex && nodes.find((n) => n.id === (ex.villain === 'IP' ? 'ip_vs_bet' : 'oop_vs_bet'));
+  const smaller = !!ex?.locks.raise && !replies.actions.some((a) => a.kind === 'raise');
+
+  const known = oopSide?.kind === 'hand' || ipSide?.kind === 'hand'
+    ? ' The specific hand is solved as if the other player knew it. Put it in a range to keep it hidden.' : '';
+
   const focusDefault = (node.actions.find((a) => a.kind === 'bet') || node.actions.find((a) => a.kind === 'call') || node.actions[0]).id;
   const [focusAction, setFocusAction] = useState(focusDefault);
   useEffect(() => { setSelectedKey(null); }, [nodeId]);
@@ -188,14 +199,14 @@ export function ResultsView({ spot, board, oopSide, ipSide, oopKeys, ipKeys, res
           <div className="sv-spot-cards">{board.map((c, i) => c && <PlayingCard key={i} card={c} size="sm" />)}</div>
           <div className="sv-spot-meta">
             <div className="sv-spot-line">
-              <span className="sv-pos-badge oop">OOP</span>{oopSide && oopSide.kind === 'hand' ? 'hand' : combosFromKeys(oopKeys) + ' combos'}
+              <span className="sv-pos-badge oop">OOP</span>{oopSide && oopSide.kind === 'hand' ? 'hand' : result.oopCount + ' combos'}
               <span className="sv-spot-vs">vs</span>
-              <span className="sv-pos-badge ip">IP</span>{ipSide && ipSide.kind === 'hand' ? 'hand' : combosFromKeys(ipKeys) + ' combos'}
+              <span className="sv-pos-badge ip">IP</span>{ipSide && ipSide.kind === 'hand' ? 'hand' : result.ipCount + ' combos'}
             </div>
-            <div className="sv-spot-line dim">Pot {spot.pot} bb · {spot.stack} bb eff · {meta.sizeCount}-size tree</div>
+            <div className="sv-spot-line dim">Pot {fmt(spot.pot)} bb · {fmt(spot.stack)} bb eff · {meta.sizeCount}-size tree</div>
             {ex && (
               <div className="sv-model-line">
-                <strong>Villain {ex.villain}</strong>{exploitName ? ` · ${exploitName}` : ''} · {lockText('bets', ex.locks.bet)} · {lockText('folds', ex.locks.fold)} · {lockText('raises', ex.locks.raise)}
+                <strong>Villain {ex.villain}</strong>{exploitName ? ` · ${exploitName}` : ''} · {lockText('bets', ex.locks.bet)} · {lockText('folds', ex.locks.fold)} · {lockText(smaller ? 'raises smaller bets' : 'raises', ex.locks.raise)}
               </div>
             )}
           </div>
@@ -203,7 +214,7 @@ export function ResultsView({ spot, board, oopSide, ipSide, oopKeys, ipKeys, res
         <div className="sv-readout-stats">
           {ex ? (
             <>
-              <StatCard label={`EV · ${ex.hero}`} value={ex.ev.exploit.toFixed(2)} sub={`bb · GTO play ${ex.ev.gtoVsModel.toFixed(2)}`} />
+              <StatCard label={`EV · ${ex.hero}`} value={evText(ex.ev.exploit)} sub={`bb · GTO play ${evText(ex.ev.gtoVsModel)}`} />
               <div className="sv-stat sv-stat-exploit">
                 <div className="sv-stat-label">Exploit gain</div>
                 <div className={'sv-stat-value ' + (toneOf(gain) || 'accent')}>{signed(gain)}<span className="sv-stat-unit">% pot</span></div>
@@ -222,8 +233,8 @@ export function ResultsView({ spot, board, oopSide, ipSide, oopKeys, ipKeys, res
             </>
           ) : (
             <>
-          <StatCard label="EV · OOP" value={meta.evOOP.toFixed(2)} sub="bb" />
-          <StatCard label="EV · IP" value={meta.evIP.toFixed(2)} sub="bb" />
+          <StatCard label="EV · OOP" value={evText(meta.evOOP)} sub="bb" />
+          <StatCard label="EV · IP" value={evText(meta.evIP)} sub="bb" />
           <div className="sv-stat sv-stat-exploit">
             <div className="sv-stat-label">Exploitability</div>
             <div className="sv-stat-value accent">{meta.exploitPctPot.toFixed(2)}<span className="sv-stat-unit">% pot</span></div>
@@ -242,15 +253,23 @@ export function ResultsView({ spot, board, oopSide, ipSide, oopKeys, ipKeys, res
         </div>
       </div>
 
+      {modelUnused && (
+        <div className="sv-caveat" role="status">
+          <div>
+            <strong>This is the GTO solution.</strong> {pro ? 'The villain model was not used.' : 'Solving against the villain model in this spot needs Pro.'}{' '}
+            <button type="button" className="link-btn" onClick={pro ? onResolve : openPlans}>{pro ? 'Solve with the model' : 'See Pro'}</button>
+          </div>
+        </div>
+      )}
       <div className="sv-caveat">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
           <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" /><path d="M12 9v4M12 17h.01" />
         </svg>
         {/* keep in one div: bare text in a flex row splits into columns */}
         {ex ? (
-          <div>Your line is a pure best response to the villain model at their <strong>first river decision</strong>. Their later decisions stay at equilibrium, inside this {meta.sizeCount}-size bet tree.</div>
+          <div>Your line is a pure best response to the villain model at their <strong>first river decision</strong>. Their later decisions stay at equilibrium, inside this {meta.sizeCount}-size bet tree. {smaller ? 'Fold rates are for the bet nearest 75% pot. It is all-in, so raise rates are for the next smaller bet.' : 'Fold and raise rates are for the bet nearest 75% pot.'} Where the model never goes, your line stays at GTO.{known}</div>
         ) : (
-          <div>Exploitability is based on your <strong>{meta.sizeCount}-size bet tree</strong>. It only covers those bet sizes, not every possible sizing.</div>
+          <div>Exploitability is based on your <strong>{meta.sizeCount}-size bet tree</strong>. It only covers those bet sizes, not every possible sizing.{known}</div>
         )}
       </div>
 

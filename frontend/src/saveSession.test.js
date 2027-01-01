@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { exampleReplay } from './playgroundExample.js';
-import { saveSession } from './saveSession.js';
+import { IMPORT_VERSION, saveSession } from './saveSession.js';
 import { analyzeHand } from './sessionStats.js';
 
 const session = { id: 's123', label: 'Friday', at: '2026-12-12T00:00:00Z' };
@@ -49,6 +49,13 @@ describe('saveSession', () => {
     expect(error).toBeNull();
   });
 
+  it('saves a replay under the name its report uses', async () => {
+    const upload = mockImport();
+    const [named, unnamed] = rows(2);
+    await saveSession([{ ...named, name: 'Hand #251000000054' }, unnamed], session);
+    expect(JSON.parse(upload.mock.calls[0][1].body).items.map(item => item.name)).toEqual(['Hand #251000000054', 'Hand #2']);
+  });
+
   it('sends only the selection with replay stats, session and flags intact', async () => {
     const upload = mockImport();
     await saveSession([], session);
@@ -61,7 +68,7 @@ describe('saveSession', () => {
       name: 'Hand #7', handId: row.handId, board: exampleReplay.board,
       players: exampleReplay.setup.seats.map(s => ({ kind: 'hand', hand: s.cards })),
       isReplay: true, favorite: false, odds: {},
-      replay: { ...row.replay, stats: analyzeHand(row.replay), session },
+      replay: { ...row.replay, stats: analyzeHand(row.replay), session, importVersion: IMPORT_VERSION },
     }]);
     expect(row.replay.session).toBeUndefined();
   });
@@ -134,6 +141,18 @@ describe('saveSession', () => {
     expect(failed).toEqual(selected);
     expect(limit).toEqual(current);
     expect(error).toMatch(/make space/);
+  });
+
+  it('shows why a hand saved from another seat was refused instead of asking for space', async () => {
+    const refused = 'This hand was saved for a different player.';
+    const upload = mockImport(), selected = rows(1);
+    upload.mockResolvedValueOnce(reply({ code: 'session_conflict', error: refused }, 409));
+    expect(await saveSession(selected, session)).toMatchObject({ error: refused, failed: selected });
+    const changed = 'Your account changed. Refresh the page and try again.';
+    upload.mockResolvedValueOnce(reply({ error: changed }, 409));
+    expect((await saveSession(selected, session)).error).toBe(changed);
+    upload.mockResolvedValueOnce(reply({ code: 'history_full', error: 'Full' }, 409));
+    expect((await saveSession(selected, session)).error).toBe('Select fewer hands or make space in your history.');
   });
 
   it('stops after sign-out and ignores a late response', async () => {

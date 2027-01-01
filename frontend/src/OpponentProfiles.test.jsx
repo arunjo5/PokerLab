@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { OpponentProfiles } from './OpponentProfiles.jsx';
-import { opponentProfiles, profileDraft, studyIdea } from './opponentProfiles.js';
+import { matchingHand, observationFor, opponentProfiles, profileDraft, studyIdea } from './opponentProfiles.js';
 import { SetupView } from './SolverSetup.jsx';
 import { exploitOpts } from './SolverView.jsx';
 import { exampleReplay } from './playgroundExample.js';
@@ -75,12 +75,47 @@ describe('opponent observations', () => {
     expect(profileDraft(player)).toBeNull();
   });
 
+  it('measures VPIP and PFR over hands with a preflop decision, with and without the replay', () => {
+    const refs = ['a', 'b'].map(c => c.repeat(64));
+    const walk = row('walk', 'Hero', { hero: 0, refs, observationKey: 'c'.repeat(64), actions: [{ seat: 0, type: 'fold' }] });
+    const call = row('call', 'Hero', { hero: 0, refs, observationKey: 'd'.repeat(64), actions: exampleReplay.actions.slice(0, 2) });
+    for (const r of [walk, call]) r.replay.setup.seats[1].name = 'Sam';
+    const directory = ['Hero', 'Sam'].map((name, i) => ({ id: name, name, isSelf: !i, refs: [{ ref: refs[i], aliases: [name] }] }));
+    const archive = [walk, call].map(r => observationFor(r, 's'));
+    for (const [rows, saved] of [[[walk, call], []], [[], archive]]) {
+      expect(opponentProfiles(rows, { directory, archive: saved })[0]).toMatchObject({ hands: 2, acted: 1, vpip: 1, pfr: 0 });
+    }
+    render(<OpponentProfiles rows={[walk, call]} directory={directory}/>);
+    expect(screen.getByText('1 of 1')).toBeInTheDocument();
+  });
+
   it('keeps a player out of the solver when no river actions were seen and labels sample-size limits', () => {
     const rows = Array.from({ length: 50 }, (_, i) => row(String(i), 'Reed', { actions: [{ seat: 0, type: 'fold' }] }));
     const [player] = opponentProfiles(rows);
     expect(player.hands).toBe(50);
     expect(profileDraft(player)).toBeNull();
     expect(studyIdea(player).text).toMatch(/Few river observations/);
+  });
+
+  it('suggests isolating limpers and cold callers, not a big blind that calls raises', () => {
+    const open = { seat: 0, type: 'raise', amount: 6 };
+    const table = (count, actions) => Array.from({ length: 30 }, (_, i) => {
+      const hand = row('h' + i, 'Hero', { hero: 0, actions: actions(i) });
+      Object.assign(hand.replay.setup.seats[1], { name: 'Sam', pos: count === 2 ? 'BB' : 'SB' });
+      if (count === 3) hand.replay.setup.seats.push({ name: 'Maya', stack: 180, pos: 'BB' });
+      return hand;
+    });
+    const idea = (rows, name) => {
+      const player = opponentProfiles(rows).find(p => p.name === name);
+      return [studyIdea(player), player.history.filter(h => matchingHand(h, 'passive')).length];
+    };
+    // Sam calls 10 of 30 raises from the big blind, heads-up.
+    const headsUp = table(2, i => [open, { seat: 1, type: i < 10 ? 'call' : 'fold' }]);
+    expect(idea(headsUp, 'Sam')).toEqual([expect.objectContaining({ filter: 'all' }), 0]);
+    // Three-handed, Sam cold-calls 10 raises in the small blind and Maya calls the same 10 in the big blind.
+    const three = table(3, i => [open, ...[1, 2].map(seat => ({ seat, type: i < 10 ? 'call' : 'fold' }))]);
+    expect(idea(three, 'Maya')).toEqual([expect.objectContaining({ filter: 'all' }), 0]);
+    expect(idea(three, 'Sam')).toEqual([expect.objectContaining({ filter: 'passive', text: expect.stringContaining('10 of 30') }), 10]);
   });
 
   it('uses counts over decisions, even when many other hands had no river', () => {
@@ -110,6 +145,13 @@ describe('opponent observations', () => {
 });
 
 describe('opponent profiles', () => {
+  it.each([['a profile', [row()]], ['no profile', []]])('names the hands that are missing beside %s', (_, rows) => {
+    const { rerender } = render(<OpponentProfiles rows={rows} missing={1}/>);
+    expect(screen.getByText(/These stats leave out 1 hand without a saved replay or table history/)).toBeVisible();
+    rerender(<OpponentProfiles rows={rows}/>);
+    expect(screen.queryByText(/leave out/)).toBeNull();
+  });
+
   it('searches, selects, opens a supporting saved hand and reports the selection to the parent', () => {
     const onSelect = vi.fn(), onOpenHand = vi.fn();
     const rows = [row('a'), row('b'), row('c', 'Maya')];
@@ -129,6 +171,16 @@ describe('opponent profiles', () => {
     expect(onOpenHand).toHaveBeenCalledWith('c');
     fireEvent.click(evidence.getByText('Show all hands'));
     expect(screen.getByRole('heading', { name: 'Hands together 1' })).toBeInTheDocument();
+  });
+
+  it('does not present the upload time of an undated hand as its session', () => {
+    const uploaded = '2026-08-02T21:14:00.000Z', label = 'poker_now_log_pglAbCdEfGhIjKl';
+    render(<OpponentProfiles rows={[
+      row('old', 'Reed', { session: { id: 'a', label, at: uploaded } }),
+      row('named', 'Reed', { session: { id: 'b', label: 'Friday game', at: uploaded } }),
+    ]}/>);
+    expect(screen.getByText('Hand #old').nextSibling).toHaveTextContent(/^Session$/);
+    expect(screen.getByText('Hand #named').nextSibling).toHaveTextContent('Friday game');
   });
 
   it('filters hands by postflop size and stays usable with no river observations', () => {

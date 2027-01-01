@@ -3,6 +3,7 @@ import { exampleReplay } from './playgroundExample.js';
 import { screenSession } from './reviewSession.js';
 import { personalDrill, gradePersonal } from './trainingPersonal.js';
 import { personalSet } from './trainingDrills.js';
+import { trainingSolve } from './trainingSolve.js';
 
 function reviewed(hero, replay = exampleReplay) {
   return screenSession([{ id: 'r1', replay: { ...replay, hero } }]).hands[0];
@@ -89,6 +90,25 @@ describe('personal practice', () => {
     expect(gradePersonal(drill, { value: 'call' }).detail).toContain('21.4%');
   });
 
+  it('limits a covering bet or raise to the chips an opponent can match', () => {
+    const replay = structuredClone(exampleReplay);
+    replay.setup.seats[0].stack = 80; // 30 bb left on the river, against 80 bb
+    replay.actions.at(-2).amount = 160;
+    let row = reviewed(1, replay);
+    const shove = personalDrill(row, row.decisions.at(-1).frame);
+    expect(shove).toMatchObject({ sizing: { min: 1, max: 30 }, original: { value: 'bet', size: 30 } });
+    expect(gradePersonal(shove, { value: 'bet', size: 30 }).verdict).toBe('Same action as played');
+    expect(trainingSolve(shove, shove.original).job.spot.stack).toBe(30);
+
+    // A 20 bb bet leaves 10 bb behind, so putting it all-in is less than a full raise.
+    replay.actions.splice(-2, 2, { seat: 1, type: 'check', street: 3 }, { seat: 0, type: 'bet', amount: 40, street: 3 },
+      { seat: 1, type: 'raise', amount: 160, street: 3 });
+    row = reviewed(1, replay);
+    const raise = personalDrill(row, row.decisions.at(-1).frame);
+    expect(raise).toMatchObject({ sizing: { min: 30, max: 30, suggested: 30 }, original: { value: 'raise', size: 30 } });
+    expect(trainingSolve(raise, raise.original).job).toBeDefined();
+  });
+
   it('does not offer a re-raise when a short all-in comes back to the opener', () => {
     const setup = { sb: 1, bb: 2, seats: [
       { stack: 100 }, { stack: 7 }, { stack: 100 }, { stack: 100, cards: exampleReplay.setup.seats[0].cards },
@@ -100,6 +120,31 @@ describe('personal practice', () => {
     const drill = personalDrill(reviewed(3, { setup, actions, board: [] }), 4);
     expect(drill.call).toBe(0.5);
     expect(drill.options.map(o => o.value)).toEqual(['fold', 'call']);
+  });
+
+  it('counts a raise over an opponent who is all-in as a call', () => {
+    const replay = structuredClone(exampleReplay);
+    replay.setup.seats[0].stack = 400;
+    replay.actions.splice(-2, 2, { seat: 1, type: 'bet', amount: 160, street: 3 }, { seat: 0, type: 'raise', amount: 380, street: 3 });
+    const drill = personalDrill(reviewed(0, replay));
+    expect(drill).toMatchObject({ street: 'river', call: 80, original: { value: 'call' } });
+    expect(drill.options.map(o => o.value)).toEqual(['fold', 'call']);
+    const { verdict, detail } = gradePersonal(drill, { value: 'call' });
+    expect(verdict).toBe('Same action as played');
+    expect(detail).toMatch(/Nobody could match your raise/);
+    expect(trainingSolve(drill, drill.original).job).toBeDefined();
+  });
+
+  it('counts a raise as a call when only shorter stacks are left to act', () => {
+    const cards = exampleReplay.setup.seats[0].cards;
+    const actions = [{ seat: 3, type: 'raise', amount: 20 }, { seat: 0, type: 'raise', amount: 60 },
+      { seat: 1, type: 'fold' }, { seat: 2, type: 'fold' }];
+    const options = big => {
+      const seats = [{ stack: 60, cards }, { stack: 16 }, { stack: big }, { stack: 20 }];
+      return personalDrill(reviewed(0, { setup: { sb: 1, bb: 2, seats }, actions, board: [] })).options.map(o => o.value);
+    };
+    expect(options(18)).toEqual(['fold', 'call']);
+    expect(options(80)).toEqual(['fold', 'call', 'raise']);
   });
 
   it('skips missing cards, absent players, and decisions that do not match the replay', () => {

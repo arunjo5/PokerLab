@@ -1,5 +1,5 @@
 import { cardToId, evaluate7, RANK } from './pokerEngine.js';
-import { POST, ReplayEngine as E } from './replayerEngine.js';
+import { POST, ReplayEngine as E, round } from './replayerEngine.js';
 import { CAT_NAME } from './solverEngine.js';
 
 const ACTIONS = ['check', 'bet', 'raise', 'call', 'fold'];
@@ -55,7 +55,8 @@ function classify(d, st, hero, cards, bb, vpip) {
     // if the player already entered the pot voluntarily.
     const involved = street > 0 || vpip;
     const expensive = size >= 10 || (!street && size >= 8) ||
-      (street > 0 && size >= 4 && call * (street === 3 ? 3 : 2) >= eligiblePot);
+      // PokerNow rounds a half-pot bet down, so compare whole percents.
+      (street > 0 && size >= 4 && Math.round(100 * call / (eligiblePot - call)) >= (street === 3 ? 50 : 100));
     const allIn = call === st.stacks[hero];
     if (involved && (expensive || (size >= 2 && allIn))) {
       const reason = allIn && type === 'call' ? 'All-in call' : `Large ${streetName} ${type}`;
@@ -89,7 +90,7 @@ export function screenHand(replay, hero) {
       !Number.isInteger(hero) || hero < 0 || hero >= seats.length ||
       !Array.isArray(actions) || actions.length > 512 || !Array.isArray(board) ||
       !E.STREET_BOARD.includes(board.length)) return null;
-  if (!chips(setup.bb) || !setup.bb || !chips(setup.sb ?? 0) || !chips(setup.ante ?? 0) ||
+  if (!chips(setup.bb) || !setup.bb || !chips(setup.sb ?? 0) || !chips(setup.ante ?? 0) || !chips(setup.dead ?? 0) ||
       (setup.antes != null && (!Array.isArray(setup.antes) || !setup.antes.every(chips)))) return null;
   const seen = new Set();
   function validCard(c) {
@@ -118,18 +119,25 @@ export function screenHand(replay, hero) {
         !Number.isInteger(seat) || seat < 0 || seat >= seats.length || st.folded[seat] || st.allin[seat]) return null;
     while (st.street < street) { E.advanceStreet(st, board); frame++; }
     const invested = st.streetContrib[seat];
-    const call = Math.min(st.stacks[seat], Math.max(0, st.toCall - invested));
+    const call = Math.min(st.stacks[seat], Math.max(0, round(st.toCall - invested)));
+    // PokerNow asks the last player with chips to call a blind that is all-in
+    // for no more than theirs. Nothing is owed, so this is not a decision.
+    if (type === 'call' && st.nextSeat == null && E.liveActorCount(st) <= 1) {
+      E.applyAction(st, action);
+      frame++;
+      continue;
+    }
     const aggressive = type === 'bet' || type === 'raise';
     if ((st.acted[seat] && !call) || (type === 'call' && !call) || (type === 'check' && call) ||
         (type === 'raise' && !st.toCall) || (type === 'bet' && st.toCall) ||
-        (aggressive && (!chips(amount) || amount <= st.toCall || amount > invested + st.stacks[seat]))) return null;
-    if (seat === hero) {
+        (aggressive && (!chips(amount) || amount <= st.toCall || round(amount - invested) > st.stacks[seat]))) return null;
+    if (seat === hero && !player.away) {
       const paid = aggressive ? amount - invested : type === 'call' ? call : 0;
       if (!street && paid > 0) vpip = true;
       // A short call cannot win unmatched chips or an opposing side pot.
       // Earlier streets and dead money, including antes, are already in play.
       const excess = st.streetContrib.reduce((sum, n) => sum + Math.max(0, n - invested - call), 0);
-      const eligiblePot = st.pot - excess;
+      const eligiblePot = round(st.pot - excess);
       const price = call > 0 ? 100 * call / (eligiblePot + call) : null;
       const d = { frame, street, type, pot: st.pot, eligiblePot, call, paid, price, board: board.slice(0, st.boardDealt) };
       decisions.push({ ...d, ...classify(d, st, hero, player.cards || [], setup.bb, vpip) });
@@ -144,11 +152,12 @@ export function screenHand(replay, hero) {
   const refundedWalk = post?.type === POST.BB && st.handOver && !st.folded[post.seat] &&
     st.pot === 0 && st.street === 0 && actions.every(a => a.type === 'fold') &&
     payouts.length === 1 && won[post.seat] === 0;
-  // A short blind can also put the table all-in before anyone acts.
-  const forced = st.committed[hero] > 0 && (st.handOver || st.allin[hero] ||
+  // A short blind can also put the table all-in before anyone acts. A big
+  // blind returned in full can still win a dead small blind or a cash drop.
+  const forced = (st.committed[hero] > 0 || won?.[hero] > 0) && (st.handOver || st.allin[hero] ||
     (st.nextSeat == null && E.liveActorCount(st) <= 1));
-  if (!decisions.length && !refundedWalk && !forced) return null;
+  if (!decisions.length && !refundedWalk && !forced && !player.away) return null;
   const settled = refundedWalk || (st.pot > 0 && payouts.every(chips) && payouts.some(n => n > 0));
-  const net = settled ? (won[hero] ?? 0) - st.committed[hero] : null;
+  const net = settled ? (won[hero] ?? 0) + (replay.bounty?.[hero] || 0) + (Number(replay.cashOut?.[hero]) || 0) - st.committed[hero] : null;
   return { decisions, net, pot: st.pot, vpip };
 }

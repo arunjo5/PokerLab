@@ -13,3 +13,20 @@ export function useFlash(ms, initial = null) {
   }, [ms, initial]);
   return [value, flash, setValue];
 }
+
+// An inline editor replaces its button. After Enter or Escape the new button gets the focus back.
+export function useReturnFocus(editing) {
+  const button = useRef(null);
+  const wanted = useRef(false);
+  useEffect(() => {
+    if (editing || !wanted.current) return;
+    wanted.current = false;
+    button.current?.focus({ preventScroll: true });
+  }, [editing]);
+  return [button, () => { wanted.current = true; }];
+}
+
+// Continue at a heading that has just appeared. An open dialog keeps the focus.
+export function focusHeading(heading) {
+  if (!document.querySelector('[aria-modal="true"]')) heading.focus({ preventScroll: true });
+}

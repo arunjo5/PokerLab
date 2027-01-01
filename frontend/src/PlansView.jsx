@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowRight, Check, ChevronDown, CirclePlay, Layers, Spade } from 'lucide-react';
+import { proEnd } from './Account.jsx';
 import { DEFAULT_LIMITS } from './AuthContext.jsx';
 import { RouteLink, SiteHeader } from './Site.jsx';
 import { Info } from './Info.jsx';
@@ -82,7 +83,7 @@ export function PlansView({ header, onExit, onNavigate, themeToggle, userMenu, u
     ['What can I try without an account?', 'Use the equity calculator, build a replay or solve a heads-up river. You can also try the Pro tools with sample hands.'],
     ['Which hand histories can I import?', 'Import PokerNow JSON or CSV logs and English PokerStars or GGPoker text histories. Sign in to save your imported hands.'],
     ['How does the exploit solver work?', 'It uses an opponent’s first river decisions to model their play. With fewer observations, estimates stay closer to GTO. You can also set your own frequencies and compare the upside with the risk if your opponent adjusts.'],
-    ['What happens when I reach my hand limit?', 'You can still save complete session reports. Archive replays in Library → Sessions to free space. Calculator saves can replace older hands, keeping favorites first.'],
+    ['What happens when I reach my hand limit?', 'You can still save complete session reports. Archive replays in Library → Sessions to free space. A new calculator hand can replace an older one. Replays and favorites stay.'],
     ['How do I cancel?', 'Open Account settings and choose Manage subscription to see your billing details and cancel through Stripe. Your account will return to Free when your paid access ends.'],
     ['Will I lose my hands if I downgrade?', 'If your history exceeds the Free limit after a downgrade, it stays available to view and export. New replays pause until you make space or upgrade. Session reports remain available.'],
   ];
@@ -94,6 +95,7 @@ export function PlansView({ header, onExit, onNavigate, themeToggle, userMenu, u
         {['month', 'year'].map(value => <button key={value} role="tab" aria-selected={interval === value} disabled={busy}
           onClick={() => { (onInterval || setLocal)(value); setError(null); }}
           onKeyDown={e => {
+            if (e.altKey || e.ctrlKey || e.metaKey) return;
             if (['ArrowLeft','ArrowRight'].includes(e.key)) {
               e.preventDefault();
               const tab = e.currentTarget.nextElementSibling || e.currentTarget.previousElementSibling;
@@ -118,7 +120,8 @@ export function PlansView({ header, onExit, onNavigate, themeToggle, userMenu, u
           <div className="plan-note">{annual ? 'Billed $36 a year.' : 'Billed month to month.'}</div>
           <FeatureList items={proFeatures(limits)}/>
           {isPro ? <>
-            <button className="action" disabled>Current plan</button>
+            <button className="action" disabled>{proEnd(plan) ? 'Pro until ' + proEnd(plan) :
+              !plan.interval || plan.interval === interval ? 'Current plan' : annual ? 'You’re billed monthly' : 'You’re billed annually'}</button>
             {!user?.isFixture && <button className="manage-plan" onClick={() => run(onManage)} disabled={busy}>Manage subscription</button>}
           </> : <button className="action primary" disabled={busy} onClick={() => run(() => onGetPro(interval))}>
             {busy ? 'Opening checkout…' : <>Get Pro <ArrowRight size={17}/></>}

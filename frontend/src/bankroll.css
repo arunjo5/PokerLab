@@ -64,7 +64,10 @@
 }
 .bk-days button:not(.bk-up, .bk-down) { color: var(--text); }
 .bk-days button span { position: absolute; top: 1px; right: 3px; font-size: 10px; line-height: 1; }
-.bk-days button:hover, .bk-days button[aria-pressed=true] { border-color: currentColor; }
+.bk-days button[aria-pressed=true] { border-color: currentColor; }
+@media (hover: hover) {
+  .bk-days button:hover:not([aria-pressed=true]) { border-color: color-mix(in srgb, currentColor 45%, transparent); }
+}
 .bk-history h2, .bk-players h2 { margin-block: 6px 10px; }
 .bk-history details + details { border-top: 1px solid var(--border); }
 .bk-history summary {

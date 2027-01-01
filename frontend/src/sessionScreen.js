@@ -8,6 +8,24 @@ export function screenRows(rows, player, options) {
   return screen({ rows, player }, options);
 }
 
+// PokerNow logs name no currency, so their cash reads as dollars. Imported again
+// without a ledger, a game keeps the currency that was chosen for it before.
+export function inCurrency(scan, currency) {
+  const { rows, table, report, extras } = scan;
+  const cash = row => (row.replay?.setup || row.stats).cents;
+  if (!currency || scan.ledger || scan.textHistory || ![...rows, ...extras].some(cash)) return scan;
+  const signed = text => text && text.replaceAll('$', currency);
+  function change(row) {
+    if (!cash(row)) return row;
+    if (!row.replay) return { ...row, stats: { ...row.stats, currency } };
+    const { replay, summary, unit } = row;
+    return { ...row, replay: { ...replay, setup: { ...replay.setup, currency } }, ...(unit && { unit: currency }),
+      summary: { ...summary, stakes: signed(summary.stakes), potLabel: signed(summary.potLabel) } };
+  }
+  return { ...scan, rows: rows.map(change), table: table?.map(change), extras: extras.map(change),
+    report: report && { ...report, hands: report.hands.map(change), ranked: report.ranked.map(change) } };
+}
+
 // Each file/player selection owns its worker. Changing either can cancel a
 // scan immediately, without allowing an earlier report to replace a new one.
 async function screen(input, { signal, onProgress } = {}) {

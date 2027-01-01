@@ -1,7 +1,13 @@
+// Cash signs besides '$'. Replays without a sign are in dollars.
+export const CURRENCIES = ['€', '£', '¥', '₹'];
+
 // Count players dealt in at the start of the hand. A six-handed pot that
 // gets heads up on the flop still belongs to the short-handed sample.
 export const dealtIn = seat => !!seat && !seat.sittingOut && !seat.sitOut &&
   seat.dealtIn !== false && (seat.stack == null || seat.stack > 0);
+
+// Cut a name without leaving half an emoji, which the API refuses.
+export const cutName = (name, length) => name.slice(0, length).replace(/[\ud800-\udbff]$/, '');
 
 export function dealtCount(replay) {
   const seats = replay?.setup?.seats;

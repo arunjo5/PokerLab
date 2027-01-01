@@ -26,6 +26,23 @@ describe('EV from saved hands', () => {
     expect(screen.queryByRole('button', { name: /Compare EV/ })).toBeNull();
   });
 
+  it('names sessions by their playing date, never by the upload time', () => {
+    const uploaded = '2026-08-02T21:14:00.000Z', started = '2026-07-19T01:25:00.000Z';
+    const saved = (id, playedAt, dates) => ({ createdAt: uploaded, playedAt,
+      ...row(id, { session: { id: 's' + id, label: 'poker_now_log_pglAbCdEfGhIjKl', ...dates } }) });
+    render(<SavedRiverEV rows={[
+      // Imports before December 2026 stored only the upload time.
+      saved('1', null, { at: uploaded }),
+      saved('2', started, { at: uploaded }),
+      saved('3', null, { at: null, playedAt: null, importedAt: uploaded }),
+      saved('4', '2026-07-19T03:40:00.000Z', { at: started, playedAt: started, importedAt: uploaded }),
+    ]}/>);
+    click('Browse decisions');
+    const names = screen.getAllByText(/^Hand #/).map(el => el.nextSibling.textContent);
+    expect(names).toEqual(['Session', expect.stringMatching(/^Jul 19, 2026, 1:25 AM/),
+      'Session', expect.stringMatching(/^Jul 19, 2026, 1:25 AM/)]);
+  });
+
   it('limits the visible list, searches by hand, solves only the chosen decision and cancels work on close', () => {
     const jobs = [], terminate = vi.fn();
     vi.stubGlobal('Worker', class {

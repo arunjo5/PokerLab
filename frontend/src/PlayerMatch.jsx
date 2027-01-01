@@ -18,7 +18,7 @@ function Match({ person, edits, set, directory }) {
     {profile ? <span className="pl-muted">{profile.isSelf ? 'You' : 'Recognized'}</span> :
       <div className="pl-match-fields">
         {maybe && !edit.target && !edit.peer && !joined &&
-          <button type="button" className="link-btn" onClick={() => choose(maybe.id)}>Maybe: {maybe.name}?</button>}
+          <button type="button" className="link-btn" onClick={() => choose(maybe.id)}>Maybe: {maybe.isSelf ? 'you (' + maybe.name + ')' : maybe.name}?</button>}
         {!joined && <Dropdown aria-label={'Profile for ' + name} value={edit.target || (edit.peer ? 'peer:' + edit.peer : '')}
           onChange={e => choose(e.target.value)}>
           <option value="">Separate player</option>
@@ -32,7 +32,7 @@ function Match({ person, edits, set, directory }) {
   </div>;
 }
 
-export function PlayerMatch({ directory, edits, change }) {
+export function PlayerMatch({ directory, edits, change, ledgerOnly }) {
   const [query, search] = useState('');
   const [expanded, setExpanded] = useState(false);
   if (!directory) return null;
@@ -41,8 +41,9 @@ export function PlayerMatch({ directory, edits, change }) {
   return <details className="pl-match-panel" onToggle={e => setExpanded(e.currentTarget.open)}>
     <summary>Match players {pending > 0 && <small>{pending} suggested</small>}<ChevronDown size={15}/></summary>
     {expanded && <>
-    <p>Give guests a name or link them to someone you know. Save the session or the table’s player stats to remember these choices.</p>
-    {directory.unavailable && <p role="alert">Saved profiles unavailable. You can still review this file locally.</p>}
+    <p>Give guests a name or link them to someone you know. {ledgerOnly ?
+      'These choices apply to this import only. To remember them, add the hand log and save the session.' :
+      'Save the session or the table’s player stats to remember these choices.'}</p>
     {directory.people.size > 8 && <input type="search" aria-label="Find player" placeholder="Find player" value={query} onChange={e => search(e.target.value)}/>}
     <div className="pl-scroll">
       {people.map(p => <Match key={p.ref} person={p} directory={directory} edits={edits}

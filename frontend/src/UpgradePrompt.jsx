@@ -1,16 +1,18 @@
 import React from 'react';
+import { Backdrop } from './Backdrop.jsx';
 import { FeatureList, proFeatures } from './PlansView.jsx';
+import { PickerDialog } from './Pickers.jsx';
 
 // shown once per session when a free account fills its hand history
 export function UpgradePrompt({ open, cap, limits, busy, onClose, onCompare, onUpgrade }) {
   if (!open) return null;
   return (
-    <div className="picker-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="share-modal upgrade-modal" role="dialog" aria-label="Your hand history is full">
+    <Backdrop onClose={onClose}>
+      <PickerDialog className="share-modal upgrade-modal" label="Your hand history is full" onClose={onClose}>
         <div className="share-head">
           <div>
             <div className="auth-title">Your hand history is full</div>
-            <div className="auth-sub">Free accounts keep up to {cap} hands. New hands can replace older ones, with favorites kept first.</div>
+            <div className="auth-sub">Free accounts keep up to {cap} hands. A new calculator hand can replace an older one. Replays and favorites stay.</div>
           </div>
           <button className="modal-x" onClick={onClose} aria-label="Close">×</button>
         </div>
@@ -23,7 +25,7 @@ export function UpgradePrompt({ open, cap, limits, busy, onClose, onCompare, onU
             <button className="btn btn-primary" onClick={onUpgrade} disabled={busy}>Upgrade to Pro</button>
           </div>
         </div>
-      </div>
-    </div>
+      </PickerDialog>
+    </Backdrop>
   );
 }

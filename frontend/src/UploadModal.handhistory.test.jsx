@@ -1,6 +1,8 @@
-import { screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { webcrypto } from 'node:crypto';
 import fs from 'node:fs';
+import { UploadModal } from './UploadModal.jsx';
 import { renderModal } from './uploadTestHarness.jsx';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -71,12 +73,60 @@ describe('UploadModal hand-history intake', () => {
     expect(within(playerRow('All hands')).getByText('10 hands')).toBeInTheDocument();
   });
 
+  it('counts knockout tournament hands, whose seat lines show a bounty', async () => {
+    const { container } = renderModal();
+    const knockout = `PokerStars Hand #31: Tournament #99, $2.50+$2.50+$0.50 USD Hold'em No Limit - Level I (10/20) - 2026/01/01 2:00:00 ET
+Table '99 1' 9-max Seat #1 is the button
+Seat 1: ann (1500 in chips, $2.50 bounty)
+Seat 2: bo (1500 in chips, $2.50 bounty)
+ann: posts small blind 10
+bo: posts big blind 20
+*** HOLE CARDS ***
+Dealt to ann [As Kd]
+ann: raises 40 to 60
+bo: folds
+Uncalled bet (40) returned to ann
+ann collected 40 from pot
+*** SUMMARY ***
+Total pot 40 | Rake 0
+Seat 1: ann (button) collected (40)
+Seat 2: bo (big blind) folded before Flop
+`;
+    dropFile(container, starsLog(4) + '\n' + knockout);
+    await screen.findByText(/players in this log/);
+    expect(within(playerRow('All hands')).getByText('3 hands')).toBeInTheDocument();
+  });
+
+  it('opens a file with nothing but All-In or Fold hands', async () => {
+    const { container, onScreen } = renderModal();
+    dropFile(container, starsLog(4).replaceAll('PokerStars Hand #', 'Poker Hand #AF'));
+    await screen.findByText(/players in this log/);
+    fireEvent.click(playerRow('ann'));
+    await waitFor(() => expect(onScreen).toHaveBeenCalled());
+    expect(onScreen.mock.calls[0][0]).toMatchObject({ rows: [], extras: [{ stats: { net: 200 } }, { stats: { net: 200 } }] });
+  });
+
   it('accepts a PokerStars .txt with no MIME type', async () => {
     const { container } = renderModal();
     dropFile(container, spec('stars-general.txt'), 'stars-general.txt', '');
     await screen.findByText(/players in this log/);
     expect(screen.getByText('cleo')).toBeInTheDocument();
     expect(screen.getByText('eli')).toBeInTheDocument();
+  });
+
+  it('keeps the euro sign and accents of a Windows-1252 file', async () => {
+    const { container } = renderModal();
+    const text = starsHand('21', '2012/12/14 1:00:00', 4).replaceAll('$', '€').replaceAll('ann', 'René');
+    const bytes = Uint8Array.from(text, c => c === '€' ? 0x80 : c.charCodeAt(0));
+    await openHands(container, bytes, 'René');
+    expect(within(handRow(1)).getByText('€1/€2')).toBeInTheDocument();
+  });
+
+  it('does not take a UTF-8 file that ends inside a character for another encoding', async () => {
+    const { container } = renderModal();
+    const bytes = new TextEncoder().encode(starsHand('21', '2012/12/14 1:00:00', 4).replaceAll('$', '€').replaceAll('ann', 'René') + 'Table €');
+    await openHands(container, bytes.slice(0, -1), 'René');
+    expect(within(handRow(1)).getByText('€1/€2')).toBeInTheDocument();
   });
 
   it('still reads a PokerNow csv carried in a .txt file', async () => {
@@ -92,6 +142,13 @@ describe('UploadModal hand-history intake', () => {
     await openHands(container, PN_JSON, 'ann', 'export.json', 'application/json');
     expect(screen.getByText(/· 1 hand/)).toBeInTheDocument();
     expect(handRow(7)).toBeTruthy();
+  });
+
+  // Only PokerNow numbers the hands of one game from 1 and exports one game per file.
+  it.each([[starsLog(4), true, 1], [PN_JSON, false, 7]])('passes on whether a file is a PokerNow log', async (text, textHistory, firstHand) => {
+    const { container, onScreen } = renderModal();
+    await openHands(container, text, 'ann');
+    expect(onScreen.mock.calls[0][0]).toMatchObject({ textHistory, firstHand });
   });
 
   it('rejects an unsupported extension without reading the file', () => {
@@ -111,12 +168,34 @@ describe('UploadModal hand-history intake', () => {
     expect(screen.getByText(/Drag a log here/)).toBeInTheDocument();
   });
 
+  it.each([
+    ["PokerStars Zoom Hand Nr. 21:  Hold'em No Limit ($0.01/$0.02) - 05.01.2024 4:00:22 ET\nPlatz 1: ann ($2 in Chips)", /doesn't look like a hand history/],
+    ["PokerStars Hand #21:  Hold'em No Limit ($0.01/$0.02) - 2024/01/05 4:00:22 ET\nPlatz 1: ann ($2 in Chips)", /didn't contain any complete hands/],
+  ])('says that a hand history in another language cannot be read', async (text, message) => {
+    const { container } = renderModal();
+    dropFile(container, text);
+    expect(await screen.findByText(message)).toHaveTextContent('PokerStars and GGPoker files must be in English.');
+  });
+
+  it('says nothing about languages for a PokerNow file without hands', async () => {
+    const { container } = renderModal();
+    dropFile(container, JSON.stringify({ hands: [] }), 'export.json', 'application/json');
+    expect((await screen.findByText(/didn't contain any complete hands/)).textContent).toMatch(/the full hand log\.$/);
+  });
+
   it('offers all three extensions on the dropzone', () => {
     const { container } = renderModal();
     expect([...container.querySelectorAll('.upload-drop-sub .mono')].map((el) => el.textContent))
       .toEqual(['.json', '.csv', '.txt']);
     expect(container.querySelector('input[type="file"]').getAttribute('accept'))
       .toBe('.json,.csv,.txt,application/json,text/csv,text/plain');
+  });
+
+  it('says that hand histories are imported one at a time', async () => {
+    const { container } = renderModal();
+    const files = [1, 2].map(n => new File([starsLog(4)], `table-${n}.txt`, { type: 'text/plain' }));
+    fireEvent.change(container.querySelector('input[type="file"]'), { target: { files } });
+    expect(await screen.findByText(/^Import one hand history at a time/)).toBeInTheDocument();
   });
 
   it('titles the dialog Import hand history', () => {
@@ -134,6 +213,15 @@ describe('UploadModal hand-history hands', () => {
     expect(screen.getByText('#1–#10')).toBeInTheDocument();
     const nums = [...container.querySelectorAll('.upload-hand-row .upload-hand-num')].map((el) => el.textContent);
     expect(nums).toEqual(['#1', '#2', '#3', '#4', '#5', '#6', '#7', '#8', '#9', '#10']);
+  });
+
+  it('names a hand by the number the site gave it and keeps positions for picking', async () => {
+    const { container, onScreen } = renderModal();
+    await openHands(container, spec('stars-multi.txt'), 'lena', 'stars-multi.txt', 'text/plain');
+    const { rows } = onScreen.mock.calls[0][0];
+    expect(rows.slice(0, 2).map(h => [h.number, h.name])).toEqual([[1, 'Hand #109673533027'], [2, 'Hand #109673554313']]);
+    fireEvent.click(screen.getByRole('button', { name: 'Preview hand #2' }));
+    expect(screen.getByRole('heading', { name: 'Hand #109673554313' })).toBeVisible();
   });
 
   it('lists only the hands a late-arriving player was dealt into', async () => {
@@ -185,6 +273,85 @@ describe('UploadModal hand-history hands', () => {
     expect(replay.setup.antes).toEqual([0, 0, 600, 0]); // big-blind ante, Hero in the bb
     expect(replay.setup.cents).toBe(false);
     expect(replay.setup.seats[2].name).toBe('Hero');
+  });
+});
+
+describe('UploadModal owner of a text history', () => {
+  it.each([['bo', 'ann'], ['ann', null], ['All hands', null]])('names it only when another seat is chosen: %s', async (pick, owner) => {
+    const { container, onScreen } = renderModal();
+    await openHands(container, starsLog(4), pick, 'stars.txt', 'text/plain');
+    expect(onScreen.mock.calls[0][0]).toMatchObject({ owner, textHistory: true });
+  });
+
+  it('accepts a second nickname of the owner and files without hole cards', async () => {
+    const { container, onScreen, unmount } = renderModal();
+    const renamed = starsHand('23', '2026/01/01 1:10:00', 4).replaceAll('ann', 'ann_2');
+    await openHands(container, starsLog(4) + '\n' + renamed, 'ann_2', 'stars.txt', 'text/plain');
+    expect(onScreen.mock.calls[0][0].owner).toBeNull();
+    unmount();
+    const next = renderModal();
+    await openHands(next.container, spec('stars-multi.txt'), 'wes', 'stars-multi.txt', 'text/plain');
+    expect(next.onScreen.mock.calls[0][0].owner).toBeNull();
+  });
+});
+
+describe('UploadModal file of two names', () => {
+  it('names the other owner of the hole cards', async () => {
+    const { container } = renderModal();
+    dropFile(container, starsLog(4) + '\n' + starsHand('23', '2026/01/02 1:00:00', 4).replaceAll('ann', 'zoe'));
+    expect(await screen.findByText(/also shows the hole cards of zoe\. If that’s you too, import it again/)).toBeInTheDocument();
+    expect(playerRow('ann')).toHaveTextContent('you');
+  });
+
+  it.each([['one owner', starsLog(4)], ['no hole cards', spec('stars-multi.txt')]])('says nothing for a file with %s', async (_, text) => {
+    const { container } = renderModal();
+    dropFile(container, text);
+    await screen.findByText(/players in this log/);
+    expect(screen.queryByText(/also shows the hole cards/)).toBeNull();
+  });
+});
+
+describe('UploadModal sittings', () => {
+  async function scan(text, pick = 'ann') {
+    vi.stubGlobal('crypto', webcrypto);
+    const onScreen = vi.fn();
+    const { container, unmount } = render(<UploadModal open account="account" onScreen={onScreen} onClose={() => {}}/>);
+    dropFile(container, text, 'stars.txt');
+    await screen.findByText(/players? in this log/);
+    fireEvent.click(screen.getByText(pick).closest('button'));
+    await waitFor(() => expect(onScreen).toHaveBeenCalledOnce());
+    unmount();
+    return onScreen.mock.calls[0][0];
+  }
+  const later = starsHand('23', '2026/01/02 1:00:00', 4);
+
+  it('gives every sitting of a text history its own session', async () => {
+    const { sittings, gameKey } = await scan(starsLog(4) + '\n' + later);
+    expect(sittings.map(s => [s.hands.map(h => h.handId), s.at.slice(0, 10)])).toEqual([
+      [['21', '22'], '2026-01-01'], [['23'], '2026-01-02']]);
+    // The ids are those of the single files, so a file saved before keeps its session.
+    expect(sittings[0].id).toBe(gameKey);
+    expect(sittings[0].id).toBe((await scan(starsLog(4))).gameKey);
+    expect(sittings[1].id).toBe((await scan(later)).gameKey);
+  });
+
+  it('keeps hands that count for money only in the evening they were dealt in', async () => {
+    const omaha = (id, at) => starsHand(id, at, 4).replace("Hold'em No Limit", 'Omaha Pot Limit');
+    const { sittings } = await scan([omaha('20', '2026/01/01 0:50:00'), starsLog(4), omaha('31', '2026/01/02 1:10:00'), later, omaha('32', '2026/01/04 1:00:00')].join('\n'));
+    expect(sittings.map(s => [s.at, s.hands.map(h => h.handId), s.extras.map(h => h.handId)])).toEqual([
+      ['2026-01-01T05:50:00.000Z', ['21', '22'], ['20']],
+      ['2026-01-02T06:00:00.000Z', ['23'], ['31']],
+      ['2026-01-04T06:00:00.000Z', [], ['32']]]);
+  });
+
+  it('gives a file of nothing but All-In or Fold hands a session', async () => {
+    const { gameKey, report, extras } = await scan(starsLog(4).replaceAll('PokerStars Hand #', 'Poker Hand #AF'));
+    expect([report.hands.length, extras.length]).toEqual([0, 2]);
+    expect(gameKey).toMatch(/^s\w+/);
+  });
+
+  it('leaves a file with one sitting as it was', async () => {
+    expect((await scan(starsLog(4))).sittings).toBeUndefined();
   });
 });
 

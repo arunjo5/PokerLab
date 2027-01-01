@@ -105,7 +105,7 @@
 .rv-flag { width: 40px; height: 40px; flex: none; display: grid; place-items: center; color: var(--text-faint); border-radius: 8px; margin-right: 6px; }
 .rv-flag:hover { background: var(--gold-soft); color: var(--gold); }
 .rv-flag[aria-pressed="true"] { color: var(--gold); }
-.rv-flag:disabled, .review .icon-btn:disabled { opacity: .4; cursor: default; }
+.rv-flag[aria-disabled=true], .review .icon-btn:disabled { opacity: .4; cursor: default; }
 .rv-cards { display: inline-flex; font-size: 28px; gap: .1em; }
 .rv-unknown { font-size: 12px; color: var(--text-soft); }
 .rv-list-empty, .rv-paging, .rv-upgrade { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 16px; color: var(--text-dim); font-size: 13px; }

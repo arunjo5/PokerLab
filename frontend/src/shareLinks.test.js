@@ -160,6 +160,11 @@ describe('share link fetch wrappers', () => {
     expect(res).toEqual({ ok: true });
   });
 
+  it('counts a link that is already gone as deleted', async () => {
+    mockFetch(bad(404, { error: 'Link not found' }));
+    expect(await deleteShareLink('AbCdEf12')).toEqual({ ok: true });
+  });
+
   it('renameShareLink PATCHes the name as json', async () => {
     await renameShareLink('AbCdEf12', 'Turn probe');
     const [url, opts] = lastCall();
@@ -191,9 +196,9 @@ describe('share link error normalisation', () => {
       .toEqual({ ok: false, status: 404, error: 'Request failed (404)' });
   });
 
-  it('treats an unreadable success body as an empty payload', async () => {
+  it('treats an unreadable success body as a failed request', async () => {
     mockFetch(unparseable(200));
-    expect(await deleteShareLink('AbCdEf12')).toEqual({ ok: true });
+    expect(await fetchShareLink('AbCdEf12')).toEqual({ ok: false, status: 0, error: 'Network error' });
   });
 
   it('reports a rejected fetch as a status-0 network error', async () => {

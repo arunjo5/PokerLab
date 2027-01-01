@@ -18,6 +18,7 @@ async function openModal() {
     if (url === '/api/recovery') return recover(options);
     if (url === '/api/auth/csrf') return response({ csrfToken: 'test-token' });
     if (url === '/api/auth/session') return response({ user: null });
+    if (url === '/api/auth/callback/credentials') return response({ url: 'http://localhost/api/auth/signin?error=CredentialsSignin' });
     return response({});
   }));
   render(<AuthProvider><SignIn /></AuthProvider>);
@@ -71,7 +72,7 @@ describe('Password reset from the sign-in dialog', () => {
     expect(button('Reset password')).toBeDisabled();
     expect(button('Close')).toBeDisabled();
     expect(button('Back to sign in')).toBeDisabled();
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(screen.getByRole('dialog', { name: 'Reset password' })).toBeVisible();
     await act(async () => finish(response({ error: 'Invalid username or recovery code.' }, false)));
     expect(screen.getByRole('alert')).toHaveTextContent('Invalid username or recovery code.');
@@ -79,6 +80,16 @@ describe('Password reset from the sign-in dialog', () => {
     fireEvent.click(button('Reset password'));
     expect(await screen.findByRole('status')).toHaveTextContent('Password changed');
     expect(recover).toHaveBeenCalledTimes(2);
+  });
+
+  it('suggests the new password when the answer to a reset is lost', async () => {
+    const recover = await openModal();
+    fireEvent.click(button('Forgot password?'));
+    fill('Recovery code', code);
+    fill('New password', 'replacement');
+    recover.mockRejectedValue(new TypeError('Failed to fetch'));
+    fireEvent.click(button('Reset password'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Your new password may already work, so try signing in with it first.');
   });
 
   it('discards a pending reset when returning to sign-in without submitting', async () => {
@@ -91,7 +102,7 @@ describe('Password reset from the sign-in dialog', () => {
     fireEvent.click(button('Forgot password?'));
     expect(screen.getByLabelText('Recovery code')).toHaveValue('');
     expect(screen.getByLabelText('New password')).toHaveValue('');
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(recover).not.toHaveBeenCalled();
   });

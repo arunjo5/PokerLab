@@ -36,11 +36,15 @@ export function exercise(entry) {
 
 // Rehydrate only the saved hands in the selected practice set. Temporary
 // replays are never posted or copied into the training history.
-export async function loadExercise(entry, signal) {
-  if (entry.mode !== 'personal' || entry.drill) return exercise(entry);
+export async function loadExercise(entry, signal, onWait) {
+  if (entry.mode !== 'personal' || entry.drill) {
+    // Saved settings may no longer match any exercise.
+    try { return exercise(entry); } catch { return null; }
+  }
   const { handId, hero, frame } = entry.ref;
-  const data = await apiCall('/api/searches/' + encodeURIComponent(handId), { signal });
-  if (!data.ok) throw new Error(data.status === 404 ? 'This hand is no longer in your library.' : data.error);
+  const data = await apiCall('/api/searches/' + encodeURIComponent(handId), { signal, retryLimit: 2, onWait });
+  if (data.status === 404) return null; // deleted since the mistake bank was loaded
+  if (!data.ok) throw new Error(data.error);
   const replay = data.search?.replay;
   const result = screenHand(replay, hero);
   if (!result) return null;

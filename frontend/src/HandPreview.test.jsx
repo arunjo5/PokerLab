@@ -8,11 +8,11 @@ function row(number) {
   const board = cards(['Th', '3s', '5c', 'Qh', '2d']);
   return {
     id: 'hand-' + number, number,
-    summary: { players: ['Arun', 'James'], stakes: '$0.5/$1', board, heroCards },
+    summary: { players: ['user_test01', 'James'], stakes: '$0.5/$1', board, heroCards },
     replay: {
       hero: 0, board, won: { 0: 200 },
       setup: { cents: true, sb: 50, bb: 100, seats: [
-        { pos: 'BTN', name: 'Arun', stack: 10000, cards: heroCards },
+        { pos: 'BTN', name: 'user_test01', stack: 10000, cards: heroCards },
         { pos: 'BB', name: 'James', stack: 9500 },
       ] },
       actions: [
@@ -25,7 +25,7 @@ function row(number) {
 
 function picker(rows, overrides) {
   const onConfirm = vi.fn(), onClose = vi.fn();
-  render(<SaveHandsDialog scan={{ rows, heroLabel: 'Arun' }} maxHands={10000} choosing
+  render(<SaveHandsDialog scan={{ rows, heroLabel: 'user_test01' }} maxHands={10000} choosing
     onConfirm={onConfirm} onClose={onClose} {...overrides}/>);
   return { onConfirm, onClose };
 }
@@ -43,6 +43,26 @@ describe('Quick hand preview', () => {
     expect(screen.getByText('Net result')).toHaveTextContent('$0.00');
   });
 
+  it('shows a 7-2 bounty beside the pot and counts it in the net result', () => {
+    const hand = row(1);
+    hand.replay.bounty = { 0: 500, 1: -500 };
+    picker([hand]);
+    fireEvent.click(screen.getByLabelText('Preview hand #1'));
+    expect(screen.getByText('Net result')).toHaveTextContent('+$6.00');
+    expect(screen.getByText('user_test01 collected $5.00 for the 7-2 bounty')).toBeVisible();
+    expect(screen.getByText('James paid $5.00 for the 7-2 bounty')).toBeVisible();
+  });
+
+  it('counts a cash-out in the net result', () => {
+    const hand = row(1);
+    hand.replay.won = { 1: 200 };
+    hand.replay.cashOut = { 0: 150 };
+    picker([hand]);
+    fireEvent.click(screen.getByLabelText('Preview hand #1'));
+    expect(screen.getByText('Net result')).toHaveTextContent('+$0.50');
+    expect(screen.getByText('user_test01 cash-out +$1.50')).toBeVisible();
+  });
+
   it('separates opening the hand from selecting it and shows the complete action, stacks and result', () => {
     const { onConfirm, onClose } = picker([row(85), row(86)]);
     const trigger = screen.getByLabelText('Preview hand #85');
@@ -51,10 +71,10 @@ describe('Quick hand preview', () => {
     expect(preview.getByLabelText('Close preview')).toHaveFocus();
     expect(preview.getByLabelText('Previous hand')).toBeDisabled();
     expect(preview.getByText('$95.00')).toBeVisible();
-    expect(preview.getByText('Arun calls 0.50')).toBeVisible();
+    expect(preview.getByText('user_test01 calls 0.50')).toBeVisible();
     expect(preview.getAllByText('James checks')).toHaveLength(4);
     expect(preview.getByText('+$1.00')).toBeVisible();
-    expect(preview.getByText('Arun collected $2.00')).toBeVisible();
+    expect(preview.getByText('user_test01 collected $2.00')).toBeVisible();
     expect(preview.getByText('Select hand')).toHaveAttribute('aria-pressed', 'false');
     fireEvent.keyDown(preview.getByLabelText('Close preview'), { key: 'Escape' });
     expect(trigger).toHaveFocus();
@@ -99,12 +119,14 @@ describe('Quick hand preview', () => {
     two.replay.setup.seats[0].cards = two.summary.heroCards = null;
     two.replay.won = {};
     two.replay.board2 = cards(['Th', '3s', '5c', 'Qh', '9h']);
+    two.replay.board3 = cards(['Th', '3s', '5c', 'Qh', 'Jd']);
     picker([one, two], { maxHands: 1, initialSelection: [one] });
     fireEvent.click(screen.getByLabelText('Preview hand #2'));
     expect(screen.getByLabelText('Next hand')).toBeDisabled();
     expect(screen.getByText('Unknown')).toBeVisible();
     expect(screen.getByText('Net result')).toHaveTextContent('—');
     expect(screen.getByLabelText(/Second board/)).toBeVisible();
+    expect(screen.getByLabelText(/Third board/)).toBeVisible();
     expect(screen.getByText('Limit reached')).toBeDisabled();
     fireEvent.keyDown(screen.getByLabelText('Close preview'), { key: 'ArrowLeft' });
     fireEvent.click(screen.getByText('Deselect hand'));

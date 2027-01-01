@@ -20,6 +20,7 @@ const metrics = { count: 'Hands', accuracy: 'Accuracy', loss: 'EV loss' };
 const date = (start, year = false) => new Date(start).toLocaleDateString('en-US', {
   timeZone: 'UTC', month: 'short', day: 'numeric', ...(year && { year: 'numeric' }),
 });
+const finished = (at, year) => new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(year && { year: 'numeric' }) });
 const range = start => date(start) + ' – ' + date(start + WEEK - 1, true);
 const number = value => value.toLocaleString('en-US');
 const valueText = (value, metric) => value === null ? '—' : metric === 'accuracy'
@@ -182,14 +183,14 @@ function Reviews({ week, bank, onBank }) {
         <div><dt>Resolved</dt><dd>{number(week.resolved)}</dd></div>
       </dl>
       <small>A repeat miss or estimated EV gap of {EV_THRESHOLD} bb or more counts as recurring.
-        The first clean review with a correct answer or a smaller gap resolves the miss. Spots stay scheduled for practice.</small>
+        The first clean review with a correct answer, the baseline or a smaller gap resolves the miss. Spots stay scheduled for practice.</small>
       {week.tracked < week.sessions && <small>Earlier sessions have no review counts.</small>}
     </> : <p>No tracked reviews for this week.</p>}
     <button className="tr-text" onClick={onBank}>{due ? countLabel(due, 'spot') + ' due now' : 'Open mistake bank'} <ArrowRight size={14}/></button>
   </section>;
 }
 
-function WeeklyReport({ history, account, bank, onPractice, onBank }) {
+function WeeklyReport({ history, months = [], account, bank, onPractice, onBank }) {
   const current = weekOf(Date.now());
   const [choice, select] = useState(null);
   const weeks = useMemo(() => trainingWeeks(history), [history]);
@@ -218,6 +219,7 @@ function WeeklyReport({ history, account, bank, onPractice, onBank }) {
       <Decisions week={week} pro/>
       <Reviews week={week} bank={bank} onBank={onBank}/>
     </div>
+    {months.length > 0 && <small>Some earlier Free sessions count only in the monthly totals under History.</small>}
   </div>;
 }
 
@@ -234,11 +236,11 @@ function RecentProgress({ history, onUpgrade }) {
           value={choice?.id || ''} onChange={e => setSelected(e.target.value)}>
           <option value="">Last {sessions.length} sessions</option>
           {sessions.map((item, i) => <option value={item.id} key={item.id}>
-            {i + 1} · {date(item.at)} · {modeName(item.mode)}
+            {i + 1} · {finished(item.at)} · {modeName(item.mode)}
           </option>)}
         </Dropdown>}
       </div>
-      {sessions.length === 1 && <p>{date(sessions[0].at, true)} · {modeName(sessions[0].mode)}</p>}
+      {sessions.length === 1 && <p>{finished(sessions[0].at, true)} · {modeName(sessions[0].mode)}</p>}
       {stats ? <Totals week={stats}/> : <p>Complete a training set to see your results.</p>}
     </section>
     {stats && <Decisions week={stats}/>}

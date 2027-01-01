@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
-import { directoryRequest, loadObservations } from './playerDirectory.js';
+import { clean, directoryRequest, loadObservations } from './playerDirectory.js';
+import { SaveWait } from './SaveWait.jsx';
 import { Dropdown } from './Dropdown.jsx';
 import { ConfirmDialog } from './ConfirmDialog.jsx';
 import { invalidateStatsHands, useStatsRevision } from './statsHands.js';
@@ -25,7 +26,7 @@ export function usePlayers(account, pro, enabled, cache, session) {
       const value = { key, revision, directory, archive, until: Date.now() + 120000 };
       if (cache) cache.current = value;
       setState(value);
-    }).catch(e => { if (!signal.aborted) setState({ key, error: e.message }); });
+    }).catch(e => { if (!signal.aborted) setState(old => ({ ...(old?.key === key && old), key, error: e.message })); });
     return () => controller.abort();
   }, [enabled, key, revision, account, cache, attempt, session]);
   return { ...(state?.key === key ? state : {}), retry };
@@ -33,21 +34,28 @@ export function usePlayers(account, pro, enabled, cache, session) {
 
 function ManagePerson({ person, profiles, edit, busy, pro }) {
   const [name, rename] = useState(person.name);
+  useEffect(() => rename(person.name), [person.name]);
   const [target, choose] = useState('');
   const [confirm, ask] = useState(null);
   const selected = profiles.find(p => p.id === target);
   const apply = body => edit({ profileId: person.id, ...body });
   return <>
-    <form className="pl-inline pl-actions" onSubmit={e => { e.preventDefault(); apply({ op:'rename', name: name.trim() }); }}>
+    <form className="pl-inline pl-actions" onSubmit={e => {
+      e.preventDefault();
+      e.currentTarget.elements[0].focus(); // Rename is disabled from here on
+      apply({ op:'rename', name: clean(name) });
+    }}>
       <label>Display name<input maxLength={80} required value={name} onChange={e => rename(e.target.value)}/></label>
-      <button className="btn" disabled={busy || !name.trim() || name.trim() === person.name}>Rename</button>
+      <button className="btn" disabled={busy || !clean(name) || clean(name) === person.name}>Rename</button>
       {!person.isSelf && !pro && <button type="button" className="btn" disabled={busy}
         onClick={() => apply({ op: 'track', tracked: !person.tracked })}>{person.tracked ? 'Stop tracking' : 'Track opponent'}</button>}
     </form>
     {person.refs.map(r => <div className="pl-inline" key={r.ref}>
       <b>…{r.ref.slice(-6)}</b><span>{r.aliases.join(' · ') || 'No nicknames'}</span>
-      {person.refs.length > 1 && <button className="link-btn" onClick={() => ask({ op:'unlink', ref:r.ref,
-        message:'Move this ID and its previous observations to a separate profile?' })}>{person.isSelf ? 'Move to separate profile' : 'Unlink ID'}</button>}
+      {(person.isSelf || person.refs.length > 1) && <button className="link-btn" onClick={() => ask({ op:'unlink', ref:r.ref,
+        message:'Move this ID and its previous observations to a separate profile?' +
+          (person.isSelf ? ' Sessions and ledgers saved with this ID count as yours until you delete them.' : '') +
+          (person.refs.length > 1 ? '' : ' You’ll choose your player again on the next import.') })}>{person.isSelf ? 'Move to separate profile' : 'Unlink ID'}</button>}
     </div>)}
     {profiles.length > 1 && <div className="pl-inline">
       <Dropdown aria-label="Merge with" value={target} onChange={e => { choose(e.target.value); ask(null); }}>
@@ -55,7 +63,7 @@ function ManagePerson({ person, profiles, edit, busy, pro }) {
         {profiles.filter(p => p.id !== person.id).map(p => <option value={p.id} key={p.id}>{p.name} · {p.isSelf ? 'You' : '…' + p.refs[0].ref.slice(-6)}</option>)}
       </Dropdown>
       <button className="btn" disabled={!selected || busy} onClick={() => ask({ op: 'merge', sourceId: selected.id,
-        message: 'Combine ' + selected.name + ' with ' + person.name + '? Their history will be recalculated under ' +
+        message: 'Combine ' + selected.name + ' with ' + person.name + '? Their hands will be counted under ' +
           person.name + (selected.isSelf || person.isSelf ? ' as your own player.' : '.') })}>Merge profiles</button>
     </div>}
     {confirm && <div className="pl-inline" role="group" aria-label="Confirm profile change">
@@ -80,7 +88,7 @@ export function PlayerManager({ directory, refresh, pro, hasHistory, onReset, sa
   const { profiles } = directory;
   const person = profiles.find(p => p.id === selected) || profiles[0];
   async function edit(body, fromDialog = false) {
-    setBusy(true);
+    setBusy(!fromDialog); // the button behind a dialog gets the focus back
     setError('');
     controller.current = new AbortController();
     try {
@@ -91,30 +99,35 @@ export function PlayerManager({ directory, refresh, pro, hasHistory, onReset, sa
       ask(null);
       refresh();
     } catch (e) {
-      if (!fromDialog) setError(e.message);
+      // The change may be stored although its answer was lost.
+      refresh();
+      // The profile changed elsewhere. Its new IDs are listed behind the dialog.
+      const changed = [404, 409].includes(e.status);
+      if (changed) ask(null);
+      if (changed || !fromDialog) setError(e.message);
       return { ok:false, error:e.message };
     } finally { setBusy(false); }
   }
   return <details className="pl-people">
     <summary>Manage players <span>{profiles.length} {profiles.length === 1 ? 'profile' : 'profiles'}</span><ChevronDown size={16}/></summary>
     <p>Display names are private to your account. Merges update past observations. Hands without a player ID stay separate.</p>
-    {!pro && <p>Tracking {profiles.filter(p => p.tracked).length} of 3 opponents on Free.</p>}
+    {!pro && profiles.length > 0 && <p>Tracking {profiles.filter(p => p.tracked).length} of 3 opponents on Free.</p>}
     {person && <Dropdown aria-label="Manage player" value={person.id} onChange={e => { setError(''); choose(e.target.value); }}>
       {profiles.map(p => <option key={p.id} value={p.id}>{p.name} · {p.isSelf ? 'You' : '…' + p.refs[0].ref.slice(-6)}</option>)}
     </Dropdown>}
-    {person && <ManagePerson key={person.id + person.name} {...{ person, profiles, edit, busy, pro }}/>}
+    {person && <ManagePerson key={person.id} {...{ person, profiles, edit, busy, pro }}/>}
     {person?.isSelf && navigate && <p>To forget your own IDs, open Data &amp; Privacy in <button className="link-btn"
       onClick={() => navigate('account')}>Account settings</button>.</p>}
     {(profiles.some(p => !p.isSelf) || hasHistory) && <div className="pl-inline pl-reset">
       {person && !person.isSelf && <>
         <button className="btn" disabled={busy || saving} onClick={() => ask({
           title:'Reset statistics for ' + person.name + '?', action:'Reset statistics',
-          body:{ op:'resetStats', profileId:person.id },
+          body:{ op:'resetStats', profileId:person.id, refs:person.refs.map(r => r.ref) },
           detail:'Clear observations from every linked ID. Their name, aliases and linked IDs will stay together for future hands.',
         })}>Reset statistics</button>
         <button className="btn" disabled={busy || saving} onClick={() => ask({
           title:'Delete ' + person.name + '?', action:'Delete opponent',
-          body:{ op:'deleteOpponent', profileId:person.id },
+          body:{ op:'deleteOpponent', profileId:person.id, refs:person.refs.map(r => r.ref) },
           detail:'Remove this profile, its aliases, linked IDs and all its observations.',
         })}>Delete opponent</button>
       </>}
@@ -128,7 +141,7 @@ export function PlayerManager({ directory, refresh, pro, hasHistory, onReset, sa
     {prompt && <ConfirmDialog title={prompt.title} action={prompt.action} phrase={prompt.body.confirmation}
       onCancel={() => ask(null)} onConfirm={() => edit(prompt.body, true)}>
       <p>{prompt.detail}</p>
-      <p>Your personal stats, bankroll and saved replays will stay intact. This can’t be undone.</p>
+      <p>Your personal stats, bankroll, saved replays and saved solves will stay intact, with the names stored in them. This can’t be undone.</p>
     </ConfirmDialog>}
     {error && <p role="alert">{error}</p>}
   </details>;
@@ -140,13 +153,14 @@ export function SavePlayers({ temporary, onSaved }) {
   const saving = sync?.done != null;
   const count = new Set(scan.people.map(p => p.profileId || p.group)).size;
   return <div className="pl-table-stats">
-    <p><strong>{count} players · {scan.table.length.toLocaleString('en-US')} hands at the table</strong>
+    <p><strong>{count} players · {scan.table.length.toLocaleString('en-US')} {scan.table.length === 1 ? 'hand' : 'hands'} at the table</strong>
       <small>Save names and tendencies from the whole table, including hands you missed. Replays are saved separately.</small></p>
     {!sync || saving || sync.error ? <button className="btn" disabled={saving} onClick={async () => {
       await savePlayers();
       onSaved?.();
     }}>{saving ? 'Saving ' + sync.done + ' of ' + scan.table.length : sync?.error ? 'Retry player stats' : 'Save player stats'}</button> :
       <span role="status">{sync.added} added · {sync.duplicates} already tracked{sync.skipped ? ' · ' + sync.skipped + ' without complete IDs' : ''}</span>}
+    {saving && sync.resumeAt && <SaveWait resumeAt={sync.resumeAt}/>}
     {sync?.error && <span role="alert">{sync.error} Retrying won’t duplicate hands.</span>}
   </div>;
 }

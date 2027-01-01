@@ -5,10 +5,10 @@ import * as api from './library.js';
 // without a provider (unit tests) everything reads as signed out
 const STUB = {
   available: false, plan: 'free', limits: null, userKey: '',
-  ranges: [], rangesLoaded: false, refreshRanges: async () => {},
+  ranges: [], rangesLoaded: false, rangesError: null, refreshRanges: async () => {},
   saveRange: async () => ({ ok: false, error: 'Sign in to save ranges' }),
   updateRange: async () => ({ ok: false }), deleteRange: async () => ({ ok: false }),
-  solves: [], solvesLoaded: false, refreshSolves: async () => {},
+  solves: [], solvesLoaded: false, solvesError: null, refreshSolves: async () => {},
   saveSolve: async () => ({ ok: false, error: 'Sign in to save solves' }),
   renameSolve: async () => ({ ok: false }), deleteSolve: async () => ({ ok: false }),
   openPlans: () => {}, clearLibrary: () => {},
@@ -16,12 +16,28 @@ const STUB = {
 
 const LibraryContext = createContext(STUB);
 
+// Waits for running changes and reads the list again if another one starts meanwhile.
+async function readList(active, changes, load) {
+  for (;;) {
+    const before = active[changes];
+    await before;
+    const res = await load();
+    if (before === active[changes]) return res;
+  }
+}
+function change(active, changes, request) {
+  active[changes] = Promise.all([active[changes], request]);
+  return request;
+}
+
 export function LibraryProvider({ children }) {
   const { user, plan, openPlans } = useAuth();
   const [ranges, setRanges] = useState([]);
   const [rangesLoaded, setRangesLoaded] = useState(false);
+  const [rangesError, setRangesError] = useState(null);
   const [solves, setSolves] = useState([]);
   const [solvesLoaded, setSolvesLoaded] = useState(false);
+  const [solvesError, setSolvesError] = useState(null);
   const userKey = user ? (user.id || user.email || 'user') : '';
 
   // Discard outstanding requests too. A late response must never repopulate
@@ -29,8 +45,8 @@ export function LibraryProvider({ children }) {
   const inflight = useRef({});
   const clearLibrary = useCallback(() => {
     inflight.current = {};
-    setRanges([]); setRangesLoaded(false);
-    setSolves([]); setSolvesLoaded(false);
+    setRanges([]); setRangesLoaded(false); setRangesError(null);
+    setSolves([]); setSolvesLoaded(false); setSolvesError(null);
   }, []);
   useLayoutEffect(clearLibrary, [userKey, clearLibrary]);
 
@@ -39,10 +55,12 @@ export function LibraryProvider({ children }) {
     if (!userKey) return;
     const active = inflight.current;
     if (!active.ranges) {
-      active.ranges = api.listRanges().then(res => {
+      setRangesError(null);
+      active.ranges = readList(active, 'rangeChanges', api.listRanges).then(res => {
         if (active !== inflight.current) return;
         if (res.ok) setRanges(res.ranges || []);
-        setRangesLoaded(true);
+        setRangesLoaded(res.ok);
+        setRangesError(res.ok ? null : res.error);
       }).finally(() => { active.ranges = null; });
     }
     return active.ranges;
@@ -52,10 +70,12 @@ export function LibraryProvider({ children }) {
     if (!userKey) return;
     const active = inflight.current;
     if (!active.solves) {
-      active.solves = api.listSolves().then(res => {
+      setSolvesError(null);
+      active.solves = readList(active, 'solveChanges', api.listSolves).then(res => {
         if (active !== inflight.current) return;
         if (res.ok) setSolves(res.solves || []);
-        setSolvesLoaded(true);
+        setSolvesLoaded(res.ok);
+        setSolvesError(res.ok ? null : res.error);
       }).finally(() => { active.solves = null; });
     }
     return active.solves;
@@ -63,43 +83,44 @@ export function LibraryProvider({ children }) {
 
   const saveRange = useCallback(async (name, keys) => {
     const active = inflight.current;
-    const res = await api.createRange({ name, keys });
-    if (res.ok && active === inflight.current) setRanges(prev => [res.range, ...prev]);
+    const res = await change(active, 'rangeChanges', api.createRange({ name, keys }));
+    if (res.ok && res.range && active === inflight.current) setRanges(prev => [res.range, ...prev.filter(r => r.id !== res.range.id)]);
     return res;
   }, []);
 
   const updateRange = useCallback(async (id, fields) => {
     setRanges(prev => prev.map(r => (r.id === id ? { ...r, ...fields } : r)));
-    const res = await api.updateRange(id, fields);
+    const res = await change(inflight.current, 'rangeChanges', api.updateRange(id, fields));
     if (!res.ok) refreshRanges();
     return res;
   }, [refreshRanges]);
 
   const deleteRange = useCallback(async (id) => {
-    setRanges(prev => prev.filter(r => r.id !== id));
-    const res = await api.deleteRange(id);
-    if (!res.ok) refreshRanges();
+    const res = await change(inflight.current, 'rangeChanges', api.deleteRange(id));
+    // Not before: without a connection the list could not be read again either.
+    if (res.ok) setRanges(prev => prev.filter(r => r.id !== id));
+    else refreshRanges();
     return res;
   }, [refreshRanges]);
 
   const saveSolve = useCallback(async (name, config, summary) => {
     const active = inflight.current;
-    const res = await api.createSolve({ name, config, summary });
-    if (res.ok && active === inflight.current) setSolves(prev => [res.solve, ...prev]);
+    const res = await change(active, 'solveChanges', api.createSolve({ name, config, summary }));
+    if (res.ok && res.solve && active === inflight.current) setSolves(prev => [res.solve, ...prev.filter(s => s.id !== res.solve.id)]);
     return res;
   }, []);
 
   const renameSolve = useCallback(async (id, name) => {
     setSolves(prev => prev.map(s => (s.id === id ? { ...s, name } : s)));
-    const res = await api.renameSolve(id, name);
+    const res = await change(inflight.current, 'solveChanges', api.renameSolve(id, name));
     if (!res.ok) refreshSolves();
     return res;
   }, [refreshSolves]);
 
   const deleteSolve = useCallback(async (id) => {
-    setSolves(prev => prev.filter(s => s.id !== id));
-    const res = await api.deleteSolve(id);
-    if (!res.ok) refreshSolves();
+    const res = await change(inflight.current, 'solveChanges', api.deleteSolve(id));
+    if (res.ok) setSolves(prev => prev.filter(s => s.id !== id));
+    else refreshSolves();
     return res;
   }, [refreshSolves]);
 
@@ -108,11 +129,11 @@ export function LibraryProvider({ children }) {
     userKey,
     plan: plan.plan,
     limits: plan.limits ? plan.limits[plan.plan] : null,
-    ranges, rangesLoaded, refreshRanges, saveRange, updateRange, deleteRange,
-    solves, solvesLoaded, refreshSolves, saveSolve, renameSolve, deleteSolve,
+    ranges, rangesLoaded, rangesError, refreshRanges, saveRange, updateRange, deleteRange,
+    solves, solvesLoaded, solvesError, refreshSolves, saveSolve, renameSolve, deleteSolve,
     openPlans, clearLibrary,
-  }), [user, userKey, plan, ranges, rangesLoaded, refreshRanges, saveRange, updateRange, deleteRange,
-    solves, solvesLoaded, refreshSolves, saveSolve, renameSolve, deleteSolve, openPlans, clearLibrary]);
+  }), [user, userKey, plan, ranges, rangesLoaded, rangesError, refreshRanges, saveRange, updateRange, deleteRange,
+    solves, solvesLoaded, solvesError, refreshSolves, saveSolve, renameSolve, deleteSolve, openPlans, clearLibrary]);
 
   return <LibraryContext.Provider value={value}>{children}</LibraryContext.Provider>;
 }

@@ -10,6 +10,8 @@ export function formatAmount(value, unit, signed = true) {
   return sign + (unit === 'chips' ? chips.format(amount) : unit + cash.format(amount / 100));
 }
 
+export const unitName = unit => unit === 'chips' ? 'Chips' : 'Cash (' + unit + ')';
+
 export function formatDuration(minutes) {
   if (!Number.isFinite(minutes) || minutes <= 0) return '—';
   if (minutes < 1) return '<1m';
@@ -24,6 +26,11 @@ const playedAt = row => row.start || row.end ? Date.parse(row.start || row.end) 
 export function playDay(row) {
   const time = playedAt(row);
   return Number.isFinite(time) ? iso(time) : '';
+}
+// One table stays one result, even when it is used again days later.
+export function lastDay(row) {
+  const end = Date.parse(row.end);
+  return end - Date.parse(row.start) > day ? iso(end) : '';
 }
 export const snapshot = row => row.stack > 0;
 export const timed = row => !snapshot(row) && Number.isFinite(row.minutes) && row.minutes > 0 &&
@@ -76,19 +83,19 @@ export function periodResults(rows, period, today = Date.now()) {
   return { current: inWindow(end), previous: inWindow(end - range), label: 'prior ' + period + ' days' };
 }
 
-// rows is the chronological, single-unit set from orderedLedgers. A stack
-// still at the table is a snapshot, excluded until the session is settled.
+// rows is the chronological, single-unit set from orderedLedgers. PokerNow
+// turns a stack into a buy-out only when the player quits, so a stack that is
+// left on the ledger counts as cashed out.
 export function bankrollSummary(rows) {
   let net = 0, buyIn = 0, buyOut = 0, count = 0, wins = 0;
   let timedNet = 0, minutes = 0, timedCount = 0;
   let total = 0, peak = 0, maxDrop = 0;
   const series = [], days = new Map();
   for (const row of rows) {
-    if (snapshot(row)) continue;
     count++;
     net += row.net;
     buyIn += row.buyIn;
-    buyOut += row.buyOut;
+    buyOut += row.buyOut + row.stack;
     if (row.net > 0) wins++;
     if (timed(row)) {
       timedNet += row.net;
@@ -120,7 +127,6 @@ export function sharedTables(rows) {
   const players = new Map();
   let ambiguous = false;
   for (const row of rows) {
-    if (snapshot(row)) continue;
     const names = new Map();
     for (const { name, net } of row.opponents || []) {
       names.set(name, names.has(name) || row.hero === name ? null : net);

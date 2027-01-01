@@ -299,7 +299,7 @@ Each case is individually assertable. Nothing here is implemented yet.
 
 *Risk:* Equity is the headline number on every seat; the unknown-cards bail-out ({}) and the sole-active short-circuit (100%) are unexercised, so a regression could show garbage equity computed from incomplete information.
 
-- [ ] Frame where an active seat has cards:null (the test HAND's 'rex' before folding): computeFrameEquity returns {} → no .replay-seat-eq bars rendered for anyone
+- [ ] Frame where an active seat has cards:null (the test HAND's 'player_test01' before folding): computeFrameEquity returns {} → no .replay-seat-eq bars rendered for anyone
 - [ ] After the unknown-cards seat folds, equity bars appear for the two known-card seats (await the setTimeout(0) tick with findBy*) and the percentages sum to ~100
 - [ ] Frame with one non-folded seat: that seat's equity is exactly 100/win 100/tie 0 without calling PokerEngine.calculate (vi.mock pokerEngine and assert zero calls)
 - [ ] Cache key: stepping between two frames on the same street with the same folded set re-uses the cache — mock PokerEngine.calculate and assert it is called once, not once per frame
@@ -704,7 +704,7 @@ Each case is individually assertable. Nothing here is implemented yet.
 - [ ] With a populated snapshot and a signed-in user, clearAll() POSTs once to /api/searches with {name:null, players, board, playerNames, scenario, odds} and keepalive:true.
 - [ ] Dedupe: a second boundary (e.g. dealRandom right after) without edits does not POST again because snap.scenario === lastSavedScenarioRef.current.
 - [ ] Failed commit POST resets lastSavedScenarioRef to null so the next boundary retries the save.
-- [ ] pagehide event (and visibilitychange to 'hidden') calls commitToHistory(true) which uses navigator.sendBeacon('/api/searches', Blob) instead of fetch when sendBeacon exists; visibilityState 'visible' does not trigger it.
+- [ ] pagehide event calls commitToHistory(true) which uses navigator.sendBeacon('/api/searches', Blob) instead of fetch when sendBeacon exists; visibilitychange to 'hidden' saves with fetch, so that a refusal is noticed, and visibilityState 'visible' saves nothing.
 - [ ] Signed out: commitToHistory is a no-op (early return, no fetch and no beacon).
 - [ ] loadHistoryItem sets lastSavedScenarioRef to the loaded item's scenario, so loading then immediately hitting a boundary does not re-save the same row.
 
@@ -723,7 +723,7 @@ Each case is individually assertable. Nothing here is implemented yet.
 
 *Risk:* Share and Hand history are only reachable through this menu when signed in; a regression strands both features.
 
-- [ ] With AuthContext user {name:'Arun', email:'a@b.c'} (mock GET /api/auth/session), the chip shows 'Arun' and an initial avatar 'A'; with user.image set, an <img class='user-avatar-img'> renders instead.
+- [ ] With AuthContext user {name:'user_test01', email:'a@b.c'} (mock GET /api/auth/session), the chip shows 'user_test01' and an initial avatar 'U'; with user.image set, an <img class='user-avatar-img'> renders instead.
 - [ ] Clicking the chip opens the menu with exactly 'Hand history', 'Share', and 'Sign out' items plus the name/email header.
 - [ ] 'Hand history' closes the menu, opens the HistoryDrawer, and triggers GET /api/searches (refreshHistory).
 - [ ] 'Share' closes the menu and opens ShareModal whose input value is buildShareUrl output (contains the scenario hash).
@@ -734,14 +734,14 @@ Each case is individually assertable. Nothing here is implemented yet.
 
 *Risk:* Every authenticated request depends on this flow; dropping the csrfToken from the form bodies or breaking the 429/invalid-credentials branches locks users out or hides rate-limit security signals.
 
-- [ ] On mount, GET /api/auth/session ok:{user:X} sets user; ok:false or rejection sets user null and loading false either way.
+- [ ] On mount, GET /api/auth/session ok:{user:X} sets user, ok:{user:null} means signed out. ok:false or a rejection is no answer: it is asked again after 1, 2, 4 seconds and so on, and a device that was signed in shows 'Sign in' only after the third failure.
 - [ ] Providers fetch returning {google:{},credentials:{}} yields oauth=['google'] ('credentials' filtered out) and the AuthModal shows 'Continue with Google'; without google the button and divider are absent.
 - [ ] submitCredentials (signin): fetches /api/auth/csrf first, then POSTs /api/auth/callback/credentials with redirect:'manual', Content-Type x-www-form-urlencoded, and a body containing csrfToken, username, password, redirect:'false'.
-- [ ] Username is trimmed and lowercased before submit ('  Arun ' -> 'arun' in the request body).
+- [ ] Username is trimmed and lowercased before submit ('  User_test01 ' -> 'user_test01' in the request body).
 - [ ] A 429 from the callback shows 'Too many sign-in attempts. Try again in a few minutes.' in the modal and keeps it open.
-- [ ] When refresh() after the callback returns no user, the modal shows 'Invalid username or password'.
+- [ ] An answer whose url has error=CredentialsSignin shows 'Invalid username or password'; any other error, a status of 400 or more, or no session afterwards shows 'Could not sign you in right now. Please try again.'
 - [ ] signup mode: POST /api/auth/signup runs first; a non-ok response with {error:'taken'} surfaces 'taken' and the credentials callback is never called.
-- [ ] signOut: fetches csrf, POSTs /api/auth/signout, and clears user even when the fetch rejects (finally block), then re-calls refresh().
+- [ ] signOut: fetches csrf, POSTs /api/auth/signout, then asks the server. The user is cleared only when nobody is signed in any more; otherwise 'Could not sign out.' appears with 'Try again'.
 - [ ] useAuth outside AuthProvider throws 'useAuth must be used inside AuthProvider'.
 
 ### [P1] HistoryDrawer filters, clear-unfavorited confirm, states (HistoryDrawer.jsx)
@@ -882,11 +882,11 @@ Each case is individually assertable. Nothing here is implemented yet.
 
 *Risk:* The global signupAll limiter is the only defense against distributed signup floods, and it is currently never exercised; Retry-After values are also unasserted everywhere.
 
-- [ ] limit mocked per-kind: ('signup', ip) ok but ('signupAll','all') returns {ok:false,retryAfter:600} -> 429, Retry-After '600', body mentions 'busy', and prisma.user.findUnique NOT called.
+- [ ] limit mocked per-kind: ('signup', ip) ok but ('signupAll','all') returns {ok:false,retryAfter:600} -> 429, Retry-After '600', body mentions 'busy', and prisma.user.create NOT called.
 - [ ] Per-IP 429 includes Retry-After header equal to String(rl.retryAfter) (existing test only checks status 66-69).
-- [ ] limit is called first with ('signup','1.2.3.4') then ('signupAll','all') — exact key assertions.
+- [ ] A new account calls limit with ('signupTry','1.2.3.4'), ('signup','1.2.3.4') and ('signupAll','all') in this order; a refused request never uses the last two.
 - [ ] username of 33 chars -> 400; username exactly 3 and exactly 32 chars -> 200 (boundary).
-- [ ] password of 201 chars -> 400; password exactly 8 -> 200.
+- [ ] password of 73 bytes -> 400; password exactly 8 characters or 72 bytes -> 200; a password that is not text -> 400.
 - [ ] username '  spaced  ' -> created with email 'spaced' (trim before length/regex checks).
 - [ ] name omitted -> displayName falls back to the username; name of 100 chars -> stored name length 80 (the .slice(0,80) after cleanName).
 - [ ] prisma.user.create rejects -> 500.
@@ -906,7 +906,7 @@ Each case is individually assertable. Nothing here is implemented yet.
 
 - [ ] For each of POST /api/searches, PATCH and DELETE /api/searches/[id] with 'sec-fetch-site':'cross-site': 403 AND auth() was never called (current 403 tests assert status only, not that the check short-circuits before session/DB work).
 - [ ] 'sec-fetch-site':'same-site' and 'same-origin' and a missing header all pass through to normal handling (non-browser clients without the header are not blocked).
-- [ ] Signup POST intentionally has no sec-fetch-site check — document via a test that cross-site signup is allowed (or flag it for a product decision) so the asymmetry is explicit.
+- [ ] Signup POST with 'sec-fetch-site':'cross-site' -> 403 before any limit or database call.
 
 ### [P2] searches GET ordering and response hygiene
 
@@ -937,7 +937,7 @@ Each case is individually assertable. Nothing here is implemented yet.
 *Risk:* If the `${kind}:${identifier}` key prefix or the catch-and-fall-through on redis errors regresses, login attempts share buckets with reads or rate limiting silently turns off when redis is down.
 
 - [ ] kind isolation: with no Upstash env, exhaust limit('login', 'u1') (11 calls, 10 allowed); assert limit('save', 'u1') still returns ok:true because the in-memory key is 'login:u1' vs 'save:u1'
-- [ ] per-kind config is applied: limit('login', x) blocks on the 11th call (n=10), limit('save', y) blocks on the 61st (n=60), limit('signupAll', z) on the 21st — pin the LIMITS numbers so an accidental edit fails a test
+- [ ] per-kind config is applied: limit('login', x) blocks on the 11th call (n=10), limit('save', y) blocks on the 61st (n=60), limit('signupAll', z) on the 201st — pin the LIMITS numbers so an accidental edit fails a test
 - [ ] LIMITS internal consistency: for every kind, parse the upstash window string ('5 m', '60 m', '10 m', '1 m') and assert it equals the ms field — catches drift between the sliding-window config and the in-memory fallback window
 - [ ] Upstash success mapping: vi.stubEnv UPSTASH_REDIS_REST_URL/TOKEN, vi.mock('@upstash/ratelimit') and '@upstash/redis', vi.resetModules + dynamic import (hasUpstash/limiters are evaluated at module load); mocked limit() resolving { success: false, reset: Date.now()+5000 } must yield { ok: false, retryAfter: 5 }
 - [ ] Upstash retryAfter clamp: mocked reset in the past (reset < Date.now()) yields retryAfter 0 via Math.max(0, ...), never negative
@@ -1021,7 +1021,7 @@ Frontend-to-backend API contract tests with shared fixtures. frontend/src/App.js
 
 ### [P1] Cross-subsystem round-trip integration tests: parsePokerNowLog -> convertHandsFor -> the replay object -> initState/buildReplay frames -> encodeReplay -> decodeReplay -> ReplayerView render; and decodeScenario -> simulate
 
-Cross-subsystem round-trip integration tests: parsePokerNowLog -> convertHandsFor -> the replay object -> initState/buildReplay frames -> encodeReplay -> decodeReplay -> ReplayerView render; and decodeScenario -> simulate. Every auditor tested their codec/engine in isolation with synthetic inputs; no test ever feeds one subsystem's real output into the next subsystem's input. Real PokerNow export logs already sit in /Users/arun/Downloads/PokerNow Import and /Users/arun/Downloads/PokerNow Import 2 and could seed a fixture corpus.
+Cross-subsystem round-trip integration tests: parsePokerNowLog -> convertHandsFor -> the replay object -> initState/buildReplay frames -> encodeReplay -> decodeReplay -> ReplayerView render; and decodeScenario -> simulate. Every auditor tested their codec/engine in isolation with synthetic inputs; no test ever feeds one subsystem's real output into the next subsystem's input. Real PokerNow export logs could seed a fixture corpus.
 
 *Why:* The import->replay pipeline is the product's main data path, and the hand object produced by pokernowImport.js is consumed by replayerEngine.js/replayShare.js with no shared schema or type — a field rename, cents-vs-chips mismatch, or seat-index convention change passes all eight subsystems' unit suites while breaking every imported hand. One test that imports a real log fixture and steps the resulting replay to showdown (asserting pot conservation and a successful share round-trip) would catch whole-pipeline drift no per-subsystem test can.
 

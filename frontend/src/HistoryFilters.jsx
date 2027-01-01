@@ -6,7 +6,7 @@ import './people.css';
 export function historyMatchesFormat(row, format) {
   if (!format) return true;
   const n = row.stats?.players ?? row.seats?.length ??
-    (typeof row.players === 'number' ? row.players : dealtCount(row.replay));
+    (typeof row.players === 'number' ? row.players : row.replay ? dealtCount(row.replay) : row.playerCount);
   if (/^(?:[2-9]|10)$/.test(format)) return n === Number(format);
   return (formatForCount(n) || row.format || row.stats?.format) === format;
 }

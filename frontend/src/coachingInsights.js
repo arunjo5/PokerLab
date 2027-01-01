@@ -2,17 +2,20 @@
 // describe results only. They never determine which actions get flagged.
 import { screenHand } from './handReview.js';
 import { ReplayEngine } from './replayerEngine.js';
-import { aggregate, analyzeHand, handLabel, sessionKey, sessionName, threeBetOpportunity } from './sessionStats.js';
+import { aggregate, analyzeHand, handLabel, isWalk, sessionKey, sessionName, threeBetOpportunity } from './sessionStats.js';
+import { preflop } from './sessionGrading.js';
 import { cardsToKey } from './solverEngine.js';
 import { dealtCount, formatForCount } from './handFormat.js';
-import { playedTime } from './historyDates.js';
+import { playedTime, sittings } from './historyDates.js';
 
 const streets = ReplayEngine.STREET_NAMES;
 const maxExamples = 6;
+const periodHands = 50;
 const percent = n => Math.round(100 * n) + '%';
 
 // Thresholds surface recurring decisions for study, not optimal frequencies.
 // One observation per hand per rule, even if a player acts more than once.
+// `agrees` lists the preflop guide's answers that would also count as a hit.
 const common = [
   {
     id: 'river-calls', title: 'Calling large river bets', mode: 'river', config: { decision: 'facing' },
@@ -22,11 +25,13 @@ const common = [
   {
     id: 'bb-folds', title: 'Folding the big blind', mode: 'preflop', config: { position: 'BB', decision: 'facing' },
     minimum: 8, rate: .75, event: 'Big blind folds against a single open to 2–3 bb',
+    agrees: ['Fold'],
     guide: 'Separate early opens from steals. Check how the price and your cards change your decision.',
   },
   {
     id: 'oop-entries', title: 'Defending out of position', mode: 'preflop', config: { decision: 'facing' },
     minimum: 10, rate: .7, event: 'Calls or raises from the blinds against a single 2–3 bb open, out of position',
+    agrees: ['Call', '3-bet'],
     guide: 'Review the weakest hands you continued with. Playing heads up or facing a wide button range can justify more defenses.',
   },
   {
@@ -45,21 +50,25 @@ const headsUpRules = [
   {
     id: 'button-folds', title: 'Folding the button', mode: 'preflop', config: { position: 'BTN', decision: 'leading' },
     minimum: 12, rate: .25, event: 'First-in folds from the button at 12 bb or deeper',
+    agrees: ['Fold'],
     guide: 'The button acts last after the flop. Compare your closest folds with a small raise or a limp.',
   },
   {
     id: 'limp-checks', title: 'Checking against limps', mode: 'preflop', config: { position: 'BB', decision: 'vsLimp' },
     minimum: 12, rate: .90, event: 'Big blind checks after the button limps',
+    agrees: ['Check'],
     guide: 'Checking costs nothing. Look for stronger holdings that could raise for value against a frequent limper.',
   },
   {
     id: 'threebet-folds', title: 'Folding to 3-bets', mode: 'preflop', config: { position: 'BTN', decision: 'vs3bet' },
     minimum: 8, rate: .70, event: 'Button folds against a non-all-in 3-bet after opening to 2–3 bb',
+    agrees: ['Fold'],
     guide: 'Compare the price and stack depth. Which suited hands could call in position and which premiums could 4-bet?',
   },
   {
     id: 'passive-defense', title: 'Calling without reraising', mode: 'preflop', config: { position: 'BB', decision: 'facing' },
     minimum: 16, rate: .90, event: 'Calls among big blind defenses against 2–3 bb button opens',
+    agrees: ['Call', 'Fold'],
     guide: 'Look through your strongest calls. Consider 3-betting for value against a wide opening range.',
   },
 ];
@@ -70,13 +79,21 @@ function formatRules(format) {
   return [...common.map(rule => rates[rule.id] ? { ...rule, rate: rates[rule.id] } : rule), ...headsUpRules];
 }
 
-function bucket() {
-  return { sample: 0, hits: 0, examples: [], sb: 0, byDay: new Map() };
+function bucket(agrees = []) {
+  return { sample: 0, hits: 0, agreed: 0, agrees, examples: [], sb: 0, byDay: new Map(), seats: new Map() };
+}
+
+// Hands with a replay come first, because only they can be opened.
+export function addExample(examples, item, limit) {
+  const gap = item.archived ? -1 : examples.findIndex(e => e.archived);
+  examples.splice(gap < 0 ? examples.length : gap, 0, item);
+  examples.splice(limit);
 }
 
 function record(group, hit, hand, frame, action, practiceOnly) {
   if (group.capture) return group.capture(hit, frame, action);
   group.sample++;
+  group.seats.set(hand.seats, 1 + (group.seats.get(hand.seats) || 0));
   if (hand.day) {
     const day = group.byDay.get(hand.day) || { sample: 0, hits: 0 };
     day.sample++;
@@ -85,10 +102,11 @@ function record(group, hit, hand, frame, action, practiceOnly) {
   }
   if (!hit) return;
   group.hits++;
+  if (group.agrees.includes(hand.targets[frame])) group.agreed++;
   if (hand.pos === 'SB') group.sb++;
-  if (!practiceOnly && group.examples.length < maxExamples) {
+  if (!practiceOnly) {
     const { id, label, pos, key } = hand;
-    group.examples.push({ id, label, pos, key, frame, action, ...(hand.archived && { archived: true }) });
+    addExample(group.examples, { id, label, pos, key, frame, action, ...(hand.archived && { archived: true }) }, maxExamples);
   }
 }
 
@@ -103,8 +121,10 @@ function readHand(row) {
   if (seats < 2) return null;
   const pos = seats === replay.setup.seats.length ? seat.pos || 'Unknown' : ReplayEngine.posLabel(replay.setup, hero);
   const key = seat.cards?.length === 2 ? cardsToKey(...seat.cards) : null;
+  const format = formatForCount(seats), targets = {};
+  if (key) for (const d of result.decisions) if (!d.street) targets[d.frame] = preflop({ hero, replay }, d, format)?.target;
   return {
-    id: row.id, label: handLabel(row.name), pos, key, seats, format: formatForCount(seats),
+    id: row.id, label: handLabel(row.name), pos, key, seats, format, targets,
     ...result, netBb: result.net == null ? null : result.net / replay.setup.bb,
   };
 }
@@ -114,7 +134,7 @@ function observe(samples, sizing, hand, replay, practiceOnly) {
   const [first, reply] = hand.decisions;
   const hu = hand.seats === 2;
   // Preflop guide thresholds assume a standard blind structure.
-  const regularPreflop = !setup.posts && first?.street === 0;
+  const regularPreflop = !setup.posts && !setup.dead && first?.street === 0;
   if (hu && regularPreflop && !setup.ante && !setup.antes?.some(Boolean)) {
     const [button, bigBlind] = ReplayEngine.dealtOrder(setup);
     const stack = Math.min(setup.seats[button].stack, setup.seats[bigBlind].stack);
@@ -157,7 +177,8 @@ function observe(samples, sizing, hand, replay, practiceOnly) {
         actions[index - 1]?.street === 3 && actions[index - 1].type === 'check') {
       record(samples['river-value'], d.category === 'value', hand, d.frame, 'check back', practiceOnly);
     }
-    if (d.street === 3 && d.call > 0 && d.eligiblePot > d.call && d.call >= .75 * (d.eligiblePot - d.call)) {
+    // PokerNow rounds a three-quarter bet down, so judge the whole percent we show.
+    if (d.street === 3 && d.call > 0 && d.eligiblePot > d.call && Math.round(100 * d.call / (d.eligiblePot - d.call)) >= 75) {
       const prior = actions.slice(0, index);
       const live = hand.seats - prior.filter(a => a.type === 'fold').length;
       const wagers = prior.filter(a => a.street === 3 && a.type !== 'check');
@@ -196,10 +217,14 @@ function rateChange(group, splitDay, rule, sizes) {
   }
   const prior = before.hits / before.sample, current = after.hits / after.sample;
   if (prior < rule.rate && current < rule.rate) return null;
+  // A difference within 1.96 standard errors can be chance.
+  const pooled = (before.hits + after.hits) / (before.sample + after.sample);
+  const error = Math.sqrt(pooled * (1 - pooled) * (1 / before.sample + 1 / after.sample));
+  const changed = Math.abs(current - prior) > 1.96 * error;
   return {
-    before, after, delta: Math.round(100 * (current - prior)),
+    before, after, delta: Math.round(100 * (current - prior)), changed,
     recurring: prior >= rule.rate && current >= rule.rate,
-    cleared: prior >= rule.rate && current < rule.rate,
+    cleared: changed && prior >= rule.rate && current < rule.rate,
   };
 }
 
@@ -218,16 +243,19 @@ function findingsFor({ samples, sizing, rules, format }, periods) {
     const threshold = sizingRule ? 'At least 25% each at ≤35% pot and ≥90% pot' : percent(rule.rate) + ' or more';
     const event = sizingRule ? sizes.street + ' bets of ≤35% or ≥90% pot, heads up with at least a pot behind' : rule.event;
     coverage.push({ id: rule.id, format, title: rule.title, event: rule.event, threshold, sample, minimum: rule.minimum });
-    if (periods) {
+    // Leave out a pattern when the guide plays nearly all of these hands the same way.
+    const shared = group.agreed > 0 && hits - group.agreed < .05 * sample;
+    if (periods && !shared) {
       const change = rateChange(group, periods.after.start, rule, sizingRule && sizes);
       const title = sizingRule ? sizes.street + ' sizing · less common extreme' : rule.title;
       if (change) trends.push({ format, id: rule.id, title, threshold, ...change });
     }
-    if (sizingRule ? !split(sizes) : sample < rule.minimum || hits < sample * rule.rate) continue;
+    if (shared || (sizingRule ? !split(sizes) : sample < rule.minimum || hits < sample * rule.rate)) continue;
     const config = { ...rule.config };
     if (rule.mode === 'preflop') {
       config.position ||= group.sb > hits / 2 ? 'SB' : 'BB';
-      config.seats = format === 'heads-up' ? 2 : format === 'full-ring' ? 9 : 6;
+      // Short-handed covers three to six players. Practice at the usual size.
+      config.seats = format === 'full-ring' ? 9 : [...group.seats].sort((a, b) => b[1] - a[1])[0][0];
     }
     if (sizingRule) config.street = sizes.street.toLowerCase();
     const hands = sizingRule ? [...group.examples.slice(0, 3), ...sizes.large.examples.slice(0, 3)] : group.examples;
@@ -241,11 +269,12 @@ function findingsFor({ samples, sizing, rules, format }, periods) {
 }
 
 function totals() {
-  return { hands: 0, settled: 0, netBb: 0, vpip: 0, pfr: 0, tb: 0, tbOpp: 0, flops: 0, showdowns: 0, settledShowdowns: 0, paid: 0, showdownNet: 0 };
+  return { hands: 0, acted: 0, settled: 0, netBb: 0, vpip: 0, pfr: 0, tb: 0, tbOpp: 0, flops: 0, showdowns: 0, settledShowdowns: 0, paid: 0, showdownNet: 0 };
 }
 
 function add(t, hand, flop, sd, paid) {
   t.hands++;
+  if (!isWalk({ ...hand, flop })) t.acted++;
   if (hand.vpip) t.vpip++;
   if (hand.pfr) t.pfr++;
   if (hand.tbOpp) t.tbOpp++;
@@ -262,7 +291,7 @@ function add(t, hand, flop, sd, paid) {
   }
 }
 
-function collect(performance, row, hand, pro) {
+function collect(performance, row, hand, pro, formatDays) {
   const { replay, createdAt } = row;
   const { hero, won, actions, board = [] } = replay || {};
   const session = row.session || replay?.session;
@@ -271,9 +300,9 @@ function collect(performance, row, hand, pro) {
   const sd = hand.counts ? hand.sd : board.length === 5 && !folded && hand.seats - actions.filter(a => a.type === 'fold').length >= 2;
   const paid = hand.counts ? hand.wsd : won?.[hero] > 0;
   add(performance.total, hand, flop, sd, paid);
-  if (hand.day) {
-    if (!performance.days.has(hand.day)) performance.days.set(hand.day, totals());
-    add(performance.days.get(hand.day), hand, flop, sd, paid);
+  if (hand.day) for (const days of [performance.days, formatDays]) {
+    if (!days.has(hand.day)) days.set(hand.day, totals());
+    add(days.get(hand.day), hand, flop, sd, paid);
   }
   if (hand.counts) {
     performance.aggression.forEach((street, i) => {
@@ -312,12 +341,19 @@ function collect(performance, row, hand, pro) {
 
 function newSample(format) {
   const rules = formatRules(format);
-  const samples = Object.fromEntries(rules.map(rule => [rule.id, bucket()]));
+  const samples = Object.fromEntries(rules.map(rule => [rule.id, bucket(rule.agrees)]));
   const sizing = streets.map(street => ({ street, small: bucket(), large: bucket() }));
-  return { format, samples, sizing, rules };
+  return { format, samples, sizing, rules, days: new Map() };
 }
 
-// Split on a UTC day boundary so an import order or a missing timestamp can
+// A sitting that runs past midnight UTC counts on the day it began, as in Bankroll.
+function playingDays(rows) {
+  const times = rows.map(row => playedTime(row)).filter(Boolean).sort();
+  return new Map(sittings(times.map(playedAt => ({ playedAt }))).flatMap(group =>
+    group.map(({ playedAt }) => [playedAt, group[0].playedAt.slice(0, 10)])));
+}
+
+// Split between playing days so an import order or a missing timestamp can
 // never manufacture an improvement. Each half must qualify independently.
 function periodsFor(days) {
   const sorted = [...days.keys()].sort();
@@ -373,10 +409,11 @@ export function coachingFacts(hand, stats) {
 }
 
 function fromHistory(row) {
-  const [, key, unknown, counts, aggressive, facts] = row.insight;
+  const [, key, unknown, counts, aggressive, facts, grades] = row.insight;
   const { stats } = row;
+  const targets = Object.fromEntries(grades.filter(g => !g[0]).map(g => [g[1], g[5]]));
   return { ...stats, pos: stats.pos || 'Unknown', id: row.id, label: handLabel(row.name),
-    key, counts, aggressive, facts, archived: row.archived, seats: stats.players,
+    key, counts, aggressive, facts, targets, archived: row.archived, seats: stats.players,
     netBb: unknown || !stats.bb ? null : stats.net / stats.bb };
 }
 
@@ -388,13 +425,14 @@ export function analyzeCoaching(rows, { pro = false, practiceOnly = false, sessi
   };
   let hands = 0;
   const items = [];
+  const dayOf = pro && !sessionReport ? playingDays(rows) : new Map();
   for (const row of rows) {
     const hand = row?.insight?.[0] === 1 ? fromHistory(row) : row && readHand(row);
     if (!hand) continue;
     hands++;
     if (!formats.has(hand.format)) formats.set(hand.format, newSample(hand.format));
-    const { samples, sizing } = formats.get(hand.format);
-    if (pro && !sessionReport) hand.day = playedTime(row)?.slice(0, 10);
+    const { samples, sizing, days } = formats.get(hand.format);
+    hand.day = dayOf.get(playedTime(row));
     if (hand.facts) {
       for (const [id, hit, frame, action] of hand.facts) {
         const group = typeof id === 'number' ? sizing[id >> 1]?.[id % 2 ? 'large' : 'small'] :
@@ -407,12 +445,15 @@ export function analyzeCoaching(rows, { pro = false, practiceOnly = false, sessi
       if (stats) items.push({ stats });
     } else if (!practiceOnly) {
       if (!hand.facts) preflopRates(hand, row.replay);
-      collect(performance, row, hand, pro);
+      collect(performance, row, hand, pro, days);
     } else if (hand.day) {
       if (!performance.days.has(hand.day)) performance.days.set(hand.day, totals());
     }
   }
   const periods = periodsFor(performance.days);
+  // Normal rates differ several-fold between table sizes. Compare like with like.
+  const comparisons = [...formats.values()].map(({ format, days }) => ({ format, ...periodsFor(days) }))
+    .filter(({ before, after }) => before && Math.min(before.hands, after.hands) >= periodHands);
   const reports = [...formats.values()].map(group => findingsFor(group, periods));
   const coverage = reports.flatMap(r => r.coverage);
   const trends = reports.flatMap(r => r.trends);
@@ -432,6 +473,7 @@ export function analyzeCoaching(rows, { pro = false, practiceOnly = false, sessi
   return {
     ...output, total: performance.total, aggression: performance.aggression,
     ...(pro && {
+      comparisons,
       positions: [...performance.positions.values()].sort((a, b) => b.hands - a.hands || a.pos.localeCompare(b.pos)),
       holdings: performance.holdings,
       sessions: [...performance.sessions.values()].sort((a, b) => b.at - a.at ||

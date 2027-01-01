@@ -55,11 +55,9 @@ function buildCombos(rangeKeys, board, restrictIds) {
 function buildTree(spot, reviewNode) {
   const onSizes = spot.betSizes.filter((b) => b.on);
   const S = spot.stack;
-  // Imported spots can have fractional BB bets. Round to their chip unit.
-  const unit = Number.isFinite(spot.chipsPerBb) && spot.chipsPerBb > 0 ? spot.chipsPerBb : 1;
-
-  let repId = null, repPct = 75, bestD = Infinity;
-  for (const b of onSizes) { const d = Math.abs(b.pct - 75); if (d < bestD) { bestD = d; repId = b.id; repPct = b.pct; } }
+  // Imported spots can have fractional BB bets. Round to their chip unit,
+  // or to 0.01 bb in a typed spot, which has none.
+  const unit = Number.isFinite(spot.chipsPerBb) && spot.chipsPerBb > 0 ? spot.chipsPerBb : 100;
 
   function showdown(pot, inv) { return { terminal: true, type: 'showdown', pot, inv }; }
   function foldT(pot, inv, winner) { return { terminal: true, type: 'fold', pot, inv, winner }; }
@@ -71,14 +69,17 @@ function buildTree(spot, reviewNode) {
     const acts = [], amts = [];
     const seen = new Set();
     for (const b of onSizes) {
-      let amt = Math.round(pot * b.pct / 100 * unit) / unit;
-      if (amt >= rem) amt = rem;
+      // 1 bb is the smallest legal bet
+      const amt = Math.min(rem, Math.max(1, Math.round(pot * b.pct / 100 * unit) / unit));
       if (amt <= 0) continue;
       if (seen.has(amt)) continue;
       seen.add(amt);
-      acts.push({ id: b.id, kind: 'bet', pct: b.pct }); amts.push(amt);
+      // Name the size that is solved, which the limits and rounding can move.
+      const real = 100 * amt / pot;
+      const size = Math.abs(real - b.pct) < 0.5 ? b.pct : Math.round(real);
+      acts.push({ id: b.id, kind: 'bet', pct: b.pct, size, allIn: amt === rem }); amts.push(amt);
     }
-    if (spot.allIn && rem > 0 && !seen.has(rem)) { acts.push({ id: 'allin', kind: 'bet', pct: 999 }); amts.push(rem); }
+    if (spot.allIn && rem > 0 && !seen.has(rem)) { acts.push({ id: 'allin', kind: 'bet', pct: 999, allIn: true }); amts.push(rem); }
     return { acts, amts };
   }
 
@@ -122,7 +123,7 @@ function buildTree(spot, reviewNode) {
         const rinv = inv.slice(); rinv[toAct] += size;
         const newCall = rinv[toAct] - inv[1 - toAct];
         const id = st.depth ? 'allin' : size === add ? 'raise' : 'custom';
-        actions.push({ id, kind: 'raise' });
+        actions.push({ id, kind: 'raise', to: rinv[toAct], allIn: size === rem });
         children.push(buildFacing(1 - toAct, pot + size, rinv, { toCall: newCall, agg: toAct, depth: st.depth + 1 }));
       }
     }
@@ -138,17 +139,19 @@ function buildTree(spot, reviewNode) {
     const root = call
       ? buildFacing(hero, spot.pot, inv, { toCall: call, agg: 1 - hero, depth: 0, raiseTo })
       : buildOpen(hero, spot.pot, inv, hero === 1);
-    return { root, repPct, display: {} };
+    return { root, display: {} };
   }
 
   const root = buildOpen(0, spot.pot, [0, 0], false);                  // OOP first
   const ipVsCheck = root.children[0];                                   // OOP checked → IP
-  const repIdx = root.actions.findIndex((a) => a.id === repId);
-  const ipVsBet = repIdx > 0 ? root.children[repIdx] : null;            // OOP bet rep → IP faces
-  const repIdx2 = ipVsCheck.actions ? ipVsCheck.actions.findIndex((a) => a.id === repId) : -1;
-  const oopVsBet = repIdx2 > 0 ? ipVsCheck.children[repIdx2] : null;    // check, IP bet rep → OOP faces
+  // Show the replies to the bet nearest 75%, or to the all-in if it is the only
+  // one. Both players have the same bets, so one index fits both nodes.
+  const off = root.actions.map((a) => (a.kind === 'check' ? Infinity : a.id === 'allin' ? 1e9 : Math.abs(a.pct - 75)));
+  const rep = off.indexOf(Math.min(...off));                            // 0 is the check: no bets
+  const ipVsBet = rep ? root.children[rep] : null;                      // OOP bet rep → IP faces
+  const oopVsBet = rep ? ipVsCheck.children[rep] : null;                // check, IP bet rep → OOP faces
 
-  return { root, repPct, display: { oop_first: root, ip_vs_check: ipVsCheck, ip_vs_bet: ipVsBet, oop_vs_bet: oopVsBet } };
+  return { root, rep: root.actions[rep], display: { oop_first: root, ip_vs_check: ipVsCheck, ip_vs_bet: ipVsBet, oop_vs_bet: oopVsBet } };
 }
 
 // Attach CFR storage to every decision node, sized by the acting player's combos.
@@ -167,21 +170,21 @@ function initNodes(node, nOOP, nIP) {
   for (const ch of node.children) initNodes(ch, nOOP, nIP);
 }
 
-// Regret-matching+ strategy for one combo into `out` (length A).
-function strategyOf(node, i, out) {
-  const A = node.A, base = i * A;
+// Regret-matching+ strategy for one combo, into its row of node.sBuf.
+function strategyOf(node, i) {
+  const A = node.A, base = i * A, out = node.sBuf;
   let sum = 0;
-  for (let a = 0; a < A; a++) { const r = node.regret[base + a]; out[a] = r > 0 ? r : 0; sum += out[a]; }
-  if (sum > 0) { for (let a = 0; a < A; a++) out[a] /= sum; }
-  else { const u = 1 / A; for (let a = 0; a < A; a++) out[a] = u; }
+  for (let a = base; a < base + A; a++) { const r = node.regret[a]; out[a] = r > 0 ? r : 0; sum += out[a]; }
+  if (sum > 0) { for (let a = base; a < base + A; a++) out[a] /= sum; }
+  else { const u = 1 / A; for (let a = base; a < base + A; a++) out[a] = u; }
 }
 
 export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
   const iters = opts.iterations || 256;
-  const oop = buildCombos(oopKeys, board, opts.oopRestrict);
-  const ip = buildCombos(ipKeys, board, opts.ipRestrict);
-  const nO = oop.length, nI = ip.length;
-  const sides = [oop, ip];
+  const all = [buildCombos(oopKeys, board, opts.oopRestrict), buildCombos(ipKeys, board, opts.ipRestrict)];
+  // a combo that shares a card with every opposing combo can never be dealt
+  const sides = all.map((side, p) => side.filter((x) => all[1 - p].some((y) => !((x.lo & y.lo) || (x.hi & y.hi)))));
+  const nO = sides[0].length, nI = sides[1].length;
 
   // typed arrays for the hot showdown loop
   const sc = [new Int32Array(nO), new Int32Array(nI)];
@@ -215,7 +218,7 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
   let Z = 0;
   for (let i = 0; i < nO; i++) for (let j = 0; j < nI; j++) if (!((lo[0][i] & lo[1][j]) || (hi[0][i] & hi[1][j]))) Z++;
   if (Z === 0 || nO === 0 || nI === 0) {
-    return { empty: true, oopCount: nO, ipCount: nI };
+    return { empty: true, oopCount: all[0].length, ipCount: all[1].length };
   }
 
   // showdown counterfactual values for traverser p's combos, given opp reach.
@@ -293,7 +296,6 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
   }
 
   // vector CFR (alternating): fills `out` (length sides[p]) with p's counterfactual values.
-  const tmpStrat = new Float64Array(16);
   function cfr(node, p, reachP, reachOpp, iterW, out) {
     if (node.terminal) {
       if (node.type === 'showdown') showdownCFV(p, node, reachOpp, out);
@@ -302,7 +304,7 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
     }
     const A = node.A, N = node.N, sBuf = node.sBuf;
     if (node.player === p) {
-      for (let i = 0; i < N; i++) { strategyOf(node, i, tmpStrat); for (let a = 0; a < A; a++) sBuf[i * A + a] = tmpStrat[a]; }
+      for (let i = 0; i < N; i++) strategyOf(node, i);
       for (let a = 0; a < A; a++) {
         const rp = node.reachBuf[a];
         for (let i = 0; i < N; i++) rp[i] = reachP[i] * sBuf[i * A + a];
@@ -327,7 +329,7 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
     }
     // opponent acts: split opp reach by their strategy, sum child values
     const np = sides[p].length;
-    for (let j = 0; j < N; j++) { strategyOf(node, j, tmpStrat); for (let a = 0; a < A; a++) sBuf[j * A + a] = tmpStrat[a]; }
+    for (let j = 0; j < N; j++) strategyOf(node, j);
     for (let i = 0; i < np; i++) out[i] = 0;
     for (let a = 0; a < A; a++) {
       const ro = node.reachBuf[a];
@@ -352,7 +354,7 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
   }
 
   // value of p's avg strategy vs opp avg strategy (or best response if br===p);
-  // record=true also writes the pure best response into node.brStrat
+  // record=true also writes the best response into node.brStrat
   function evalValue(node, p, reachP, reachOpp, br, out, record) {
     if (node.terminal) {
       if (node.type === 'showdown') showdownCFV(p, node, reachOpp, out);
@@ -374,11 +376,15 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
           if (!node.brStrat) node.brStrat = new Float64Array(N * A);
           rec = node.brStrat; rec.fill(0);
         }
+        // zero for every action: no opposing hand gets here, only rounding dust
+        const unmet = (i) => node.cfvBuf.every((c) => Math.abs(c[i]) < 1e-6);
         for (let i = 0; i < N; i++) {
           let m = -Infinity, bi = 0;
           for (let a = 0; a < A; a++) { const v = node.cfvBuf[a][i]; if (v > m) { m = v; bi = a; } }
           out[i] = m;
-          if (rec) rec[i * A + bi] = 1;
+          if (!rec) continue;
+          if (unmet(i)) for (let a = 0; a < A; a++) rec[i * A + a] = sBuf[i * A + a]; // stay at GTO
+          else rec[i * A + bi] = 1;
         }
       } else {
         for (let i = 0; i < N; i++) { let v = 0; for (let a = 0; a < A; a++) v += sBuf[i * A + a] * node.cfvBuf[a][i]; out[i] = v; }
@@ -430,7 +436,24 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
   }
 
   const fin = exploitabilityPctPot();
-  const sizeCount = onSizesCount(spot);
+  const sizeCount = tree.root.actions.filter((a) => a.kind === 'bet').length;
+
+  // The solve above stops visiting actions nobody should take, so it never
+  // learns the replies to them. Work out the replies to one action on their own.
+  function solveReplies(node, hero, reach) {
+    if (node.terminal) return;
+    initNodes(node, nO, nI);
+    for (let t = 1; t <= iters; t++) {
+      // The first round is uniform. Give it no weight.
+      cfr(node, 1 - hero, reach, rootReach[hero], t - 1, rootOut[1 - hero]);
+      cfr(node, hero, rootReach[hero], reach, t - 1, rootOut[hero]);
+    }
+  }
+  // OOP learns first. When no hand gains by a bet in the first round, IP never
+  // meets it and its reply stays an even split. Answer such a bet as if every
+  // OOP hand had made it.
+  const bets = tree.display.oop_first ? tree.root.children.slice(1) : [];
+  for (const node of bets) if (!node.regret.some((r) => r > 0)) solveReplies(node, 1, rootReach[0]);
 
   // Review one exact hero hand against the opponent combos that reach this
   // decision. Never substitute a nearby size for an off-tree bet or raise.
@@ -445,6 +468,7 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
     for (let j = 0; j < reach.length; j++) {
       if ((lo[hero][hand] & lo[opp][j]) || (hi[hero][hand] & hi[opp][j])) reach[j] = 0;
     }
+    const total = () => reach.reduce((sum, x) => sum + x, 0), start = total();
     let node = tree.root;
     for (let k = 0; k < line.length; k++) {
       const step = line[k];
@@ -453,8 +477,10 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
         (step.to == null || Math.abs(node.children[i].inv[node.player] - step.to) < 1e-8));
       if (idx < 0) return null;
       if (k === line.length - 1) {
-        const mass = reach.reduce((sum, x) => sum + x, 0);
-        if (node.player !== hero || mass <= 1e-8) return null;
+        const mass = total();
+        // When almost no hand of a range takes this line, only noise from the first rounds is left.
+        if (node.player !== hero || mass <= (start > 1 ? start / 100 : 1e-8)) return null;
+        if (!heroCombo) node.children.forEach(child => solveReplies(child, hero, reach));
         // Optimize later hero decisions against the solved opponent. An
         // unplayed action can otherwise inherit a near-random continuation.
         evalValue(node, hero, rootReach[hero], reach, hero, rootOut[hero]);
@@ -483,9 +509,12 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
     let label;
     if (id === 'oop_first') label = 'OOP — first to act';
     else if (id === 'ip_vs_check') label = 'IP — facing check';
-    else if (id === 'ip_vs_bet') label = `IP — facing OOP bet ${tree.repPct}%`;
-    else label = `OOP — facing IP bet ${tree.repPct}%`;
-    return { id, actor, facing, label, actions: node.actions.map((a) => actionMeta(a)) };
+    else label = (id === 'ip_vs_bet' ? 'IP — facing OOP ' : 'OOP — facing IP ') + actionMeta(tree.rep).label.toLowerCase();
+    const actions = node.actions.map(actionMeta);
+    // rank the sizes below all-in, so that each one gets its own shade
+    const bets = actions.filter((a, i) => a.kind === 'bet' && !node.actions[i].allIn).sort((a, b) => a.sizePct - b.sizePct);
+    bets.forEach((a, i) => { a.shade = bets.length > 1 ? i / (bets.length - 1) : 0.5; });
+    return { id, actor, facing, label, actions };
   }
   function buildNodeSolve(id, restrictIds, weightOf = avgStrat) {
     const node = tree.display[id];
@@ -502,18 +531,21 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
       if (restrictIds && !restrictIds.has(cmb.id) && !restrictIds.has(rev)) continue;
       const weights = {};
       for (let a = 0; a < A; a++) weights[node.actions[a].id] = weightOf(node, i, a);
-      combosOut.push({ id: cmb.id, hkey: cmb.hkey, cards: cmb.cards, cat: cmb.cat, str: strRank[i], weights });
+      // OOP faces this bet only after checking, so a combo counts as often as it
+      // checks. The floor leaves a plain average for hands that never check.
+      const reach = id === 'oop_vs_bet' ? Math.max(1e-9, weightOf(tree.root, i, 0)) : 1;
+      combosOut.push({ id: cmb.id, hkey: cmb.hkey, cards: cmb.cards, cat: cmb.cat, str: strRank[i], reach, weights });
     }
     const byKey = {};
     for (const c of combosOut) {
       let g = byKey[c.hkey];
-      if (!g) g = byKey[c.hkey] = { hkey: c.hkey, combos: [], agg: {}, count: 0 };
-      g.combos.push(c); g.count++;
-      for (const aid in c.weights) g.agg[aid] = (g.agg[aid] || 0) + c.weights[aid];
+      if (!g) g = byKey[c.hkey] = { hkey: c.hkey, combos: [], agg: {}, count: 0, reach: 0 };
+      g.combos.push(c); g.count++; g.reach += c.reach;
+      for (const aid in c.weights) g.agg[aid] = (g.agg[aid] || 0) + c.weights[aid] * c.reach;
     }
     for (const k in byKey) {
       const g = byKey[k];
-      for (const aid in g.agg) g.agg[aid] /= g.count;
+      for (const aid in g.agg) g.agg[aid] /= g.reach;
       let best = null, bv = -1; for (const aid in g.agg) if (g.agg[aid] > bv) { bv = g.agg[aid]; best = aid; }
       g.dominant = best;
       g.combos.sort((a, b) => b.cat - a.cat || 0);
@@ -550,9 +582,7 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
       return { W, cur };
     };
     const before = massOf();
-    if (before.W <= 0) return null;
-    const eq = before.cur / before.W;
-    let need = target * before.W - before.cur;
+    const need = target * before.W - before.cur;
     if (Math.abs(need) > 1e-12) {
       const gMix = new Float64Array(A), pMix = new Float64Array(A);
       for (let i = 0; i < N; i++) {
@@ -589,21 +619,19 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
         }
         rem -= shift * w;
       }
-      // float dust: clamp and renormalise each combo
+      // float dust: clear it, so an action locked to 0% is never reached, and renormalise each combo
       for (let i = 0; i < N; i++) {
         const base = i * A; let sum = 0;
-        for (let a = 0; a < A; a++) { if (st[base + a] < 0) st[base + a] = 0; sum += st[base + a]; }
+        for (let a = 0; a < A; a++) { if (st[base + a] < 1e-9) st[base + a] = 0; sum += st[base + a]; }
         if (sum > 0) for (let a = 0; a < A; a++) st[base + a] /= sum;
       }
     }
     const after = massOf();
-    return { eq, target, achieved: after.cur / after.W, weight: before.W };
+    return after.cur / after.W;
   }
 
   function runExploit(cfg) {
     const V = cfg.villain, H = 1 - V;
-    // When practice starts facing a bet, the first opponent reply is to a raise.
-    const firstFacingDepth = opts.reviewNode?.startHere?.call ? 1 : 0;
     const K = cfg.priorWeight == null ? 20 : Math.max(0, Number(cfg.priorWeight) || 0);
     const model = cfg.model || {};
     const evEq = V === 0 ? fin.evIP : fin.evOOP;
@@ -611,11 +639,11 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
     // equilibrium action values at the villain's first decisions decide flip order
     evalValue(tree.root, V, rootReach[V], rootReach[H], -1, rootOut[V]);
     forEachNode((n) => {
-      if (n.player !== V || !(n.kind === 'open' || (n.kind === 'facing' && n.depth === firstFacingDepth))) return;
+      if (n.player !== V || !(n.kind === 'open' || n.depth === 0)) return;
       n.lockCfv = n.cfvBuf.map((b) => Float64Array.from(b.subarray(0, n.N)));
     });
 
-    // a stat is either an observed count (shrunk toward the node's own GTO rate) or a fixed rate
+    // a stat is either an observed count (shrunk toward the GTO rate) or a fixed rate
     const spec = (stat) => {
       const m = model[stat];
       if (!m) return null;
@@ -627,12 +655,48 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
     const specs = { bet: spec('bet'), fold: spec('fold'), raise: spec('raise') };
     const acc = { bet: null, fold: null, raise: null };
 
+    // GTO rates at the villain's first decisions, over the hands that get there
+    const first = new Map(), shown = V ? tree.display.ip_vs_bet : tree.display.oop_vs_bet;
+    forEachNode((n) => {
+      if (!n.lockCfv) return;
+      const call = n.inv[H] - n.inv[V];
+      // how far the size is from a usual one of 75% pot
+      const off = n === shown ? -1 : Math.abs(call / (n.children[0].pot - call) - 0.75);
+      const row = { off, goal: {} };
+      const checked = tree.root.player === V && n !== tree.root; // then he faces a bet only after checking
+      const w = rootReach[V].map((_, i) => (checked ? Math.max(1e-9, avgStrat(tree.root, i, 0)) : 1));
+      const W = w.reduce((a, b) => a + b);
+      for (const stat in specs) {
+        const G = idxOf(n, (a) => a.kind === stat);
+        const sum = w.reduce((s, x, i) => s + x * G.reduce((g, a) => g + avgStrat(n, i, a), 0), 0);
+        // the limits hide what early iterations leave behind at sizes nobody uses
+        if (G.length) row[stat] = Math.max(1e-3, Math.min(1 - 1e-3, sum / W));
+      }
+      first.set(n, row);
+    });
+
+    // A read does not say which bet it answers. Take it as the reply to the usual size, the
+    // one on the replies tab. One factor on how often he stays in carries it to the others
+    const main = {};
+    for (const stat of ['bet', 'fold', 'raise']) {
+      const sp = specs[stat], rows = [...first.values()].filter((r) => r[stat] != null);
+      if (!sp || !rows.length) continue;
+      const m = main[stat] = rows.reduce((a, b) => (b.off < a.off - 1e-9 ? b : a));
+      const goal = sp.rate != null ? sp.rate : (sp.hits + K * m[stat]) / (sp.opps + K);
+      const stay = (r) => 1 - (r.goal.fold ?? r.fold), part = (r) => r.raise / (1 - r.fold);
+      for (const r of rows) {
+        if (stat === 'bet') r.goal.bet = goal;
+        else if (stat === 'fold') r.goal.fold = Math.max(0, 1 - (1 - r.fold) * (1 - goal) / (1 - m.fold));
+        else r.goal.raise = stay(r) * Math.min(1, part(r) * goal / (stay(m) || 1) / part(m));
+      }
+    }
+
     // walk top-down so a locked open node feeds the right reach into facing nodes
     (function walk(node, reach) {
       if (node.terminal) return;
       if (node.player === V) {
         if (node.kind === 'open') lock('bet', node, idxOf(node, (a) => a.kind === 'bet'), idxOf(node, (a) => a.kind === 'check'), reach);
-        if (node.kind === 'facing' && node.depth === firstFacingDepth) {
+        if (node.depth === 0) {
           lock('fold', node, idxOf(node, (a) => a.kind === 'fold'), idxOf(node, (a) => a.kind !== 'fold'), reach);
           lock('raise', node, idxOf(node, (a) => a.kind === 'raise'), idxOf(node, (a) => a.kind === 'call'), reach);
         }
@@ -649,32 +713,19 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
     })(tree.root, new Float64Array(sides[V].length).fill(1));
 
     function lock(stat, node, G, pool, reach) {
-      const sp = specs[stat];
-      if (!sp || !G.length || !pool.length) return;
-      // current frequency first: it is the prior an observed count shrinks toward
-      fillAvg(node);
-      let W = 0, cur = 0;
-      for (let i = 0; i < node.N; i++) {
-        const w = reach[i]; if (w <= 0) continue;
-        let g = 0; for (const a of G) g += node.sBuf[i * node.A + a];
-        W += w; cur += w * g;
-      }
-      if (W <= 0) return; // unreachable under the locks so far: leave it unlocked
-      const eq = cur / W;
-      const target = sp.rate != null ? sp.rate : (sp.hits + K * eq) / (sp.opps + K);
-      const r = lockGroup(node, G, target, reach, pool);
-      if (!r) return;
-      const a = acc[stat] || (acc[stat] = { nodes: 0, eq: 0, target: 0, achieved: 0, weight: 0 });
-      a.nodes++; a.weight += r.weight;
-      a.eq += r.eq * r.weight; a.target += r.target * r.weight; a.achieved += r.achieved * r.weight;
+      const row = first.get(node), target = row.goal[stat];
+      if (target == null) return;
+      if (!reach.some((w) => w > 0)) return; // unreachable under the locks so far: leave it unlocked
+      const achieved = lockGroup(node, G, target, reach, pool);
+      const a = acc[stat] || (acc[stat] = { nodes: 0 });
+      a.nodes++;
+      if (row === main[stat]) Object.assign(a, { eq: row[stat], target, achieved });
     }
 
     const locks = {};
     for (const stat of ['bet', 'fold', 'raise']) {
       const a = acc[stat];
-      locks[stat] = a && a.weight > 0
-        ? { nodes: a.nodes, eq: a.eq / a.weight, target: a.target / a.weight, achieved: a.achieved / a.weight, ...(specs[stat].rate != null ? { rate: specs[stat].rate } : { hits: specs[stat].hits, opps: specs[stat].opps }) }
-        : null;
+      locks[stat] = a && { ...a, ...(specs[stat].rate != null ? { rate: specs[stat].rate } : { hits: specs[stat].hits, opps: specs[stat].opps }) };
     }
 
     // Score the training choice while the opponent's replies are still locked.
@@ -721,37 +772,35 @@ export function solve(board, oopKeys, ipKeys, spot, opts = {}, onProgress) {
     exploit: exploitOut,
     meta: {
       potBb: spot.pot, evOOP: fin.evOOP, evIP: fin.evIP,
-      exploitPctPot: fin.exploit, iterations: iters, sizeCount, repBetPct: tree.repPct,
+      exploitPctPot: fin.exploit, iterations: iters, sizeCount, repBetPct: tree.rep?.pct,
     },
     trace,
     oopCount: nO, ipCount: nI,
   };
 }
 
-function onSizesCount(spot) { return spot.betSizes.filter((b) => b.on).length + (spot.allIn ? 1 : 0); }
+// Spots from hands and training hold exact fractions. Round only what is printed.
+export const fmt = (n) => Number(Number(n).toFixed(2));
 
 function actionMeta(a) {
   if (a.kind === 'check') return { id: 'check', kind: 'check', label: 'Check' };
   if (a.kind === 'fold') return { id: 'fold', kind: 'fold', label: 'Fold' };
   if (a.kind === 'call') return { id: 'call', kind: 'call', label: 'Call' };
-  if (a.kind === 'raise') return { id: a.id, kind: 'raise', label: a.id === 'allin' ? 'All-in' : 'Raise' };
+  if (a.kind === 'raise') return { id: a.id, kind: 'raise', label: a.allIn ? 'All-in' : `Raise to ${fmt(a.to)} bb` };
   // bet
-  if (a.pct >= 999) return { id: 'allin', kind: 'bet', sizePct: 999, label: 'All-in' };
-  return { id: a.id, kind: 'bet', sizePct: a.pct, label: `Bet ${a.pct}%` };
+  if (a.allIn) return { id: a.id, kind: 'bet', sizePct: 999, label: 'All-in' };
+  return { id: a.id, kind: 'bet', sizePct: a.size, label: `Bet ${fmt(a.size)}%` };
 }
 
-// Action color convention (matches the handoff).
+// Action color convention. Bets run from light to dark red in order of size.
 export function actionColor(a) {
   if (a.kind === 'check') return '#57b98c';
   if (a.kind === 'call') return '#3f9e96';
   if (a.kind === 'fold') return '#6b9cdf';
   if (a.kind === 'raise') return '#b3322b';
-  const p = a.sizePct;
-  if (p >= 999) return '#7c1d18';
-  if (p <= 40) return '#e69a8f';
-  if (p <= 80) return '#d8463e';
-  if (p <= 150) return '#bb352c';
-  return '#9a2922';
+  if (a.shade == null) return '#7c1d18'; // all-in
+  const small = [0xe6, 0x9a, 0x8f], big = [0x9a, 0x29, 0x22];
+  return '#' + small.map((x, i) => Math.round(x + (big[i] - x) * a.shade).toString(16).padStart(2, '0')).join('');
 }
 
 // ── side helpers + pre-solve equity (runs live on the main thread) ──
@@ -789,25 +838,31 @@ function mulberry32(a) { return function () { a |= 0; a = (a + 0x6D2B79F5) | 0; 
 const ALL_VALS = ['A', 'K', 'Q', 'J', 'T', '9', '8', '7', '6', '5', '4', '3', '2'];
 const cid = (c) => c.v + c.s;
 
+// combos left after the board and the other player's exact hand
+export function liveCombos(side, other, board) {
+  const blocked = [...board, ...(other?.kind === 'hand' ? other.cards || [] : [])].filter(Boolean);
+  return sideCombos(side, new Set(blocked.map(cid)));
+}
+
 // hero vs villain (hand or range), blocker-aware: exact on a full board, else MC.
 export function equityMatchup(heroSide, villainSide, board) {
   const live = (board || []).filter(Boolean);
   const boardIds = new Set(live.map(cid));
   const bIds = live.map(cardToId);
-  const hero = sideCombos(heroSide, boardIds), vill = sideCombos(villainSide, boardIds);
+  const hero = liveCombos(heroSide, villainSide, live), vill = liveCombos(villainSide, heroSide, live);
   const hc = hero.length, vc = vill.length;
   if (!hc || !vc) return { hero: null, villain: null, heroCount: hc, villCount: vc, method: 'exact', samples: 0 };
   let win = 0, tie = 0, loss = 0, total = 0;
   if (live.length === 5) {
-    const pairs = hc * vc, cap = 200000, sample = pairs > cap, rng = mulberry32(0x5e7);
-    const hs = hero.map((h) => evaluate7(cardToId(h[0]), cardToId(h[1]), bIds[0], bIds[1], bIds[2], bIds[3], bIds[4]));
-    const trials = sample ? cap : pairs;
-    for (let n = 0; n < trials; n++) {
-      let hi, vi; if (sample) { hi = (rng() * hc) | 0; vi = (rng() * vc) | 0; } else { hi = (n / vc) | 0; vi = n % vc; }
-      const h = hero[hi], v = vill[vi];
-      if (cid(v[0]) === cid(h[0]) || cid(v[0]) === cid(h[1]) || cid(v[1]) === cid(h[0]) || cid(v[1]) === cid(h[1])) continue;
-      const vs = evaluate7(cardToId(v[0]), cardToId(v[1]), bIds[0], bIds[1], bIds[2], bIds[3], bIds[4]);
-      if (hs[hi] > vs) win++; else if (hs[hi] === vs) tie++; else loss++; total++;
+    const scored = (combos) => combos.map((cc) => {
+      const a = cardToId(cc[0]), b = cardToId(cc[1]);
+      return { a, b, s: evaluate7(a, b, bIds[0], bIds[1], bIds[2], bIds[3], bIds[4]) };
+    });
+    const vs = scored(vill);
+    for (const h of scored(hero)) for (const v of vs) {
+      if (h.a === v.a || h.a === v.b || h.b === v.a || h.b === v.b) continue;
+      if (h.s > v.s) win++; else if (h.s === v.s) tie++; else loss++;
+      total++;
     }
     return finalizeEq(win, tie, loss, total, hc, vc, 'exact', total);
   }

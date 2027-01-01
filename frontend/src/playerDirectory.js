@@ -1,9 +1,11 @@
 import { apiCall, jsonBody } from './api.js';
-import { isHoldemDeal } from './pokernowImport.js';
+import { isDeal, isHoldemDeal } from './pokernowImport.js';
 import { dealtIn } from './handFormat.js';
 
 const words = s => (s || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-const clean = s => String(s || '').trim().slice(0, 80);
+// The server refuses control and direction characters and half an emoji.
+export const clean = s => String(s || '').trim().slice(0, 80)
+  .replace(/[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/gu, '').trim();
 const generic = /^(guest|player|anonymous|unknown)\d*$/i;
 export const OBSERVE = '__observe__';
 
@@ -46,9 +48,12 @@ export function resetImportedOpponents(current, affected, directory) {
     rows:scan.rows.map(hide), table:scan.table?.map(hide) } };
 }
 
-export async function directoryRequest(body, signal) {
-  const response = await apiCall('/api/players', { signal, retryLimit: signal ? 2 : 0, ...(body && { method: 'POST', ...jsonBody(body) }) });
-  if (!response.ok || !Array.isArray(response.profiles)) throw new Error(response.error || 'Could not load player profiles.');
+export async function directoryRequest(body, signal, onWait) {
+  const response = await apiCall('/api/players', { signal, retryLimit: signal ? 2 : 0, onWait, ...(body && { method: 'POST', ...jsonBody(body) }) });
+  if (!response.ok || !Array.isArray(response.profiles)) {
+    const { error, status, code } = response;
+    throw Object.assign(new Error(error || 'Could not load player profiles.'), { status, code });
+  }
   return response;
 }
 
@@ -76,11 +81,11 @@ export async function prepareDirectory(log, ledger, account, signal) {
     if (!people.has(id)) people.set(id, { id, aliases: new Set(), conflicts: new Set() });
     if (clean(p.name)) people.get(id).aliases.add(clean(p.name));
   }
-  const deals = new Map();
-  for (const h of log?.rawHands || []) {
-    if (!isHoldemDeal(h)) continue;
-    const ids = h.players.filter(p => p && typeof p.name !== 'object' && dealtIn(p) && p.id != null);
-    ids.forEach(remember);
+  const deals = new Map(), seated = (log?.rawHands || []).filter(isDeal).map(h => ({ holdem: isHoldemDeal(h),
+    ids: h.players.filter(p => p && typeof p.name !== 'object' && dealtIn(p) && p.id != null) }));
+  for (const { holdem, ids } of seated) if (holdem) ids.forEach(remember);
+  // An Omaha hand names no new players, but it also shows who sat together.
+  for (const { ids } of seated) {
     const group = ids.map(p => String(p.id)).filter(k => people.has(k)).sort();
     if (group.length > 1) deals.set(JSON.stringify(group), group);
   }
@@ -98,11 +103,22 @@ export async function prepareDirectory(log, ledger, account, signal) {
   });
   for (const p of people.values()) {
     p.aliases = [...p.aliases].slice(-20);
-    p.name = log?.players?.find(r => String(r.id) === p.id)?.name || p.aliases.at(-1) || 'Unknown';
+    p.name = clean(log?.players?.find(r => String(r.id) === p.id)?.name) || p.aliases.at(-1) || 'Unknown';
     p.profile = index.get(p.ref);
     if (!p.profile) p.maybe = suggestion(p, profiles);
   }
   return { people, profiles, sameHand, unavailable };
+}
+
+// Manage players separates stored links and lists the end of each private
+// reference. A choice made in this dialog can be changed above the message.
+function sharedHand(a, b) {
+  const stored = a.profile && b.profile;
+  const [one, two] = [a, b].map(p => p.name + ' (…' + (stored ? p.ref.slice(-6) : p.id.slice(-5)) + ')');
+  return one + ' and ' + two + ' shared a hand, ' + (stored
+    ? 'but both are linked to ' + a.profile.name + (a.profile.isSelf ? ' (you)' : '') +
+      '. Separate them under Analytics, Opponents, Manage players, then import this file again.'
+    : 'so they can’t be the same player. Change one of the matches above.');
 }
 
 export function assignments(directory, edits = {}) {
@@ -117,13 +133,13 @@ export function assignments(directory, edits = {}) {
     members.set(p.id, { ref: p.ref, aliases: p.aliases, name, group: profile?.id || anchor.ref,
       profileId: profile?.id, isSelf: !!profile?.isSelf });
   }
-  const byRef = new Map(Array.from(members.values(), m => [m.ref, m]));
+  const people = new Map(Array.from(directory.people.values(), p => [p.ref, p]));
   for (const group of directory.sameHand) {
-    const seen = new Set();
+    const seen = new Map();
     for (const ref of group) {
-      const member = byRef.get(ref);
-      if (seen.has(member.group)) throw new Error('Two of these players shared a hand. Keep their profiles separate.');
-      seen.add(member.group);
+      const p = people.get(ref), key = members.get(p.id).group;
+      if (seen.has(key)) throw new Error(sharedHand(seen.get(key), p));
+      seen.set(key, p);
     }
   }
   return members;
@@ -138,6 +154,9 @@ export function identifyPlayers(members, selected, observe = false) {
   });
 }
 
+// The name in this file, if the player is saved under another one.
+export const nickname = (p, member) => member && clean(member.name) !== clean(p.name) ? clean(p.name) : undefined;
+
 export function groupPlayers(list, members) {
   const grouped = new Map();
   for (const p of list) {
@@ -147,7 +166,7 @@ export function groupPlayers(list, members) {
     if (row) {
       row.count += p.count;
       row.ids.push(p.id);
-    } else grouped.set(member.group, { ...p, name: member.name, ids: [p.id], self: member.isSelf });
+    } else grouped.set(member.group, { ...p, name: member.name, nick: nickname(p, member), ids: [p.id], self: member.isSelf });
   }
   return [...grouped.values()];
 }
@@ -160,7 +179,7 @@ export async function loadObservations(signal, session) {
     const params = new URLSearchParams();
     if (session) params.set('sessionId', session);
     if (cursor) params.set('cursor', cursor);
-    const r = await apiCall('/api/observations' + (params.size ? '?' + params : ''), { signal });
+    const r = await apiCall('/api/observations' + (params.size ? '?' + params : ''), { signal, retryLimit: 2 });
     if (!r.ok || !Array.isArray(r.hands)) throw new Error(r.error || 'Could not read table observations.');
     // Overlapping imports share one physical row. In a session view every
     // returned hand belongs to this session, even when another saw it first.

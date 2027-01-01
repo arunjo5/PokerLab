@@ -168,7 +168,7 @@ describe('PlansView pricing cards and comparison', () => {
   });
 
   it('a pro subscriber sees the same cap-driven rows', () => {
-    renderPlans({ plan: { ...FREE_PLAN, plan: 'pro', limits: LIMITS }, user: { name: 'Arun' } });
+    renderPlans({ plan: { ...FREE_PLAN, plan: 'pro', limits: LIMITS }, user: { name: 'user_test01' } });
     expectRows(card('Pro plan'), proFeatures(LIMITS));
     expect(within(card('Pro plan')).getByRole('button', { name: 'Current plan' })).toBeDisabled();
   });

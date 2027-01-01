@@ -1,25 +1,28 @@
 import { fetchBatch, jsonBody } from './api.js';
 import { analyzeHand } from './sessionStats.js';
 
+// Raise this whenever a hand history is read or scored differently. Reports
+// with a lower number ask for a new import, which also corrects saved replays.
+export const IMPORT_VERSION = 1;
 const MAX_HANDS = 100;
 const MAX_BYTES = 800 * 1024;
 const TOO_LARGE = new Error('A hand is too large to save. Remove it from the selection and try again.');
-const payload = items => ({ preserveExisting: true, items });
+const payload = (items, reported) => ({ preserveExisting: true, reported, items });
 
-function itemFor({ replay, number }, handId, session) {
+function itemFor({ replay, name, number }, handId, session) {
   const seats = replay.setup?.seats || [];
   return {
-    handId, name: `Hand #${number}`,
+    handId, name: name || `Hand #${number}`,
     players: seats.map(s => s.cards?.length === 2 ? { kind: 'hand', hand: s.cards } : null),
     board: replay.board || [], odds: {}, isReplay: true, favorite: false,
-    replay: { ...replay, session, stats: analyzeHand(replay) },
+    replay: { ...replay, session, importVersion: IMPORT_VERSION, stats: analyzeHand(replay) },
   };
 }
 
 // Calculate stats and measure UTF-8 bytes only as each request is needed.
-function* batches(groups, session) {
+function* batches(groups, session, reported) {
   const encoder = new TextEncoder();
-  const overhead = JSON.stringify(payload([])).length;
+  const overhead = JSON.stringify(payload([], reported)).length;
   let items = [], bytes = overhead;
   for (const [handId, [row]] of groups) {
     const item = itemFor(row, handId, session);
@@ -61,6 +64,8 @@ function confirmed(data, items) {
 function saveError(response, data) {
   if (response.status === 401) return 'Sign in again to save the remaining hands.';
   if (response.status === 413 || (response.status === 400 && data?.error === 'Field too large')) return TOO_LARGE.message;
+  // Without a code, another account signed in.
+  if (response.status === 409 && (!data?.code || data.code === 'session_conflict') && data?.error) return data.error;
   if (response.status === 409 && data?.code === 'over_cap') return 'Your history exceeds your plan. Make space before saving.';
   if (response.status === 409) return 'Select fewer hands or make space in your history.';
   if (response.status === 429) {
@@ -70,7 +75,7 @@ function saveError(response, data) {
   return 'Could not save the remaining hands. Please try again.';
 }
 
-export async function saveSession(rows, session, { signal, onProgress, retryLimit, onWait } = {}) {
+export async function saveSession(rows, session, { signal, onProgress, retryLimit, onWait, reported = false } = {}) {
   const stored = new Map(), groups = new Map();
   let limit = null;
   const result = error => ({ stored, limit, error, failed: rows.filter(row => !stored.has(row.id)) });
@@ -83,10 +88,10 @@ export async function saveSession(rows, session, { signal, onProgress, retryLimi
   }
 
   try {
-    for (const items of batches(groups, session)) {
+    for (const items of batches(groups, session, reported)) {
       if (signal?.aborted) return result('Saving stopped.');
       const response = await fetchBatch('/api/searches/import', { retryLimit, onWait,
-        method: 'POST', credentials: 'include', signal, ...jsonBody(payload(items)),
+        method: 'POST', credentials: 'include', signal, ...jsonBody(payload(items, reported)),
       });
       const data = await response.json().catch(() => null);
       if (signal?.aborted) return result('Saving stopped.');

@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { Archive, Pencil, Trash2 } from 'lucide-react';
 import { listSessions, writeSession } from './sessionArchive.js';
 import { ConfirmDialog, ModalDialog } from './ConfirmDialog.jsx';
-import { sessionName } from './sessionStats.js';
+import { playedDay } from './historyDates.js';
+import { dateInName, fitLabel, sessionName } from './sessionStats.js';
+import { IMPORT_VERSION } from './saveSession.js';
 import { useStatsRevision } from './statsHands.js';
 import './sessionStorage.css';
 
@@ -15,9 +17,9 @@ function Rename({ session, cancel, commit }) {
   const [error, setError] = useState('');
   async function rename(event) {
     event.preventDefault();
-    if (busy || !label.trim()) return;
+    if (busy || !fitLabel(label)) return;
     setBusy(true);
-    try { await commit({ op: 'rename', id: session.id, label: label.trim() }); }
+    try { await commit({ op: 'rename', id: session.id, label: fitLabel(label) }); }
     catch (e) { setError(e.message); setBusy(false); }
   }
   return <ModalDialog title="Rename session" className="ss-modal" onCancel={() => !busy && cancel()}>
@@ -27,7 +29,7 @@ function Rename({ session, cancel, commit }) {
         onChange={e => setLabel(e.target.value)}/></label>
       {error && <p role="alert">{error}</p>}
       <footer><button className="btn btn-ghost" type="button" onClick={cancel} disabled={busy}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy || !label.trim()}>Save name</button></footer>
+        <button className="btn btn-primary" disabled={busy || !fitLabel(label)}>Save name</button></footer>
     </form>
   </ModalDialog>;
 }
@@ -39,7 +41,7 @@ function ArchiveReplays({ session, cancel, commit }) {
     disabled={!freed} onCancel={cancel} onConfirm={() => commit({ op: 'archive', id: session.id, keepFavorites: keep })}>
     Free {count(freed)} {freed === 1 ? 'slot' : 'slots'} from <b>{sessionName(session)}</b>. Your report, bankroll and training history stay.
     <p><strong>{session.observations === 0 ? 'No table observations are saved for this session.' : 'Saved table observations stay.'}</strong>{' '}
-      Opponent stats based only on these replays will be lost. If player stats failed to save, retry the import first.</p>
+      Opponent stats based only on these replays will be lost. If the player stats of a PokerNow session failed to save, retry the import first.</p>
     You’ll lose flags on removed replays and need the original file to play those hands again.
     {!!session.favorites && <label className="ss-replace">
       <input type="checkbox" checked={keep} onChange={e => setKeep(e.target.checked)}/> Keep {count(session.favorites)} starred
@@ -66,7 +68,8 @@ export function SessionsLibrary({ onReview, onChange, onImport }) {
     const result = await writeSession(body);
     if (!result.success) throw new Error('Could not confirm this change. Refresh your library.');
     cancel();
-    setMessage({ rename: 'Session renamed.', archive: 'Replays archived.', delete: 'Session deleted.' }[body.op]);
+    setMessage({ rename: 'Session renamed.', archive: 'Replays archived.', delete: 'Session deleted.' }[body.op] +
+      (result.kept ? ' ' + slots(result.kept) + ' kept. Your report has no result for ' + (result.kept === 1 ? 'it.' : 'them.') : ''));
     setSessions(null);
     retry(n => n + 1);
     onChange(body);
@@ -84,10 +87,11 @@ export function SessionsLibrary({ onReview, onChange, onImport }) {
           const editable = !s.id.startsWith('day:');
           return <article key={s.id} className="ss-item">
             <div><h3>{name}</h3>
-              <p>{[s.playedAt?.slice(0, 10) || 'Date unknown', !!s.hands && count(s.hands) + ' hands',
+              <p>{[!dateInName(name, s.playedAt) && (s.playedAt ? playedDay(s.playedAt) : 'Date unknown'), !!s.hands && count(s.hands) + (s.hands === 1 ? ' hand' : ' hands'),
                 slots(s.replays), !!s.favorites && count(s.favorites) + ' starred', s.ledger && 'Ledger',
                 !s.hands && !!s.observations && count(s.observations) + ' observed'].filter(Boolean).join(' · ')}</p>
               {s.legacy && !!s.replays && <p>Older import · Reimport to save the full report before archiving.</p>}
+              {s.importVersion < IMPORT_VERSION && <p>Older import · Some hands may be missing or misread. Open the report to see how to update it.</p>}
               {!s.complete && <p>Incomplete · Reimport the log to finish saving.</p>}
             </div>
             <div className="ss-actions">

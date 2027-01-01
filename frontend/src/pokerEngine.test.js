@@ -129,6 +129,21 @@ describe('simulate — range players', () => {
     expect(Math.abs(r.perPlayer[0].equity + r.perPlayer[1].equity - 100)).toBeLessThan(0.5);
   });
 
+  it('deals every legal pair of hands equally often when ranges share cards', () => {
+    // 6 AA v AA deals chop and 36 KK v AA deals lose: 3 of 42
+    const b = board('7c', '5d', '2h', 'Js', '3s');
+    const first = calculate([range('AA', 'KK'), range('AA')], b, { sims: 100000 });
+    const second = calculate([range('AA'), range('AA', 'KK')], b, { sims: 100000 });
+    expect(Math.abs(first.perPlayer[0].equity - 7.14)).toBeLessThan(0.5);
+    expect(Math.abs(second.perPlayer[1].equity - 7.14)).toBeLessThan(0.5);
+  });
+
+  it('gives the same range in both seats an even split', () => {
+    const r = calculate([range('QQ', 'KK', 'AA', 'AKs', 'AKo'), range('QQ', 'KK', 'AA', 'AKs', 'AKo')],
+      board('Ah', '7c', '2d'), { sims: 100000 });
+    expect(Math.abs(r.perPlayer[0].equity - 50)).toBeLessThan(1);
+  });
+
   it('empty range player is skipped', () => {
     const b = board('2h', '7d', '9c', '4s', '8h');
     const r = calculate([range(), hand('As', 'Ks'), hand('Qd', 'Qc')], b, { sims: 1 });
@@ -224,6 +239,13 @@ describe('evaluate7 — kicker ordering on paired boards', () => {
 });
 
 describe('simulate — conflicts, safety cap, sparse players', () => {
+  it('leaves dead cards out of the runout', () => {
+    // the other two sevens are dead, so 77 cannot improve
+    const p = [hand('7h', '7c'), hand('Ks', 'Qd')], b = board('Kc', '9h', '2c', '3d');
+    expect(calculate(p, b, { sims: 20000 }).perPlayer[0].equity).toBeGreaterThan(3);
+    expect(calculate(p, b, { sims: 20000, dead: [card('7s'), card('7d')] }).perPlayer[0].equity).toBe(0);
+  });
+
   it('hand-vs-hand card conflict returns zeros', () => {
     const r = calculate([hand('As', 'Kd'), hand('As', 'Qd')], [], { sims: 100 });
     expect(r.sims).toBe(0);
@@ -270,6 +292,25 @@ describe('simulate — conflicts, safety cap, sparse players', () => {
     const r = calculate([hand('As', 'Kd'), hand('As', 'Qd')], [], { sims: 1000 });
     expect(r.sims).toBe(0);
     expect(performance.now() - t0).toBeLessThan(500);
+  });
+});
+
+describe('calculate — the same spot gives the same numbers', () => {
+  const p = [hand('7h', '7c'), hand('Ks', 'Qd')];
+
+  it('counts every runout of a flop and a turn', () => {
+    const flop = calculate(p, board('Kc', '9h', '2c'), { sims: 12000 });
+    expect(flop.sims).toBe(990);
+    expect(flop.perPlayer[0].equity).toBeCloseTo(100 * 132 / 990, 6);
+    const turn = calculate(p, board('Kc', '9h', '2c', '3d'), { sims: 12000 });
+    expect(turn.sims).toBe(44);
+    expect(turn.perPlayer[0].equity).toBeCloseTo(100 * 2 / 44, 6);
+  });
+
+  it('repeats its sample before the flop', () => {
+    const first = calculate(p, [], { sims: 12000 });
+    expect(calculate(p, [], { sims: 12000 })).toEqual(first);
+    expect(Math.abs(first.perPlayer[0].equity - 54.1)).toBeLessThan(2);
   });
 });
 

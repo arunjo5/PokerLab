@@ -3,6 +3,7 @@ import React from 'react';
 export const SUIT_GLYPH = { s: '♠', h: '♥', d: '♦', c: '♣' };
 export const SUIT_NAME = { s: 'spades', h: 'hearts', d: 'diamonds', c: 'clubs' };
 export const SUIT_RED = { s: false, c: false, h: true, d: true };
+export const cardName = (card) => (card.v === 'T' ? '10' : card.v) + ' of ' + SUIT_NAME[card.s];
 
 // Symmetric SVG paths for suits. Font glyphs render off-center for spade/club
 // (asymmetric stems); these are mirrored around x=50 in a 100x100 viewBox.
@@ -60,6 +61,8 @@ export function PlayingCard({ card, size = 'md', faded = false, dim = false }) {
   const rankText = card.v === 'T' ? '10' : card.v;
   return (
     <div
+      role="img"
+      aria-label={cardName(card)}
       style={{
         width: s.w,
         height: s.h,
@@ -146,6 +149,7 @@ export function EmptyCardSlot({ size = 'md', label = '+', active = false }) {
   const s = SLOT_SIZES[size];
   return (
     <div
+      aria-hidden="true"
       style={{
         width: s.w,
         height: s.h,
@@ -220,7 +224,7 @@ export function Chevron({ className }) {
 export function CardChip({ card }) {
   const red = SUIT_RED[card.s];
   return (
-    <span className={'card-chip ' + (red ? 'red' : 'ink')}>
+    <span className={'card-chip ' + (red ? 'red' : 'ink')} role="img" aria-label={cardName(card)}>
       <span className="card-chip-rank">{card.v === 'T' ? '10' : card.v}</span>
       <SuitGlyph suit={card.s} size={10} color="currentColor" />
     </span>

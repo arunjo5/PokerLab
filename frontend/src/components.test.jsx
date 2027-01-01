@@ -3,6 +3,8 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { PlayingCard, CardChip, ThemeIcon, BoardStrip } from './Cards.jsx';
 import { PlayerSeat, RangeMini } from './Seat.jsx';
 import { ShareModal } from './ShareModal.jsx';
+import { encodeReplay } from './replayShare.js';
+import { encodeScenario } from './scenario.js';
 
 const c = (s) => ({ v: s[0], s: s[1] });
 
@@ -77,6 +79,19 @@ describe('PlayerSeat', () => {
     expect(screen.getByText('Player 3')).toBeInTheDocument();
   });
 
+  it('returns the focus to the name after Enter and Escape, but not after a click elsewhere', () => {
+    renderSeat();
+    for (const key of ['Enter', 'Escape']) {
+      startEditing();
+      expect(screen.getByLabelText('Name of player 3')).toHaveFocus();
+      fireEvent.keyDown(nameInput(), { key });
+      expect(screen.getByTitle('Click to rename')).toHaveFocus();
+    }
+    startEditing();
+    fireEvent.blur(nameInput());
+    expect(screen.getByTitle('Click to rename')).not.toHaveFocus();
+  });
+
   it('commits on blur and caps input at 18 chars', () => {
     const { props } = renderSeat();
     startEditing();
@@ -88,7 +103,7 @@ describe('PlayerSeat', () => {
 
   it('remove button calls onRemove, not onOpen', () => {
     const { props } = renderSeat({ player: { kind: 'hand', hand: [c('As'), c('Ah')] } });
-    fireEvent.click(screen.getByLabelText('Remove'));
+    fireEvent.click(screen.getByLabelText('Remove Player 3'));
     expect(props.onRemove).toHaveBeenCalledTimes(1);
     expect(props.onOpen).not.toHaveBeenCalled();
   });
@@ -127,6 +142,11 @@ describe('PlayerSeat', () => {
     expect(container.querySelector('.seat-empty-row')).toBeNull();
   });
 
+  it('names the cards with their suits', () => {
+    renderSeat({ player: { kind: 'hand', hand: [c('As'), c('Th')] } });
+    expect(screen.getByRole('button', { name: 'A of spades 10 of hearts' })).toBeInTheDocument();
+  });
+
   it('range seat renders a RangeMini plate with the count split from the unit', () => {
     const { container } = renderSeat({ player: { kind: 'range', range: ['AA', 'KK'] } });
     expect(container.querySelectorAll('.range-mini-grid .rmc')).toHaveLength(169);
@@ -134,10 +154,15 @@ describe('PlayerSeat', () => {
     expect(container.querySelector('.range-mini-unit').textContent).toBe('hands');
     expect(screen.queryByText('2 hands')).toBeNull(); // old single "N hands" node is gone
   });
+
+  it('range seat with one hand type says hand', () => {
+    const { container } = renderSeat({ player: { kind: 'range', range: ['AA'] } });
+    expect(container.querySelector('.range-mini-meta').textContent).toBe('1hand');
+  });
 });
 
 describe('ShareModal', () => {
-  const URL = 'http://x/#s=abc';
+  const URL = 'http://x/#s=' + encodeScenario({ players: [], board: [], playerNames: [], pot: '', callAmt: '' });
 
   it('copies via navigator.clipboard and reverts after 1.8s', async () => {
     vi.useFakeTimers();
@@ -166,6 +191,15 @@ describe('ShareModal', () => {
     expect(input).toHaveAttribute('readonly');
     rerender(<ShareModal open={false} onClose={() => {}} url={URL} />);
     expect(screen.queryByDisplayValue(URL)).toBeNull();
+  });
+
+  it('gives out no link that nobody can open, because the names in it cannot be hidden', () => {
+    const ace = { v: 'A', s: 's' }, seats = ['Ann', 'Bob'].map(name => ({ name, stack: 100, cards: [ace, ace] }));
+    const twice = 'http://x/#r=' + encodeReplay({ setup: { sb: 1, bb: 2, seats }, actions: [], board: [] });
+    render(<ShareModal open onClose={() => {}} url={twice} short={{ pro: true, signedIn: true, create: vi.fn() }} />);
+    expect(screen.getByRole('dialog', { name: 'Share scenario' })).toHaveTextContent('This hand can’t be shared');
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: /copy link|create/i })).toBeNull();
   });
 });
 
@@ -203,6 +237,7 @@ describe('BoardStrip', () => {
     const btns = container.querySelectorAll('.board-strip-btn');
     expect(btns).toHaveLength(3);
     expect(btns[0].title).toBe('Deal flop');
+    expect(btns[0]).toHaveAccessibleName('Deal flop');
     expect(btns[1]).toBeDisabled();
     expect(btns[2]).toBeDisabled();
     fireEvent.click(btns[0]);
@@ -222,6 +257,7 @@ describe('BoardStrip', () => {
   it('a dealt street clears from its index', () => {
     const { container, onClearFrom } = renderStrip({ board: B });
     const btns = container.querySelectorAll('.board-strip-btn');
+    expect(btns[0]).toHaveAccessibleName('A of spades K of diamonds Q of hearts');
     expect(btns[0].title).toBe('Clear board');
     expect(btns[1].title).toBe('Clear turn');
     expect(btns[2].title).toBe('Clear river');

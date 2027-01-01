@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import App from './App.jsx';
+import { apiCall } from './api.js';
 import { DEFAULT_LIMITS, AuthProvider, useAuth } from './AuthContext.jsx';
+import { keepPractice } from './navigation.js';
 
 class FakeWorker {
   constructor() { FakeWorker.instances.push(this); this.onmessage = null; this.posted = []; this.terminated = false; }
@@ -39,7 +41,7 @@ const callsTo = (substr, method) =>
 
 const bodyOf = (substr, method = 'POST', i = 0) => JSON.parse(callsTo(substr, method)[i][1].body);
 
-const USER = { name: 'Arun', email: 'a@b.c' };
+const USER = { name: 'user_test01', email: 'a@b.c' };
 const INTENT_KEY = 'pokerlab_checkout_intent';
 const CHECKOUT_URL = 'https://stripe.test/c/session';
 const PORTAL_URL = 'https://stripe.test/p/session';
@@ -55,7 +57,7 @@ function stubLocation(over = {}) {
 }
 
 const renderApp = () => render(<AuthProvider><App /></AuthProvider>);
-const findChip = () => screen.findByRole('button', { name: /Arun/ });
+const findChip = () => screen.findByRole('button', { name: /user_test01/ });
 const openChipMenu = async () => { fireEvent.click(await findChip()); return document.querySelector('.user-menu'); };
 const menuPlan = () => document.querySelector('.user-menu-plan').textContent;
 const pricing = () => screen.getByRole('button', { name: 'Pricing' });
@@ -117,6 +119,7 @@ beforeEach(() => {
 afterEach(() => {
   Object.defineProperty(window, 'location', { configurable: true, value: realLocation });
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   window.history.replaceState(null, '', '/');
 });
@@ -158,9 +161,134 @@ describe('refreshPlan', () => {
     await waitFor(() => expect(callsTo('/api/billing/status')).toHaveLength(1));
     await click('checkout-default'); // opens the sign-in modal
     fillAndSubmit();
-    await waitFor(() => expect(who()).toBe('Arun'));
+    await waitFor(() => expect(who()).toBe('user_test01'));
     await waitFor(() => expect(planOf().plan).toBe('pro'));
     expect(callsTo('/api/billing/status').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('asks again when the same user signs in after the session ended', async () => {
+    vi.useFakeTimers(); // no retry, so only the sign-in can bring the new plan
+    let authed = true, saved = 40;
+    mockFetch({
+      '/api/auth/callback/credentials': () => { authed = true; saved = 41; return ok({ url: 'http://localhost' }); },
+      '/api/auth/session': () => ok({ user: authed ? USER : null }),
+      '/api/billing/status': () => status(authed ? { plan: 'pro', saved } : { signedIn: false }),
+      '/api/ranges': () => fail(401),
+    });
+    renderAuth();
+    await act(async () => {});
+    authed = false;
+    await act(async () => { await apiCall('/api/ranges'); });
+    await click('refresh-plan'); // as after a refused save
+    expect(planOf()).toMatchObject({ plan: 'pro', saved: 40 });
+    await click('Sign in again');
+    await act(async () => { fillAndSubmit(); });
+    expect(planOf()).toMatchObject({ plan: 'pro', saved: 41 });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([
+    ['an error status', () => fail(500)],
+    ['a rejected request', () => { throw new Error('net'); }],
+  ])('keeps the plan on screen after %s and asks again', async (_, broken) => {
+    vi.useFakeTimers();
+    const paid = { plan: 'pro', interval: 'year', saved: 1200, hasCustomer: true };
+    let answer = () => status(paid);
+    mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': () => answer() });
+    renderAuth();
+    await act(async () => {});
+    answer = broken;
+    await click('refresh-plan');
+    expect(planOf()).toMatchObject(paid);
+    expect(JSON.parse(lastOf())).toMatchObject(paid);
+    answer = () => status({ ...paid, saved: 1201 });
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(planOf().saved).toBe(1201);
+  });
+
+  it('keeps the plan of the account on screen after its session has ended and asks again', async () => {
+    vi.useFakeTimers();
+    let answer = { plan: 'pro', interval: 'year', saved: 40 };
+    mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': () => status(answer) });
+    renderAuth();
+    await act(async () => {});
+    expect(planOf().plan).toBe('pro');
+    answer = { signedIn: false };
+    await click('refresh-plan');
+    expect(planOf()).toMatchObject({ plan: 'pro', saved: 40 });
+    expect(JSON.parse(localStorage.getItem('pokerlab_plan_v2')).plan).toBe('pro');
+    answer = { plan: 'pro', interval: 'year', saved: 41 };
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(planOf().saved).toBe(41);
+  });
+
+  it('shows a visitor the anonymous plan instead of the last one stored here', async () => {
+    localStorage.setItem('pokerlab_plan_v2', JSON.stringify({ plan: 'pro' }));
+    mockFetch({ '/api/billing/status': status({ signedIn: false }) });
+    renderAuth();
+    await waitFor(() => expect(planOf().plan).toBe('free'));
+  });
+
+  it('recovers when the request after a sign-in fails', async () => {
+    vi.useFakeTimers();
+    let authed = false, failures = 0;
+    mockFetch({
+      '/api/auth/callback/credentials': () => { authed = true; failures = 2; return ok({}); },
+      '/api/auth/session': () => ok({ user: authed ? USER : null }),
+      '/api/billing/status': () => (failures-- > 0 ? fail(500) : status({ plan: authed ? 'pro' : 'free' })),
+    });
+    renderAuth();
+    await act(async () => {});
+    fireEvent.click(screen.getByText('sign-in'));
+    await act(async () => { fillAndSubmit(); });
+    expect(who()).toBe('user_test01');
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    await act(async () => { vi.advanceTimersByTime(4000); });
+    expect(planOf().plan).toBe('pro');
+  });
+
+  it('does not keep the plan of the previous account', async () => {
+    let next = USER, broken = false;
+    mockFetch({
+      '/api/auth/callback/credentials': () => { next = { name: 'Bea', email: 'b@b.c' }; return ok({}); },
+      '/api/auth/session': () => ok({ user: next }),
+      '/api/billing/status': () => (broken ? fail(500) : status({ plan: 'pro', saved: 1200, hasCustomer: true })),
+    });
+    renderAuth();
+    await waitFor(() => expect(planOf().saved).toBe(1200));
+    await waitFor(() => expect(who()).toBe('user_test01'));
+    broken = true;
+    fireEvent.click(screen.getByText('sign-in'));
+    fillAndSubmit();
+    await waitFor(() => expect(who()).toBe('Bea'));
+    expect(planOf()).toEqual(EMPTY_PLAN);
+  });
+
+  it('stops asking after five failures', async () => {
+    vi.useFakeTimers();
+    mockFetch({ '/api/billing/status': fail(500) });
+    renderAuth();
+    for (let i = 0; i < 10; i++) await act(async () => { vi.advanceTimersByTime(64000); });
+    expect(callsTo('/api/billing/status')).toHaveLength(5);
+  });
+
+  it('ignores a signed-out answer that arrives after the signed-in one', async () => {
+    const answers = [];
+    let authed = false;
+    mockFetch({
+      '/api/auth/callback/credentials': () => { authed = true; return ok({}); },
+      '/api/auth/session': () => ok({ user: authed ? USER : null }),
+      '/api/billing/status': () => new Promise(resolve => answers.push(resolve)),
+    });
+    renderAuth();
+    await waitFor(() => expect(answers).toHaveLength(1));
+    fireEvent.click(screen.getByText('sign-in'));
+    fillAndSubmit();
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await act(async () => answers[1](status({ plan: 'pro' })));
+    await act(async () => answers[0](status()));
+    expect(planOf().plan).toBe('pro');
+    expect(JSON.parse(localStorage.getItem('pokerlab_plan_v2')).plan).toBe('pro');
   });
 });
 
@@ -211,12 +339,12 @@ describe('startCheckout signed out', () => {
     fireEvent.click(screen.getByText('sign-in'));
     expect(screen.getByText('Welcome back.')).toBeInTheDocument(); // plain sign-in copy, no checkout hand-off
     fillAndSubmit();
-    await waitFor(() => expect(who()).toBe('Arun'));
+    await waitFor(() => expect(who()).toBe('user_test01'));
     expect(callsTo('/api/billing/checkout', 'POST')).toHaveLength(0);
   });
 
   it('a failed sign-in keeps the modal open and starts no checkout', async () => {
-    mockFetch({ '/api/auth/callback/credentials': ok({}) }); // session stays null
+    mockFetch({ '/api/auth/callback/credentials': ok({ url: 'http://localhost/api/auth/signin?error=CredentialsSignin' }) });
     renderAuth();
     await waitFor(() => expect(who()).toBe('none'));
     await click('checkout-default');
@@ -236,7 +364,7 @@ describe('startCheckout signed in', () => {
       '/api/billing/status': status(),
     });
     renderAuth();
-    await waitFor(() => expect(who()).toBe('Arun'));
+    await waitFor(() => expect(who()).toBe('user_test01'));
     await click('checkout-month');
     const [, opts] = callsTo('/api/billing/checkout', 'POST')[0];
     expect(opts.credentials).toBe('include');
@@ -251,7 +379,7 @@ describe('startCheckout signed in', () => {
     stubLocation();
     mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/checkout': ok({ url: CHECKOUT_URL }) });
     renderAuth();
-    await waitFor(() => expect(who()).toBe('Arun'));
+    await waitFor(() => expect(who()).toBe('user_test01'));
     await click('checkout-default');
     expect(bodyOf('/api/billing/checkout')).toEqual({ interval: 'year' });
   });
@@ -263,7 +391,7 @@ describe('startCheckout signed in', () => {
       '/api/billing/checkout': { ok: false, status: 402, json: async () => ({ error: 'No such price' }) },
     });
     renderAuth();
-    await waitFor(() => expect(who()).toBe('Arun'));
+    await waitFor(() => expect(who()).toBe('user_test01'));
     await click('checkout-default');
     expect(lastOf()).toBe(JSON.stringify({ ok: false, error: 'No such price' }));
     expect(loc.assign).not.toHaveBeenCalled();
@@ -273,10 +401,67 @@ describe('startCheckout signed in', () => {
     stubLocation();
     mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/checkout': ok({}) });
     renderAuth();
-    await waitFor(() => expect(who()).toBe('Arun'));
+    await waitFor(() => expect(who()).toBe('user_test01'));
     await click('checkout-default');
     expect(lastOf()).toBe(JSON.stringify({ ok: false, error: 'Checkout failed (200)' }));
   });
+});
+
+it('shows the account that signed in elsewhere, with its plan, when checkout refuses the old one', async () => {
+  let user = { id: 'ann', name: 'Ann' };
+  mockFetch({
+    '/api/auth/session': () => ok({ user }),
+    '/api/billing/status': () => status(user.id === 'bob' ? { plan: 'pro', interval: 'year', saved: 40 } : { saved: 7 }),
+    '/api/billing/checkout': (_, { headers }) => (headers['X-PokerLab-Account'] === user.id ? ok({ url: CHECKOUT_URL }) :
+      { ok: false, status: 409, json: async () => ({ error: 'Your account changed. Refresh the page and try again.' }) }),
+  });
+  renderAuth();
+  await waitFor(() => expect(who()).toBe('Ann'));
+  user = { id: 'bob', name: 'Bob' };
+  await click('checkout-default');
+  await waitFor(() => expect(who()).toBe('Bob'));
+  await waitFor(() => expect(planOf()).toMatchObject({ plan: 'pro', saved: 40 }));
+});
+
+describe('startCheckout before the session is known', () => {
+  let answer, loc;
+  beforeEach(async () => {
+    loc = stubLocation();
+    mockFetch({
+      '/api/auth/session': () => new Promise(resolve => { answer = user => resolve(ok({ user })); }),
+      '/api/billing/checkout': ok({ url: CHECKOUT_URL }),
+    });
+    renderAuth();
+    await click('checkout-month');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('goes to checkout when someone is signed in', async () => {
+    await act(async () => answer(USER));
+    expect(callsTo('/api/billing/checkout', 'POST')).toHaveLength(1);
+    expect(bodyOf('/api/billing/checkout')).toEqual({ interval: 'month' });
+    expect(loc.assign).toHaveBeenCalledWith(CHECKOUT_URL);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('asks for the sign-in when nobody is', async () => {
+    await act(async () => answer(null));
+    expect(screen.getByText('Sign in to continue')).toBeInTheDocument();
+    expect(callsTo('/api/billing/checkout', 'POST')).toHaveLength(0);
+  });
+});
+
+it('waits for a repeated session check before it asks for a sign-in', async () => {
+  vi.useFakeTimers();
+  localStorage.setItem('pokerlab_signed_in_v1', '1');
+  stubLocation();
+  const answers = [fail(500)];
+  mockFetch({ '/api/auth/session': () => answers.shift() ?? ok({ user: USER }), '/api/billing/checkout': ok({ url: CHECKOUT_URL }) });
+  renderAuth();
+  await click('checkout-month');
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(callsTo('/api/billing/checkout', 'POST')).toHaveLength(1);
 });
 
 describe('openPortal', () => {
@@ -284,7 +469,7 @@ describe('openPortal', () => {
     const loc = stubLocation();
     mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/portal': ok({ url: PORTAL_URL }) });
     renderAuth();
-    await waitFor(() => expect(who()).toBe('Arun'));
+    await waitFor(() => expect(who()).toBe('user_test01'));
     await click('portal');
     expect(callsTo('/api/billing/portal', 'POST')).toHaveLength(1);
     expect(loc.assign).toHaveBeenCalledWith(PORTAL_URL);
@@ -295,7 +480,7 @@ describe('openPortal', () => {
     const loc = stubLocation();
     mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/portal': fail(500) });
     renderAuth();
-    await waitFor(() => expect(who()).toBe('Arun'));
+    await waitFor(() => expect(who()).toBe('user_test01'));
     await click('portal');
     expect(lastOf()).toBe(JSON.stringify({ ok: false, error: 'Could not open billing (500)' }));
     expect(loc.assign).not.toHaveBeenCalled();
@@ -326,11 +511,26 @@ describe('checkout intent across an oauth redirect', () => {
     expect(sessionStorage.getItem(INTENT_KEY)).toBe('year');
   });
 
+  it('starts no checkout when the account comes from a sign-in in another tab', async () => {
+    let user = null;
+    sessionStorage.setItem(INTENT_KEY, 'year');
+    mockFetch({ '/api/auth/session': () => ok({ user }), '/api/billing/checkout': ok({ url: CHECKOUT_URL }) });
+    renderAuth();
+    await waitFor(() => expect(callsTo('/api/auth/session')).toHaveLength(1));
+    user = USER;
+    const other = new BroadcastChannel('pokerlab:account');
+    other.postMessage('changed');
+    await waitFor(() => expect(who()).toBe('user_test01'));
+    other.close();
+    expect(callsTo('/api/billing/checkout', 'POST')).toHaveLength(0);
+    expect(sessionStorage.getItem(INTENT_KEY)).toBeNull();
+  });
+
   it('ignores a junk intent value', async () => {
     mockFetch({ '/api/auth/session': ok({ user: USER }) });
     renderAuth();
     sessionStorage.setItem(INTENT_KEY, 'forever');
-    await waitFor(() => expect(who()).toBe('Arun'));
+    await waitFor(() => expect(who()).toBe('user_test01'));
     expect(callsTo('/api/billing/checkout', 'POST')).toHaveLength(0);
   });
 
@@ -357,6 +557,50 @@ describe('checkout intent across an oauth redirect', () => {
     expect(submit).toHaveBeenCalledTimes(1);
     expect(sessionStorage.getItem(INTENT_KEY)).toBeNull();
     submit.mockRestore();
+  });
+
+  describe('after google was opened from checkout and given up', () => {
+    let submit;
+    beforeEach(async () => {
+      let authed = false;
+      stubLocation();
+      submit = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => {});
+      mockFetch({
+        '/api/auth/providers': ok({ google: {}, credentials: {} }),
+        '/api/auth/callback/credentials': () => { authed = true; return ok({}); },
+        '/api/auth/session': () => ok({ user: authed ? USER : null }),
+        '/api/billing/checkout': ok({ url: CHECKOUT_URL }),
+      });
+      renderAuth();
+      await waitFor(() => expect(who()).toBe('none'));
+      await click('checkout-month');
+      await click('Continue with Google');
+    });
+    afterEach(() => submit.mockRestore());
+
+    it('a plain password sign-in skips checkout', async () => {
+      fireEvent.click(screen.getByLabelText('Close'));
+      await click('sign-in');
+      fillAndSubmit();
+      await waitFor(() => expect(who()).toBe('user_test01'));
+      expect(callsTo('/api/billing/checkout', 'POST')).toHaveLength(0);
+      expect(sessionStorage.getItem(INTENT_KEY)).toBeNull();
+    });
+
+    it('a plain google sign-in takes no intent along', async () => {
+      fireEvent.click(screen.getByLabelText('Close'));
+      await click('sign-in');
+      await click('Continue with Google');
+      expect(submit).toHaveBeenCalledTimes(2);
+      expect(sessionStorage.getItem(INTENT_KEY)).toBeNull();
+    });
+
+    it('a password in the same dialog starts one checkout', async () => {
+      fillAndSubmit();
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(callsTo('/api/billing/checkout', 'POST')).toHaveLength(1);
+      expect(bodyOf('/api/billing/checkout')).toEqual({ interval: 'month' });
+    });
   });
 });
 
@@ -455,6 +699,21 @@ describe('Pro entry points', () => {
     expect(bodyOf('/api/billing/checkout')).toEqual({ interval: 'year' });
   });
 
+  it('shows Pro when checkout answers that the account already has it', async () => {
+    let pro = false;
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/billing/status': () => status(pro ? { plan: 'pro', interval: 'year' } : {}),
+      '/api/billing/checkout': () => { pro = true; return { ok: false, status: 409, json: async () => ({ error: 'Already on Pro' }) }; },
+    });
+    renderApp();
+    await findChip();
+    fireEvent.click(pricing());
+    fireEvent.click(await screen.findByRole('button', { name: 'Get Pro' }));
+    expect(await screen.findByRole('button', { name: 'Manage subscription' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Get Pro' })).toBeNull();
+  });
+
   it('signed out, Get Pro opens the sign-in modal instead of checking out', async () => {
     renderApp();
     await screen.findByRole('button', { name: /sign in/i });
@@ -471,6 +730,134 @@ describe('Pro entry points', () => {
     fireEvent.click(pricing());
     fireEvent.click(screen.getByRole('button', { name: 'Create a free account' }));
     expect(screen.getByRole('dialog', { name: 'Create account' })).toBeInTheDocument();
+  });
+});
+
+describe('leaving for Stripe with unsaved work', () => {
+  const lost = () => screen.queryByRole('dialog', { name: 'Continue to Stripe?' });
+  async function importLog(routes, log = pnLog()) {
+    mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': status(), '/api/players': ok({ profiles: [] }),
+      '/api/searches': ok({ searches: [] }), ...routes });
+    renderApp();
+    fireEvent.click(await findChip());
+    fireEvent.click(screen.getByRole('button', { name: 'Import hand history' }));
+    const dialog = screen.getByRole('dialog', { name: 'Import hand history' });
+    const file = new File([JSON.stringify(log)], 'log.json', { type: 'application/json' });
+    fireEvent.change(dialog.querySelector('input[type="file"]'), { target: { files: [file] } });
+    fireEvent.click((await screen.findByText('alice')).closest('button'));
+    await screen.findByRole('button', { name: 'Close session' });
+  }
+
+  it('asks before checkout and keeps the review when the user cancels', async () => {
+    await importLog({ '/api/billing/checkout': ok({ url: CHECKOUT_URL }) });
+    fireEvent.click(pricing());
+    fireEvent.click(screen.getByRole('button', { name: 'Get Pro' }));
+    expect(lost()).toHaveTextContent('You will lose your unsaved review and its flags.');
+    await act(async () => { fireEvent.click(within(lost()).getByRole('button', { name: 'Cancel' })); });
+    expect(lost()).toBeNull();
+    expect(callsTo('/api/billing/checkout')).toHaveLength(0);
+    expect(screen.getByRole('button', { name: 'Get Pro' })).toBeEnabled();
+    window.history.back();
+    expect(await screen.findByRole('button', { name: 'Close session' })).toBeEnabled();
+  });
+
+  it('drops the question when another account signs in, and lets that account upgrade', async () => {
+    let user = USER;
+    await importLog({
+      '/api/auth/session': () => ok({ user }),
+      '/api/searches': (url, { method } = {}) => ok(method === 'POST' ? { search: { id: 'x' }, limit: { plan: 'free', atCap: true } } : { searches: [] }),
+      '/api/billing/checkout': { ok: false, status: 500, json: async () => ({ error: 'Stripe is down' }) },
+    });
+    async function upgrade() {
+      fireEvent.click(screen.getByRole('button', { name: 'Calculator' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Try sample hand' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Favorite' }));
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'Save hand' })).getByRole('button', { name: 'Favorite' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Upgrade to Pro' }));
+    }
+    await upgrade();
+    expect(lost()).toBeVisible();
+    user = { name: 'Bea', email: 'bea@b.c' };
+    const other = new BroadcastChannel('pokerlab:account');
+    other.postMessage('changed');
+    expect(await screen.findByRole('button', { name: 'Bea' })).toBeInTheDocument();
+    other.close();
+    expect(lost()).toBeNull();
+    await upgrade();
+    expect(await screen.findByText('Stripe is down')).toBeInTheDocument();
+    expect(callsTo('/api/billing/checkout')).toHaveLength(1);
+  });
+
+  it('opens checkout once the user agrees to lose the review', async () => {
+    await importLog({ '/api/billing/checkout': { ok: false, status: 500, json: async () => ({ error: 'Stripe is down' }) } });
+    fireEvent.click(pricing());
+    fireEvent.click(screen.getByRole('button', { name: 'Get Pro' }));
+    await act(async () => { fireEvent.click(within(lost()).getByRole('button', { name: 'Continue without saving' })); });
+    expect(lost()).toBeNull();
+    expect(bodyOf('/api/billing/checkout')).toEqual({ interval: 'year' });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Stripe is down');
+  });
+
+  it('asks before the billing portal too', async () => {
+    await importLog({ '/api/billing/status': status({ plan: 'pro', interval: 'year', hasCustomer: true }), '/api/billing/portal': ok({ url: PORTAL_URL }) });
+    fireEvent.click(await findChip());
+    fireEvent.click(screen.getByRole('button', { name: 'Manage subscription' }));
+    expect(lost()).toBeVisible();
+    await act(async () => { fireEvent.click(within(lost()).getByRole('button', { name: 'Cancel' })); });
+    // The same button on the account page.
+    fireEvent.click(await findChip());
+    fireEvent.click(screen.getByRole('button', { name: 'Account settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Manage subscription' }));
+    expect(lost()).toBeVisible();
+    expect(callsTo('/api/billing/portal')).toHaveLength(0);
+  });
+
+  // Alice opens, faces a 3-bet and folds: a decision that can be practiced.
+  function playedLog() {
+    const log = pnLog();
+    log.hands[0].players[0].hand = ['As', 'Jd'];
+    log.hands[0].events = [[8, 0, 250], [8, 1, 1200], [11, 0], [10, 1, 500]].map(([type, seat, value]) => ({ payload: { type, seat, value } }));
+    return log;
+  }
+
+  it('names what the last save left out', async () => {
+    const refused = { ok: false, status: 400, json: async () => ({ error: 'Offline' }) };
+    await importLog({ '/api/billing/checkout': ok({ url: CHECKOUT_URL }),
+      '/api/players': (url, { method } = {}) => method === 'POST' ? refused : ok({ profiles: [] }),
+      '/api/sessions': (url, { body } = {}) => ok(JSON.parse(body).op === 'check' ? { existing: [] } : { id: 's1', label: 'Friday', complete: true }),
+      '/api/searches': (url, { body } = {}) => ok(!body ? { searches: [] } : { saved: 1, duplicates: 0, dropped: 0, limit: { plan: 'free', cap: 25, used: 1, atCap: false },
+        stored: JSON.parse(body).items.map(({ handId }) => ({ id: 'db-1', handId, duplicate: false })) }) }, playedLog());
+    fireEvent.click(screen.getByRole('button', { name: 'Save session' }));
+    await screen.findByLabelText(/All my hands/);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save session' }));
+    await screen.findByText(/Report saved. Player statistics incomplete/);
+    fireEvent.click(pricing());
+    fireEvent.click(screen.getByRole('button', { name: 'Get Pro' }));
+    expect(lost()).toHaveTextContent('You will lose what is not saved yet (Player statistics).');
+  });
+
+  const training = (url, { body } = {}) => ok({ plan: 'free', remaining: 20, ...(!body && { history: [], bank: [], nextCursor: null }) });
+
+  it('names a practice set with unsaved hands', async () => {
+    await importLog({ '/api/billing/checkout': ok({ url: CHECKOUT_URL }), '/api/training': training }, playedLog());
+    fireEvent.click(screen.getByRole('button', { name: 'Practice session' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Start practice' }));
+    await screen.findByRole('button', { name: 'Submit answer' });
+    fireEvent.click(pricing());
+    fireEvent.click(screen.getByRole('button', { name: 'Get Pro' }));
+    expect(lost()).toHaveTextContent('You will lose your unsaved review and its flags, your practice set.');
+  });
+
+  it('does not ask about a practice set that this tab keeps', async () => {
+    keepPractice('a@b.c', { run: { id: 'set', mode: 'odds', index: 0, phase: 'question', entries: [{ key: 'odds' }], records: [] } });
+    const loc = stubLocation({ pathname: '/pricing' });
+    mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': status(), '/api/billing/checkout': ok({ url: CHECKOUT_URL }) });
+    renderApp();
+    await findChip();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Get Pro' })); });
+    expect(lost()).toBeNull();
+    expect(loc.assign).toHaveBeenCalledWith(CHECKOUT_URL);
+    expect(sessionStorage.getItem('pokerlab_practice_v1')).toContain('"id":"set"');
   });
 });
 
@@ -518,6 +905,31 @@ describe('account menu plan states', () => {
     await waitFor(() => expect(menuPlan()).toBe('Pro plan · monthly'));
   });
 
+  it.each([
+    [null, 'Pro plan'],
+    ['2027-01-20T12:00:00.000Z', 'Pro plan · until Jan 20, 2027'],
+  ])('a pro account that won’t renew (%s) reads %s', async (expiresAt, text) => {
+    mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': status({ plan: 'pro', interval: null, expiresAt }) });
+    renderApp();
+    await openChipMenu();
+    await waitFor(() => expect(menuPlan()).toBe(text));
+  });
+
+  it('without Stripe the menu has no billing entries and Get Pro says why it fails', async () => {
+    vi.stubEnv('DEV', false);
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/billing/status': status({ billingEnabled: false }),
+      '/api/billing/checkout': { ok: false, status: 503, json: async () => ({ error: 'Billing is not configured' }) },
+    });
+    renderApp();
+    const menu = within(await openChipMenu());
+    await waitFor(() => expect(menu.queryByText('Upgrade to Pro')).toBeNull());
+    fireEvent.click(pricing());
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Get Pro' })); });
+    expect(screen.getByRole('alert')).toHaveTextContent('Billing is not configured');
+  });
+
   it('Upgrade to Pro closes the menu and opens the plans page', async () => {
     mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': status() });
     renderApp();
@@ -543,6 +955,19 @@ describe('account menu plan states', () => {
     expect(loc.assign).toHaveBeenCalledWith(PORTAL_URL);
   });
 
+  it('a free account with a Stripe customer can still open the billing portal', async () => {
+    const loc = stubLocation();
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/billing/status': status({ hasCustomer: true }),
+      '/api/billing/portal': ok({ url: PORTAL_URL }),
+    });
+    renderApp();
+    const menu = within(await openChipMenu());
+    fireEvent.click(await menu.findByText('Manage subscription'));
+    await waitFor(() => expect(loc.assign).toHaveBeenCalledWith(PORTAL_URL));
+  });
+
   it('a failing portal call toasts the error', async () => {
     mockFetch({
       '/api/auth/session': ok({ user: USER }),
@@ -554,6 +979,7 @@ describe('account menu plan states', () => {
     await waitFor(async () => expect(within(await openChipMenu()).queryByText('Manage subscription')).not.toBeNull());
     await act(async () => { fireEvent.click(screen.getByText('Manage subscription')); });
     expect(toast()).toHaveTextContent('Could not open billing (500)');
+    expect(toast().querySelector('.lucide-circle-alert')).not.toBeNull();
   });
 
   it.each([
@@ -619,7 +1045,7 @@ describe('save-limit prompt', () => {
     await signedIn(ok(AT_CAP));
     await saveFavorite();
     expect(prompt()).toBeInTheDocument();
-    expect(within(prompt()).getByText(/keep up to 25 hands/)).toHaveTextContent(/favorites kept first/);
+    expect(within(prompt()).getByText(/keep up to 25 hands/)).toHaveTextContent(/Replays and favorites stay/);
     fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
     expect(prompt()).toBeNull();
     await saveFavorite();
@@ -751,8 +1177,24 @@ describe('return from stripe checkout', () => {
     pro = true;
     await act(async () => { vi.advanceTimersByTime(1500); });
     expect(toast()).toHaveTextContent('You’re on Pro');
+    expect(toast().querySelector('.lucide-circle-alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try Pro' })).toBeNull();
     await act(async () => { vi.advanceTimersByTime(3600); });
     expect(toast()).toBeNull();
+  });
+
+  it('has the server ask Stripe, so Pro does not wait for the webhook', async () => {
+    let pro = false;
+    mockFetch({
+      '/api/auth/session': ok({ user: { ...USER, id: 'u1' } }),
+      '/api/billing/sync': () => { pro = true; return ok({ ok: true }); },
+      '/api/billing/status': () => status(pro ? { plan: 'pro', interval: 'year' } : {}),
+    });
+    window.history.replaceState(null, '', '/?billing=success');
+    renderApp();
+    await waitFor(() => expect(toast()).toHaveTextContent('You’re on Pro'));
+    expect(callsTo('/api/billing/sync', 'POST')).toHaveLength(1);
+    expect(callsTo('/api/billing/sync', 'POST')[0][1].headers).toEqual({ 'X-PokerLab-Account': 'u1' });
   });
 
   it('gives up after 12 polls with a reassuring toast', async () => {

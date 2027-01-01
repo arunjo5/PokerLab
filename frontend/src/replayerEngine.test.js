@@ -54,6 +54,23 @@ describe('initial state / blinds posted', () => {
   });
 });
 
+describe('straddles over an earlier post', () => {
+  const blinds = [{ type: 3, seat: 0, amount: 1 }, { type: 2, seat: 1, amount: 2 }];
+  const withPosts = (...posts) => ({ ...mkSetup(2, { stack: 20 }), posts: [...blinds, ...posts] });
+
+  it('counts what the seat already posted toward its total', () => {
+    const setup = withPosts({ type: 'straddle', seat: 1, amount: 4 }, { type: 'straddle', seat: 0, amount: 8 }, { type: 'straddle', seat: 1, amount: 20 });
+    expect(E.validPosts(setup)).toBe(true);
+    expect(E.initState(setup)).toMatchObject({ pot: 28, committed: [8, 20], stacks: [12, 0], toCall: 20, nextSeat: 0 });
+  });
+
+  it('still refuses a straddle beyond the stack, one that adds nothing and a second blind', () => {
+    expect(E.validPosts(withPosts({ type: 'straddle', seat: 1, amount: 21 }))).toBe(false);
+    expect(E.validPosts(withPosts({ type: 'straddle', seat: 0, amount: 8 }, { type: 'straddle', seat: 0, amount: 8 }))).toBe(false);
+    expect(E.validPosts(withPosts({ type: 4, seat: 0, amount: 2 }))).toBe(false);
+  });
+});
+
 describe('legal options', () => {
   it('UTG facing the big blind', () => {
     const setup = mkSetup(6);
@@ -65,6 +82,14 @@ describe('legal options', () => {
     expect(o.canBet).toBe(false);
     expect(o.canRaise).toBe(true);
     expect(o.minRaiseTo).toBe(4);
+  });
+  it('a raise over a straddle adds at least the big blind', () => {
+    const setup = mkSetup(5);
+    setup.posts = [{ type: 3, seat: 1, amount: 1 }, { type: 2, seat: 2, amount: 2 }, { type: 'straddle', seat: 3, amount: 4 }];
+    expect(E.legalOptions(E.initState(setup), setup)).toMatchObject({ seat: 4, toCall: 4, minRaiseTo: 6 });
+    // an all-in straddle for less than double doesn't lower the minimum
+    setup.posts[2].amount = setup.seats[3].stack = 3;
+    expect(E.legalOptions(E.initState(setup), setup)).toMatchObject({ toCall: 3, minRaiseTo: 5 });
   });
   it('postflop first actor can check/bet, not raise', () => {
     const setup = mkSetup(3);
@@ -318,6 +343,68 @@ describe('short all-in calls & raises', () => {
   });
 });
 
+describe('minimum raises after the flop', () => {
+  it('a full bet reopens the action at stakes below 1', () => {
+    const setup = mkSetup(2, { sb: 0.25, bb: 0.5, stack: 50 });
+    const st = E.initState(setup);
+    E.applyAction(st, { seat: 0, type: 'call' });
+    E.applyAction(st, { seat: 1, type: 'check' });
+    E.advanceStreet(st);
+    E.applyAction(st, { seat: 1, type: 'check' });
+    E.applyAction(st, { seat: 0, type: 'bet', amount: 0.5 });
+    expect(E.legalOptions(st, setup)).toMatchObject({ seat: 1, canRaise: true, minRaiseTo: 1 });
+  });
+
+  it('an all-in below the big blind neither lowers the minimum nor reopens the action', () => {
+    const setup = mkSetup(3, { sb: 50, bb: 100, stack: 1000 });
+    setup.seats[2].stack = 130;
+    const st = E.initState(setup);
+    E.applyAction(st, { seat: 0, type: 'call' });
+    E.applyAction(st, { seat: 1, type: 'call' });
+    E.applyAction(st, { seat: 2, type: 'check' });
+    E.advanceStreet(st);
+    E.applyAction(st, { seat: 1, type: 'check' });
+    E.applyAction(st, { seat: 2, type: 'bet', amount: 30 });
+    expect(E.legalOptions(st, setup)).toMatchObject({ seat: 0, canRaise: true, minRaiseTo: 130 });
+    E.applyAction(st, { seat: 0, type: 'call' });
+    expect(E.legalOptions(st, setup)).toMatchObject({ seat: 1, callAmt: 30, canRaise: false });
+  });
+});
+
+describe('decimal stakes', () => {
+  const start = (stacks) => {
+    const setup = mkSetup(stacks.length, { sb: 0.05, bb: 0.1 });
+    stacks.forEach((stack, i) => { setup.seats[i].stack = stack; });
+    return [E.initState(setup), setup];
+  };
+
+  it('closes the street once a raise is called', () => {
+    const [st] = start([10, 10]);
+    E.applyAction(st, { seat: 0, type: 'raise', amount: 0.45 });
+    E.applyAction(st, { seat: 1, type: 'call' });
+    expect(st).toMatchObject({ nextSeat: null, pot: 0.9, streetContrib: [0.45, 0.45], stacks: [9.55, 9.55] });
+  });
+
+  it('gives an exact minimum raise, and that raise reopens the action', () => {
+    const [st, setup] = start([10, 10, 10]);
+    E.applyAction(st, { seat: 0, type: 'raise', amount: 0.2 });
+    expect(E.legalOptions(st, setup)).toMatchObject({ seat: 1, callAmt: 0.15, minRaiseTo: 0.3 });
+    E.applyAction(st, { seat: 1, type: 'raise', amount: 0.3 });
+    E.applyAction(st, { seat: 2, type: 'fold' });
+    expect(E.legalOptions(st, setup)).toMatchObject({ seat: 0, canRaise: true, minRaiseTo: 0.4 });
+  });
+
+  it('leaves nothing behind after an all-in', () => {
+    const [st, setup] = start([2.1, 20]);
+    E.applyAction(st, { seat: 0, type: 'raise', amount: 0.21 });
+    E.applyAction(st, { seat: 1, type: 'raise', amount: 0.8 });
+    const { maxTo } = E.legalOptions(st, setup);
+    expect(maxTo).toBe(2.1);
+    E.applyAction(st, { seat: 0, type: 'raise', amount: maxTo });
+    expect(st).toMatchObject({ stacks: [0, 19.2], allin: [true, false], pot: 2.9 });
+  });
+});
+
 describe('uncalled bets at fold-out', () => {
   it('returns the uncalled raise when everyone folds preflop', () => {
     const setup = mkSetup(6);
@@ -433,6 +520,17 @@ describe('init/runout edge branches', () => {
     expect(deals.map(d => d.boardDealt)).toEqual([3, 4]);
   });
 
+  it('shows a street that was dealt but has no action', () => {
+    const actions = [
+      { seat: 0, type: 'call', street: 0 }, { seat: 1, type: 'check', street: 0 },
+      { seat: 1, type: 'check', street: 1 }, { seat: 0, type: 'check', street: 1 },
+      { seat: 1, type: 'check', street: 2 }, { seat: 0, type: 'check', street: 2 },
+    ];
+    const last = (count) => E.buildReplay(mkSetup(2), actions.slice(0, count), C('2c7h9dThJs')).at(-1);
+    expect(last(6)).toMatchObject({ label: 'River dealt', street: 3, boardDealt: 5 });
+    expect(last(5)).toMatchObject({ label: 'BB checks', boardDealt: 4 }); // BTN is still to act on the turn
+  });
+
   it('cents labels divide by 100 with two decimals', () => {
     const setup = mkSetup(2, { sb: 50, bb: 200 });
     setup.cents = true;
@@ -445,6 +543,14 @@ describe('init/runout edge branches', () => {
     expect(f[1].label).toBe('BTN calls 1.50');
     expect(f[4].label).toBe('BB bets 2.00');
     expect(f[5].label).toBe('BTN raises to 6.00');
+  });
+
+  it('shows no amount for a call that costs nothing', () => {
+    const setup = mkSetup(2);
+    setup.seats[1].stack = 1;
+    setup.posts = [{ type: 3, seat: 0, amount: 1 }, { type: 2, seat: 1, amount: 1 }];
+    const last = E.buildReplay(setup, [{ seat: 0, type: 'call', amount: 2, street: 0 }], []).at(-1);
+    expect(last).toMatchObject({ label: 'BTN calls', pot: 2 });
   });
 });
 
@@ -527,4 +633,90 @@ describe('multi-way checked-down showdown', () => {
     expect(last.boardDealt).toBe(5);
     expect(last.pot).toBe(6); // BTN completes to 2, SB completes, BB checks
   });
+});
+
+describe('recorded blind posts', () => {
+  const table = (posts, more) => ({ sb: 50, bb: 100, seats: [1000, 1000, 1000, 1000].map(stack => ({ stack })), posts, ...more });
+  const posts = [{ type: 3, seat: 1, amount: 50 }, { type: 2, seat: 2, amount: 100 }];
+
+  it('starts the betting behind the big blind and names the seats by their posts', () => {
+    expect(E.initState(table(posts))).toMatchObject({ pot: 150, nextSeat: 3, toCall: 100, streetContrib: [0, 50, 100, 0] });
+    expect(E.positionsForSetup(table(posts))).toEqual(['BTN', 'SB', 'BB', 'UTG']);
+    expect(E.positionsForSetup(table([posts[1]]))).toEqual(['BTN', 'UTG', 'BB', 'CO']);
+    const small = (n, list) => E.positionsForSetup({ ...table(list), seats: Array(n).fill({ stack: 1000 }) });
+    expect(small(3, posts)).toEqual(['BTN', 'SB', 'BB']);
+    expect(small(2, [{ type: 3, seat: 0, amount: 50 }, { type: 2, seat: 1, amount: 100 }])).toEqual(['BTN', 'BB']);
+  });
+
+  const add = (type, seat, amount) => table([...posts, { type, seat, amount }]);
+  it.each([
+    ['no list', table({})],
+    ['no big blind level', table(posts, { bb: 0 })],
+    ['half a chip as the level', table(posts, { bb: 100.5 })],
+    ['no big blind', table([posts[0]])],
+    ['two big blinds', add(2, 3, 100)],
+    ['two small blinds', add(3, 3, 50)],
+    ['two live posts by one player', add(4, 2, 100)],
+    ['two dead posts by one player', table([...posts, { type: 5, seat: 3, amount: 50 }, { type: 5, seat: 3, amount: 50 }])],
+    ['a post by an empty seat', add(4, 9, 100)],
+    ['a post by a player who sits out', table([...posts, { type: 4, seat: 3, amount: 100 }], { seats: [{ stack: 1000 }, { stack: 1000 }, { stack: 1000 }, { stack: 1000, sittingOut: true }] })],
+    ['half a chip', table([{ ...posts[0], amount: 50.5 }, posts[1]])],
+    ['a post of nothing', add(5, 3, 0)],
+    ['a live post above the big blind', add(4, 3, 150)],
+    ['a straddle that does not raise the price', add('straddle', 3, 100)],
+    ['a second straddle below the first', table([...posts, { type: 'straddle', seat: 3, amount: 400 }, { type: 'straddle', seat: 0, amount: 300 }])],
+    ['a blind that the ante has used up', table(posts, { ante: 950 })],
+    ['a blind that a big blind ante has used up', table(posts, { antes: [0, 0, 950, 0] })],
+  ])('refuses %s', (_, setup) => {
+    expect(() => E.initState(setup)).toThrow('Invalid blind posts');
+  });
+});
+
+describe('who can still act', () => {
+  it('leaves out a player whose last chips went into the ante', () => {
+    const setup = { sb: 50, bb: 100, ante: 100, seats: [{ stack: 100 }, { stack: 1000 }, { stack: 1000 }] };
+    expect(E.initState(setup)).toMatchObject({ pot: 450, nextSeat: 1, allin: [true, false, false] });
+  });
+
+  it('starts every street with the smallest raise again', () => {
+    const setup = { sb: 50, bb: 100, seats: [{ stack: 5000 }, { stack: 5000 }] };
+    const st = E.liveState(setup, [{ seat: 0, type: 'raise', amount: 900, street: 0 }, { seat: 1, type: 'call', street: 0 },
+      { seat: 1, type: 'check', street: 1 }, { seat: 0, type: 'bet', amount: 100, street: 1 }], C('Qs7c2d'));
+    expect(E.legalOptions(st, setup)).toMatchObject({ seat: 1, canRaise: true, callAmt: 100, minRaiseTo: 200 });
+  });
+
+  it('offers no raise against a player who is all-in', () => {
+    const setup = { sb: 50, bb: 100, seats: [{ stack: 500 }, { stack: 5000 }] };
+    const st = E.liveState(setup, [{ seat: 0, type: 'raise', amount: 500, street: 0 }], []);
+    expect(E.legalOptions(st, setup)).toMatchObject({ seat: 1, canCall: true, callAmt: 400, canRaise: false });
+  });
+});
+
+// Plays random hands through the options that the builder offers.
+it('keeps every chip and closes each round with equal bets, whatever the players do', () => {
+  let seed = 1;
+  const pick = n => (seed = (seed * 48271) % 2147483647) % n;
+  for (let hand = 0; hand < 500; hand++) {
+    const setup = { sb: 50, bb: 100, ante: pick(3) * 10, seats: Array.from({ length: 2 + pick(5) }, () => ({ stack: 20 + pick(3000) })) };
+    const chips = setup.seats.reduce((sum, s) => sum + s.stack, 0);
+    const st = E.initState(setup);
+    const check = () => {
+      expect(st.stacks.reduce((a, b) => a + b, 0) + st.pot, 'hand ' + hand).toBe(chips);
+      expect(st.committed.reduce((a, b) => a + b, 0)).toBe(st.pot);
+      expect(Math.min(...st.stacks)).toBeGreaterThanOrEqual(0);
+    };
+    check();
+    while (!st.handOver && st.street < 4) {
+      while (st.nextSeat != null) {
+        const o = E.legalOptions(st, setup);
+        const moves = [o.canCheck ? 'check' : 'fold', ...(o.canCall ? ['call', 'call'] : []), ...(o.canBet ? ['bet'] : []), ...(o.canRaise ? ['raise'] : [])];
+        const type = moves[pick(moves.length)], least = type === 'bet' ? o.minBet : o.minRaiseTo;
+        E.applyAction(st, { seat: o.seat, type, amount: least + pick(o.maxTo - least + 1) });
+        check();
+      }
+      const price = Math.max(...st.streetContrib);
+      if (!st.handOver) st.streetContrib.forEach((n, i) => expect(st.folded[i] || st.allin[i] || n === price, 'hand ' + hand).toBe(true));
+      if (!st.handOver) E.advanceStreet(st, []);
+    }
+  }
 });

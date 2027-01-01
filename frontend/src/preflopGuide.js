@@ -1,4 +1,5 @@
 import { RANK } from './pokerEngine.js';
+import { ReplayEngine } from './replayerEngine.js';
 
 // A deliberately simple, pure-action teaching baseline. Wider bands include
 // progressively weaker kickers and suited connectors. No claim of GTO mixes.
@@ -25,19 +26,30 @@ export function openLimit(count, left) {
   return count === 2 ? 7 : Math.max(2, 8 - Math.max(2, left));
 }
 
-export function defendLimit(pos, loose, open) {
-  const pricePenalty = open >= 4 ? 2 : open >= 3 ? 1 : 0;
-  const bbLimit = loose ? (open === 2 ? 7 : 6) : 5;
-  return pos === 'BB' ? bbLimit - pricePenalty : Math.max(1, (loose ? 4 : 2) - pricePenalty);
+// Bands the raiser opens. Seat names differ by table size, so count the players behind him.
+export function openedBy(seats, from) {
+  const at = ReplayEngine.positionsForCount(seats).indexOf(from);
+  return openLimit(seats, at > 2 ? seats + 2 - at : 2 - at);
+}
+
+export function defendLimit(pos, from, opened, open) {
+  const late = opened > 4, tight = opened < 3;
+  if (pos === 'SB') return !late ? 1 : open >= 4 ? 2 : 3;
+  // Outside the blinds you pay for the whole raise at any size.
+  if (pos !== 'BB') return late ? open >= 3 ? 3 : 4 : tight && open >= 3 ? 1 : 2;
+  // The big blind acts last after the flop.
+  if (from === 'SB') return open >= 3 ? 6 : 7;
+  return (late ? open === 2 ? 7 : 6 : tight ? 4 : 5) - (open >= 4 ? 2 : open >= 3 ? 1 : 0);
 }
 
 // Anchor the preflop trainer and imported-hand reviews to the same simple
 // guide. A band is an ordinal teaching aid, not a solved mixed strategy.
 export function preflopAdvice({ key, seats, pos, left, stack, decision, from, open = 1, threeBet }) {
   const tier = band(key);
+  // A little more than 2 bb is almost the same price. Judge it like 2 bb.
+  if (decision === 'facing' && open < 2.25) open = 2;
   const headsUp = seats === 2;
   const shallow = stack < 30;
-  const late = ['BTN', 'SB', 'CO'].includes(from);
   let limit, raiseLimit;
   if (decision === 'leading') {
     limit = openLimit(seats, left);
@@ -45,19 +57,23 @@ export function preflopAdvice({ key, seats, pos, left, stack, decision, from, op
     raiseLimit = headsUp ? shallow ? 4 : 5 : limit;
   } else if (decision === 'vsLimp') {
     limit = 8; // BB can always check.
-    raiseLimit = shallow ? 2 : 3;
+    raiseLimit = 5;
   } else if (decision === 'vs3bet') {
     const expensive = threeBet >= 4 * open || threeBet >= stack * .25;
-    limit = (headsUp ? 4 : 3) - Number(expensive) - Number(!headsUp && !late);
+    // Keep about half of the hands you raised.
+    const opened = headsUp ? 6 : openLimit(seats, left);
+    limit = opened - (opened > 3 ? 2 : 1) - Number(expensive);
     raiseLimit = Number(shallow);
   } else {
-    limit = defendLimit(pos, late, open);
-    if (headsUp && open > 2) limit++;
-    if (shallow && open > 2) limit--;
-    if (pos === 'SB') limit = Math.min(limit, late ? 3 : 1);
-    raiseLimit = pos === 'SB' ? limit : headsUp && open <= 3 ? 2 : late ? 1 : 0;
+    const opened = openedBy(seats, from);
+    limit = defendLimit(pos, from, opened, open);
+    if (headsUp && open > 2 && !shallow) limit++;
+    // Short stacks reraise more against wide ranges. They don't fold more.
+    raiseLimit = headsUp ? open <= 3 ? 2 : 1 : shallow ? Math.min(3, opened - 2) : Number(opened > 4);
+    // The small blind reraises or folds.
+    if (pos === 'SB') raiseLimit = Math.max(limit, raiseLimit);
   }
-  limit = Math.max(0, limit);
+  limit = Math.max(limit, raiseLimit);
   const action = tier > limit ? 'fold' : tier <= raiseLimit ? 'raise' : decision === 'vsLimp' ? 'check' : 'call';
   return { tier, limit, action };
 }

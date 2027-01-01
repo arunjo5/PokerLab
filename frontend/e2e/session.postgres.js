@@ -42,7 +42,7 @@ function sessionFiles() {
   ];
 }
 
-test('real account saves one full report, extends the replay selection, archives and deletes', async ({ page, browser }) => {
+test('real account saves one full report, extends the replay selection, archives and deletes', async ({ page, browser, baseURL }) => {
   const button = name => page.getByRole('button', { name, exact: typeof name === 'string' });
   const get = async url => (await page.request.get('/api/' + url)).json();
   const errors = [];
@@ -79,7 +79,7 @@ test('real account saves one full report, extends the replay selection, archives
   expect(sessions).toHaveLength(1);
   expect(sessions[0]).toMatchObject({ label: 'Wednesday', hands: 237, replays: 237, observations: 397, ledger: true, complete: true });
   expect((await get('bankroll')).records).toHaveLength(1);
-  const second = await browser.newContext({ baseURL: 'http://127.0.0.1:5199' });
+  const second = await browser.newContext({ baseURL });
   try {
     await signIn(second.request);
     expect((await (await second.request.get('/api/sessions?list=1')).json()).sessions).toEqual([]);
@@ -103,6 +103,42 @@ test('real account saves one full report, extends the replay selection, archives
   expect((await get('sessions?list=1')).sessions).toEqual([]);
   expect((await get('bankroll')).records).toEqual([]);
   expect(errors).toEqual([]);
+});
+
+test('a game saved in euros stays in euros when its log is imported again without the ledger', async ({ page }) => {
+  const button = name => page.getByRole('button', { name, exact: true });
+  const dialog = page.getByRole('dialog');
+  await signIn(page.request);
+  async function save(files, retention, unit) {
+    await page.goto('/analytics/bankroll');
+    await button('Import hands').click();
+    await dialog.locator('input[type=file]').first().setInputFiles(files);
+    if (unit) {
+      await dialog.getByRole('combobox', { name: 'Unit' }).click();
+      await page.getByRole('option', { name: unit }).click();
+    }
+    await dialog.getByRole('button', { name: /Alex/ }).click();
+    await button('Save session').click();
+    await dialog.getByLabel(retention).check();
+    await expect(dialog.getByText('its hands are saved in €')).toHaveCount(unit ? 0 : 1);
+    await dialog.getByRole('button', { name: 'Save session' }).click();
+    await expect(page.getByText(/Session saved · 237 hands in report/)).toBeVisible();
+    await expect(page.getByText('+€60.00', { exact: true }).first()).toBeVisible();
+  }
+  const [log, ledger] = sessionFiles();
+  await save([log, ledger], /Key hands/, 'EUR (€)');
+  await save([log], /All my hands/);
+  const get = async path => (await page.request.get('/api/' + path)).json();
+  const { items } = await get('sessions');
+  const { hands } = await get('stats/review?limit=500');
+  const table = (await get('observations')).hands;
+  expect([items, hands, table].map(rows => rows.length)).toEqual([237, 237, 397]);
+  expect(new Set([...items.map(row => row.stats.currency), ...hands.map(h => h.replay.setup.currency), ...table.map(h => h.unit),
+    ...(await get('bankroll')).records.map(r => r.unit)])).toEqual(new Set(['€']));
+  await button('View saved report').click();
+  await expect(page.getByText('237 of 237 hands available to replay')).toBeVisible();
+  await expect(page.getByText('The ledger matches the result from these hands.')).toBeVisible();
+  await expect(page.getByRole('main')).not.toContainText('$');
 });
 
 test('unlink and identity reset keep a saved session until a confirmed data reset clears it across tabs', async ({ page, context }) => {

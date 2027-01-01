@@ -42,7 +42,7 @@
 .st-scroll { overflow-x: auto; overscroll-behavior-inline: contain; }
 .st-chart svg { touch-action: pan-y; }
 .st-chart .st-chart-tip { z-index: 1; width: max-content; max-width: min(210px, 100%); white-space: normal; overflow-wrap: anywhere; }
-.st-tile .st-tile-value { font-size: clamp(19px, 2vw, 24px); overflow-wrap: anywhere; }
+.st-tile .st-tile-value { font-size: clamp(19px, 2vw, 24px); white-space: nowrap; }
 .st-card .st-table .st-session { max-width: 15em; overflow: hidden; text-overflow: ellipsis; }
 .stats-empty .btn { margin-top: 6px; }
 

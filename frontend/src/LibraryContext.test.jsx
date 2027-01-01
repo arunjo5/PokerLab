@@ -34,7 +34,7 @@ const listCalls = (path) =>
   global.fetch.mock.calls.filter(([u, o]) => String(u) === path && ((o && o.method) || 'GET') === 'GET');
 const bodyOf = (substr, method, i = 0) => JSON.parse(callsTo(substr, method)[i][1].body);
 
-const USER = { name: 'Arun', email: 'a@b.c' };
+const USER = { name: 'user_test01', email: 'a@b.c' };
 const OTHER = { name: 'Bo', email: 'b@b.c' };
 const status = (over = {}) => ok({ plan: 'free', saveCap: 25, saved: 0, billingEnabled: true, ...over });
 
@@ -52,6 +52,7 @@ function Probe() {
       <div data-testid="limits">{JSON.stringify(lib.limits)}</div>
       <div data-testid="ranges">{JSON.stringify(lib.ranges)}</div>
       <div data-testid="ranges-loaded">{String(lib.rangesLoaded)}</div>
+      <div data-testid="errors">{JSON.stringify([lib.rangesError, lib.solvesError])}</div>
       <div data-testid="solves">{JSON.stringify(lib.solves)}</div>
       <div data-testid="solves-loaded">{String(lib.solvesLoaded)}</div>
       <div data-testid="last">{last}</div>
@@ -220,19 +221,25 @@ describe('refreshRanges / refreshSolves', () => {
     expect(listCalls('/api/solves')).toHaveLength(1);
   });
 
-  it('a failed list still marks the collection loaded and leaves it empty', async () => {
+  it('a failed list is reported and not marked as loaded, and the next request replaces it', async () => {
     mockFetch({
       '/api/auth/session': ok({ user: USER }),
       '/api/billing/status': status(),
-      '/api/ranges': fail(500),
-      '/api/solves': fail(500),
+      '/api/ranges': vi.fn().mockResolvedValueOnce(fail(500, { error: 'Server error' })).mockResolvedValue(ok({ ranges: [range('r1', 'BTN open')] })),
+      '/api/solves': vi.fn().mockResolvedValueOnce(fail(429, { error: 'Too many requests' })).mockResolvedValue(ok({ solves: [solve('s1', 'River jam')] })),
     });
     renderLib();
     await signedIn();
     await click('refresh-ranges');
     await click('refresh-solves');
-    expect(json('ranges')).toEqual([]);
-    expect(json('solves')).toEqual([]);
+    expect(json('errors')).toEqual(['Server error', 'Too many requests']);
+    expect(txt('ranges-loaded')).toBe('false');
+    expect(txt('solves-loaded')).toBe('false');
+    await click('refresh-ranges');
+    await click('refresh-solves');
+    expect(json('errors')).toEqual([null, null]);
+    expect(names('ranges')).toEqual(['BTN open']);
+    expect(names('solves')).toEqual(['River jam']);
     expect(txt('ranges-loaded')).toBe('true');
     expect(txt('solves-loaded')).toBe('true');
   });
@@ -269,12 +276,29 @@ describe('saveRange / saveSolve', () => {
     expect(txt('last')).toBe(JSON.stringify({ ok: true, range: range('r9', 'BTN open', ['AA', 'AKs']) }));
   });
 
+  it('lists a range once when the server returns the stored one, and skips an answer without a range', async () => {
+    let answer = { range: range('r1', 'BTN open') };
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/billing/status': status(),
+      '/api/ranges': (u, o) => (o.method === 'POST' ? ok(answer) : ok({ ranges: [range('r1', 'BTN open'), range('r2', 'CO open')] })),
+    });
+    renderLib();
+    await signedIn();
+    await click('refresh-ranges');
+    await click('save-range');
+    expect(names('ranges')).toEqual(['BTN open', 'CO open']);
+    answer = {};
+    await click('save-range');
+    expect(names('ranges')).toEqual(['BTN open', 'CO open']);
+  });
+
   it('a limit_reached refusal leaves the list alone and returns the code', async () => {
     mockFetch({
       '/api/auth/session': ok({ user: USER }),
       '/api/billing/status': status(),
       '/api/ranges': (u, o) => (o.method === 'POST'
-        ? fail(403, { error: 'Free accounts keep 3 saved ranges.', code: 'limit_reached', cap: 3, plan: 'free' })
+        ? fail(409, { error: 'Saved range limit reached (10 on Free)', code: 'limit_reached', cap: 10, plan: 'free' })
         : ok({ ranges: [range('r1', 'CO open')] })),
     });
     renderLib();
@@ -282,7 +306,7 @@ describe('saveRange / saveSolve', () => {
     await click('refresh-ranges');
     await click('save-range');
     expect(names('ranges')).toEqual(['CO open']);
-    expect(JSON.parse(txt('last'))).toMatchObject({ ok: false, code: 'limit_reached', cap: 3 });
+    expect(JSON.parse(txt('last'))).toMatchObject({ ok: false, code: 'limit_reached', cap: 10 });
   });
 
   it('prepends a saved solve and posts the name, config and summary', async () => {
@@ -299,6 +323,49 @@ describe('saveRange / saveSolve', () => {
     await click('save-solve');
     expect(names('solves')).toEqual(['River jam', 'Turn probe']);
     expect(bodyOf('/api/solves', 'POST')).toEqual({ name: 'River jam', config: { pot: 20 }, summary: { sizes: 4 } });
+  });
+});
+
+describe('a list that is answered after a change', () => {
+  const waiting = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+  // the list request number `slow` is read at once and answered late
+  const serve = (kind, make, rows, slow) => {
+    const late = waiting();
+    let n = 0;
+    mockFetch({
+      '/api/auth/session': ok({ user: USER }),
+      '/api/billing/status': status(),
+      ['/api/' + kind]: (u, o) => {
+        if (o.method === 'POST') { const row = make('new', 'New'); rows.unshift(row); return ok({ [kind.slice(0, -1)]: row }); }
+        if (o.method === 'DELETE') { rows.splice(0, 1); return ok({}); }
+        const now = ok({ [kind]: [...rows] });
+        return ++n === slow ? late.promise.then(() => now) : now;
+      },
+    });
+    return late;
+  };
+
+  it.each([['ranges', range, 'save-range'], ['solves', solve, 'save-solve']])('keeps %s saved meanwhile', async (kind, make, save) => {
+    const late = serve(kind, make, [make('r1', 'Old')], 1);
+    renderLib();
+    await signedIn();
+    await click('refresh-' + kind);
+    await click(save);
+    expect(names(kind)).toEqual(['New']);
+    await act(async () => { late.resolve(); });
+    expect(names(kind)).toEqual(['New', 'Old']);
+    expect(txt(kind + '-loaded')).toBe('true');
+  });
+
+  it('does not bring back a range deleted meanwhile', async () => {
+    const late = serve('ranges', range, [range('r1', 'One'), range('r2', 'Two')], 2);
+    renderLib();
+    await signedIn();
+    await click('refresh-ranges');
+    await click('refresh-ranges');
+    await click('delete-range');
+    await act(async () => { late.resolve(); });
+    expect(names('ranges')).toEqual(['Two']);
   });
 });
 
@@ -333,7 +400,7 @@ describe('optimistic range edits', () => {
     await waitFor(() => expect(names('ranges')).toEqual(['BTN open', 'CO open']));
   });
 
-  it('a delete removes the row immediately and does not refetch on success', async () => {
+  it('a delete removes the row and does not refetch on success', async () => {
     mockFetch(routes(() => ok({})));
     renderLib();
     await signedIn();
@@ -344,15 +411,26 @@ describe('optimistic range edits', () => {
     expect(listCalls('/api/ranges')).toHaveLength(1);
   });
 
-  it('a failed delete refetches, putting the row back', async () => {
-    mockFetch(routes(() => fail(404, { error: 'Not found' })));
+  it('a failed delete keeps the row and refetches', async () => {
+    mockFetch(routes(() => fail(500, { error: 'Server error' })));
     renderLib();
     await signedIn();
     await click('refresh-ranges');
     await click('delete-range');
     await waitFor(() => expect(names('ranges')).toEqual(['BTN open', 'CO open']));
     expect(listCalls('/api/ranges')).toHaveLength(2);
-    expect(JSON.parse(txt('last'))).toMatchObject({ ok: false, status: 404, error: 'Not found' });
+    expect(JSON.parse(txt('last'))).toMatchObject({ ok: false, status: 500, error: 'Server error' });
+  });
+
+  it('a delete without a connection keeps the row', async () => {
+    mockFetch(routes(() => ok({})));
+    renderLib();
+    await signedIn();
+    await click('refresh-ranges');
+    global.fetch.mockRejectedValue(new TypeError('Failed to fetch'));
+    await click('delete-range');
+    await waitFor(() => expect(listCalls('/api/ranges')).toHaveLength(2));
+    expect(names('ranges')).toEqual(['BTN open', 'CO open']);
   });
 });
 
@@ -387,7 +465,7 @@ describe('optimistic solve edits', () => {
     expect(listCalls('/api/solves')).toHaveLength(2);
   });
 
-  it('a delete removes the row immediately, and a failure puts it back', async () => {
+  it('a delete removes the row, and a failure keeps it', async () => {
     let down = false;
     mockFetch(routes(() => (down ? fail(500) : ok({}))));
     renderLib();
@@ -402,6 +480,17 @@ describe('optimistic solve edits', () => {
     await click('refresh-solves');
     await click('delete-solve');
     await waitFor(() => expect(names('solves')).toEqual(['River jam', 'Flop probe']));
+  });
+
+  it('a delete without a connection keeps the row', async () => {
+    mockFetch(routes(() => ok({})));
+    renderLib();
+    await signedIn();
+    await click('refresh-solves');
+    global.fetch.mockRejectedValue(new TypeError('Failed to fetch'));
+    await click('delete-solve');
+    await waitFor(() => expect(listCalls('/api/solves')).toHaveLength(2));
+    expect(names('solves')).toEqual(['River jam', 'Flop probe']);
   });
 });
 

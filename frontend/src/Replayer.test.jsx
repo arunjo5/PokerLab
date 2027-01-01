@@ -48,9 +48,9 @@ const HAND = {
     ante: 0,
     cents: false,
     seats: [
-      { name: 'rex', stack: 10000, pos: 'BTN', cards: null },
-      { name: 'pranad', stack: 8000, pos: 'SB', cards: [card('Ah'), card('Kh')] },
-      { name: 'luc', stack: 12000, pos: 'BB', cards: [card('Qd'), card('Qs')] },
+      { name: 'player_test01', stack: 10000, pos: 'BTN', cards: null },
+      { name: 'player_test02', stack: 8000, pos: 'SB', cards: [card('Ah'), card('Kh')] },
+      { name: 'player_test03', stack: 12000, pos: 'BB', cards: [card('Qd'), card('Qs')] },
     ],
   },
   actions: [
@@ -96,8 +96,8 @@ const renderReplayer = () =>
 describe('ReplayerView', () => {
   it('renders the hand with seat names and nav controls', () => {
     renderReplayer();
-    expect(screen.getByText('pranad')).toBeInTheDocument();
-    expect(screen.getByText('luc')).toBeInTheDocument();
+    expect(screen.getByText('player_test02')).toBeInTheDocument();
+    expect(screen.getByText('player_test03')).toBeInTheDocument();
     expect(screen.getByText('Blinds posted')).toBeInTheDocument();
     expect(screen.getByLabelText('Forward')).toBeInTheDocument();
   });
@@ -141,13 +141,46 @@ describe('winners / resultWon selection', () => {
     expect(seatOf('Player 2')).not.toHaveClass('winner');
   });
 
-  it('equity ties highlight every tied seat', async () => {
+  it('tied hands highlight every tied seat', async () => {
     eqBySeat({ 0: 50, 1: 50 });
-    show(showdownHand());
+    show(showdownHand({}, mkSetup(2, { cards: { 0: 'AhKd', 1: 'AsKc' } })));
     last();
     await flushEquity();
     expect(seatOf('Player 1')).toHaveClass('winner');
     expect(seatOf('Player 2')).toHaveClass('winner');
+  });
+
+  it('highlights nobody while a hand at showdown is unknown', async () => {
+    show(showdownHand({}, mkSetup(2, { cards: { 0: 'AhAd' } })));
+    last();
+    await flushEquity();
+    expect(document.querySelector('.replay-seat.winner')).toBeNull();
+  });
+
+  it('highlights the winner of each side pot', async () => {
+    eqBySeat({ 0: 100 });
+    const setup = mkSetup(3, { cards: { 0: 'AsAh', 1: 'KsKh', 2: 'QsQh' } });
+    setup.seats[0].stack = 50;
+    show(mkHand(setup, [
+      { seat: 0, type: 'raise', amount: 50, street: 0 }, { seat: 1, type: 'raise', amount: 200, street: 0 },
+      { seat: 2, type: 'call', street: 0 },
+    ], C('2c7d9h3s4d')));
+    last();
+    await flushEquity();
+    expect([1, 2, 3].map(n => seatOf('Player ' + n).classList.contains('winner'))).toEqual([true, true, false]);
+  });
+
+  it('does not take a rounding error at decimal stakes for a side pot', async () => {
+    eqBySeat({ 0: 100 });
+    show(mkHand(mkSetup(2, { sb: 0.05, bb: 0.1, stack: 10, cards: { 0: 'AhAd', 1: 'KsKc' } }), [
+      { seat: 0, type: 'raise', amount: 0.2, street: 0 }, { seat: 1, type: 'call', street: 0 },
+      { seat: 1, type: 'bet', amount: 0.35, street: 1 }, { seat: 0, type: 'raise', amount: 1.1, street: 1 },
+      { seat: 1, type: 'call', street: 1 }, ...SHOWDOWN_ACTIONS.slice(4),
+    ], C('2c7h9dThJs')));
+    last();
+    await flushEquity();
+    expect(seatOf('Player 1')).toHaveClass('winner');
+    expect(seatOf('Player 2')).not.toHaveClass('winner');
   });
 
   it('a fold-out crowns the last seat standing before the river', () => {
@@ -163,12 +196,52 @@ describe('winners / resultWon selection', () => {
     expect(seatOf('Player 2')).not.toHaveClass('winner');
   });
 
+  it('a run-twice hand saved without a split shows both boards and the total', () => {
+    show({ ...ritHand(), runResults: null, won: { 0: 40, 1: 60 } });
+    last();
+    expect(document.querySelectorAll('.replay-board')).toHaveLength(2);
+    expect(screen.getByText('+40')).toBeInTheDocument();
+    expect(screen.getByText('+60')).toBeInTheDocument();
+    expect(seatOf('Player 2')).toHaveClass('winner');
+  });
+
+  it('plays a third board and its payout', () => {
+    show({ ...ritHand(), board3: C('Qc7s5dJcKd'), runResults: [0, 0, 1].map((seat, i) => ({ run: i + 1, won: { [seat]: 30 + i } })) });
+    expect(stepText()).toBe('1 / 16');
+    last();
+    expect(document.querySelectorAll('.replay-board')).toHaveLength(3);
+    expect(screen.getByText('Run 3 result')).toBeInTheDocument();
+    expect(seatOf('Player 2')).toHaveClass('winner');
+    expect(screen.getByText('+32')).toBeInTheDocument();
+  });
+
+  it('a two-board hand that ends in a fold shows the payout on one board', () => {
+    const actions = [...SHOWDOWN_ACTIONS.slice(0, -1), { seat: 0, type: 'bet', amount: 4, street: 3 }, { seat: 1, type: 'fold', street: 3 }];
+    show({ ...showdownHand({ board2: C('3c4d5h6s8c'), won: { 0: 4 } }), actions });
+    last();
+    expect(document.querySelectorAll('.replay-board')).toHaveLength(1);
+    expect(screen.getByText('+4')).toBeInTheDocument();
+  });
+
   it('won keys survive the share round-trip as strings and still highlight', () => {
     const out = decodeReplay(encodeReplay(showdownHand({ won: { 1: 13000 } }, { cents: true })));
     show(out);
     last();
     expect(screen.getByText('+$130.00')).toBeInTheDocument();
     expect(seatOf('Player 2')).toHaveClass('winner');
+  });
+});
+
+describe('run it twice playback', () => {
+  it('clears the bets before the boards are dealt, as on any new street', () => {
+    show(ritHand());
+    forward(); forward();
+    expect(document.querySelectorAll('.replay-bet')).toHaveLength(2);
+    while (!screen.getByLabelText('Forward').disabled) {
+      forward();
+      expect(document.querySelector('.replay-bet')).toBeNull();
+      expect(document.querySelector('.replay-pot-val')).toHaveTextContent('100');
+    }
   });
 });
 
@@ -274,32 +347,32 @@ describe('favorite toggle flow', () => {
 describe('keyboard navigation + transport bounds', () => {
   it('arrows move, Home/End jump, go() clamps at both ends', () => {
     show(HAND);
-    expect(stepText()).toBe('1 / 4');
+    expect(stepText()).toBe('1 / 5');
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
-    expect(stepText()).toBe('1 / 4');
+    expect(stepText()).toBe('1 / 5');
     expect(screen.getByText('Blinds posted')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'ArrowRight' });
-    expect(stepText()).toBe('2 / 4');
+    expect(stepText()).toBe('2 / 5');
     expect(screen.queryByText('Blinds posted')).toBeNull();
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
     expect(screen.getByText('Blinds posted')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'End' });
-    expect(stepText()).toBe('4 / 4');
+    expect(stepText()).toBe('5 / 5');
     fireEvent.keyDown(window, { key: 'ArrowRight' });
-    expect(stepText()).toBe('4 / 4');
+    expect(stepText()).toBe('5 / 5');
     fireEvent.keyDown(window, { key: 'Home' });
-    expect(stepText()).toBe('1 / 4');
+    expect(stepText()).toBe('1 / 5');
   });
 
   it('ignores arrows while an input has focus', () => {
     show(HAND, { historyDrawer: <input aria-label="drawer-search" /> });
     screen.getByLabelText('drawer-search').focus();
     fireEvent.keyDown(window, { key: 'ArrowRight' });
-    expect(stepText()).toBe('1 / 4');
+    expect(stepText()).toBe('1 / 5');
     expect(screen.getByText('Blinds posted')).toBeInTheDocument();
     screen.getByLabelText('drawer-search').blur();
     fireEvent.keyDown(window, { key: 'ArrowRight' });
-    expect(stepText()).toBe('2 / 4');
+    expect(stepText()).toBe('2 / 5');
   });
 
   it('disables transport buttons at the bounds; Last lands on the final label', () => {
@@ -308,8 +381,8 @@ describe('keyboard navigation + transport bounds', () => {
     expect(screen.getByLabelText('Back')).toBeDisabled();
     expect(screen.getByLabelText('Forward')).not.toBeDisabled();
     last();
-    expect(stepText()).toBe('4 / 4');
-    expect(screen.getByText('luc checks')).toBeInTheDocument();
+    expect(stepText()).toBe('5 / 5');
+    expect(screen.getByText('Flop dealt')).toBeInTheDocument();
     expect(screen.getByLabelText('Forward')).toBeDisabled();
     expect(screen.getByLabelText('Last')).toBeDisabled();
     expect(screen.getByLabelText('First')).not.toBeDisabled();
@@ -318,10 +391,28 @@ describe('keyboard navigation + transport bounds', () => {
   it('a new initialHand resets playback to frame 1', () => {
     const { rerender } = render(<ReplayerView initialHand={HAND} onExit={noop} onSaveToHistory={noop} />);
     last();
-    expect(stepText()).toBe('4 / 4');
+    expect(stepText()).toBe('5 / 5');
     rerender(<ReplayerView initialHand={{ ...HAND }} onExit={noop} onSaveToHistory={noop} />);
-    expect(stepText()).toBe('1 / 4');
+    expect(stepText()).toBe('1 / 5');
     expect(screen.getByText('Blinds posted')).toBeInTheDocument();
+  });
+});
+
+describe('keys meant for the browser or a dialog', () => {
+  it('leaves browser shortcuts alone', () => {
+    show(showdownHand());
+    forward();
+    for (const modifier of ['altKey', 'ctrlKey', 'metaKey']) {
+      // fireEvent returns false once preventDefault was called
+      expect(fireEvent.keyDown(window, { key: 'ArrowLeft', [modifier]: true })).toBe(true);
+      expect(stepText()).toBe('2 / 12');
+    }
+  });
+
+  it.each(['history drawer', 'native dialog'])('does not step the hand behind an open %s', (kind) => {
+    show(showdownHand(), { historyDrawer: kind === 'native dialog' ? <dialog open /> : <aside role="dialog" /> });
+    expect(fireEvent.keyDown(window, { key: 'End' })).toBe(true);
+    expect(stepText()).toBe('1 / 12');
   });
 });
 
@@ -342,6 +433,26 @@ describe('frame equity gating, caching, display', () => {
     expect(document.querySelectorAll('.replay-seat-eq')).toHaveLength(2);
     expect(screen.getByText('60%')).toBeInTheDocument();
     expect(screen.getByText('40%')).toBeInTheDocument();
+  });
+
+  it('takes the known cards of folded seats out of the deck', async () => {
+    const setup = mkSetup(3, { cards: { 0: '7s7d', 1: '7h7c', 2: 'KsQd' } });
+    show(mkHand(setup, HAND.actions, C('Kc9h2c')));
+    await flushEquity();
+    expect(calcMock.mock.lastCall[2].dead).toEqual([]);
+    forward();
+    await flushEquity();
+    expect(calcMock.mock.lastCall[0][0]).toBeNull();
+    expect(calcMock.mock.lastCall[2].dead).toEqual(C('7s7d'));
+  });
+
+  it('renders without bars when a card is in two hands and no deal is possible', async () => {
+    calcMock.mockImplementation(() => ({ perPlayer: { 1: { equity: 0 }, 2: { equity: 0 } }, sims: 0 }));
+    show(HAND);
+    forward();
+    await flushEquity();
+    expect(calcMock).toHaveBeenCalled();
+    expect(document.querySelectorAll('.replay-seat-eq')).toHaveLength(0);
   });
 
   it('a lone live seat shows 100% without calling calculate', async () => {
@@ -425,6 +536,70 @@ describe('HandBuilder flow', () => {
     expect(screen.getByText('Enter action →')).not.toBeDisabled();
   });
 
+  it('asks for valid blinds before the action starts', () => {
+    show(undefined);
+    const small = screen.getByLabelText('Small blind'), big = screen.getByLabelText('Big blind');
+    const start = screen.getByText('Enter action →');
+    for (const [sb, bb, ok] of [['1', '', false], ['1', '-2', false], ['-1', '2', false], ['5', '2', false],
+      ['1', '2', true], ['0.05', '0.1', true], ['', '2', true], ['0', '0', true]]) {
+      fireEvent.change(small, { target: { value: sb } });
+      fireEvent.change(big, { target: { value: bb } });
+      expect([sb, bb, !start.disabled]).toEqual([sb, bb, ok]);
+      expect(!screen.queryByText('Check the blinds')).toBe(ok);
+    }
+  });
+
+  it('asks for the missing stack before the action starts', () => {
+    show(undefined);
+    fireEvent.click(screen.getByRole('button', { name: '4' }));
+    const start = screen.getByText('Enter action →');
+    const stack = screen.getByLabelText('Player 2 stack');
+    for (const value of ['', '0', '-5']) {
+      fireEvent.change(stack, { target: { value } });
+      expect(start).toBeDisabled();
+      expect(screen.getByText('1 player without a stack')).toBeInTheDocument();
+    }
+    fireEvent.change(stack, { target: { value: '0.5' } });
+    expect(start).toBeEnabled();
+    expect(screen.getByText('4 players without cards')).toBeInTheDocument();
+  });
+
+  it('steps amounts with decimals by a cent and whole amounts by one', () => {
+    show(undefined);
+    fireEvent.click(screen.getByRole('button', { name: '2' }));
+    const up = (field, value) => {
+      fireEvent.change(field, { target: { value } });
+      field.stepUp(); // what the arrow key does
+      return field.value;
+    };
+    const small = screen.getByLabelText('Small blind'), big = screen.getByLabelText('Big blind');
+    expect([up(screen.getByLabelText('Player 1 stack'), '9.75'), up(small, '1'), up(small, '0.05'), up(big, '0.1')])
+      .toEqual(['9.76', '2', '0.06', '0.11']);
+    fireEvent.change(small, { target: { value: '0.05' } });
+    fireEvent.change(big, { target: { value: '0.1' } });
+    fireEvent.click(screen.getByText('Enter action →'));
+    const raise = document.querySelector('.builder-bet-input');
+    expect([up(raise, '0.3'), up(raise, '1')]).toEqual(['0.31', '1.01']);
+  });
+
+  it('continues at the title when a step removes the pressed button', () => {
+    show(undefined);
+    const press = button => { button.focus(); fireEvent.click(button); };
+    fireEvent.click(screen.getByRole('button', { name: '2' }));
+    press(screen.getByText('Enter action →'));
+    expect(screen.getByText('Enter action · Preflop')).toHaveFocus();
+    fireEvent.click(screen.getByText('Call 1'));
+    press(screen.getByText('Check'));
+    expect(screen.getByText('Enter action · Preflop')).toHaveFocus();
+    press(screen.getByText('Undo'));
+    expect(screen.getByText('Undo')).toHaveFocus();
+    press(screen.getByText('Undo')); // nothing left to undo
+    expect(screen.getByText('Enter action · Preflop')).toHaveFocus();
+    fireEvent.change(screen.getByLabelText('Raise to'), { target: { value: '6' } });
+    press(screen.getByRole('button', { name: 'Raise to' }));
+    expect(screen.getByText('Enter action · Preflop')).toHaveFocus();
+  });
+
   it('a hand built with no cards replays with no equity readout', async () => {
     show(undefined);
     fireEvent.click(screen.getByRole('button', { name: '2' }));
@@ -449,6 +624,7 @@ describe('HandBuilder flow', () => {
     expect(screen.getByPlaceholderText('Player 1')).toHaveValue('zoe');
     expect(screen.getAllByLabelText('Stack')[0]).toHaveValue(555);
     expect(screen.getAllByText('+ cards')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Add cards for player 1' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '6' }));
     expect(document.querySelectorAll('.builder-seat-row')).toHaveLength(6);
     expect(screen.getByPlaceholderText('Player 1')).toHaveValue('zoe');
@@ -472,6 +648,26 @@ describe('HandBuilder flow', () => {
     expect(quick).toEqual(['½ pot5', '¾ pot6', 'Pot7', 'All-in200']);
     fireEvent.click(screen.getByText('½ pot'));
     expect(screen.getByPlaceholderText('raise to ≥ 4')).toHaveValue(5);
+  });
+
+  it('keeps the cents in quick sizes and minimum raises at decimal stakes', () => {
+    show(undefined);
+    fireEvent.change(screen.getByLabelText('Small blind'), { target: { value: '0.05' } });
+    fireEvent.change(screen.getByLabelText('Big blind'), { target: { value: '0.1' } });
+    enterActionPhase(2, []);
+    const sizes = () => [...document.querySelectorAll('.quick-btn')].slice(0, 3).map(b => b.textContent);
+    const raiseTo = (field, value) => {
+      fireEvent.change(screen.getByPlaceholderText(field), { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: 'Raise to' }));
+    };
+    expect(sizes()).toEqual(['½ pot0.2', '¾ pot0.25', 'Pot0.3']);
+    raiseTo('raise to ≥ 0.2', '0.2');
+    raiseTo('raise to ≥ 0.3', '0.3');
+    expect(screen.getByPlaceholderText('raise to ≥ 0.4')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Call 0.1'));
+    fireEvent.click(screen.getByText('Deal Flop (3 cards)'));
+    pickCards(['2 of spades', '3 of spades', '4 of spades']);
+    expect(sizes()).toEqual(['½ pot0.3', '¾ pot0.45', 'Pot0.6']);
   });
 
   it('gates the raise commit below min-raise and caps typed amounts at max', () => {
@@ -541,7 +737,7 @@ describe('HandBuilder flow', () => {
     expect(document.querySelector('.builder-log')).toBeNull();
   });
 
-  it('undoing the only flop action steps back to preflop', () => {
+  it('undo takes back the flop action, then the flop, then the last preflop action', () => {
     show(undefined);
     enterActionPhase(2, PAIRS2);
     fireEvent.click(screen.getByText('Call 1'));
@@ -549,8 +745,76 @@ describe('HandBuilder flow', () => {
     fireEvent.click(screen.getByText('Deal Flop (3 cards)'));
     pickCards(['2 of spades', '3 of spades', '4 of spades']);
     fireEvent.click(screen.getByText('Check'));
-    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    const undo = () => fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    undo();
+    expect(screen.getByText('Enter action · Flop')).toBeInTheDocument();
+    expect(screen.getByText('2 actions recorded · pot 4')).toBeInTheDocument();
+    undo();
     expect(screen.getByText('Enter action · Preflop')).toBeInTheDocument();
+    expect(screen.getByText('2 actions recorded · pot 4')).toBeInTheDocument();
+    expect(screen.getByText('- preflop -')).toBeInTheDocument();
+    expect(screen.getByText('Deal Flop (3 cards)')).toBeInTheDocument();
+    undo();
+    expect(screen.getByText('1 action recorded · pot 4')).toBeInTheDocument();
+  });
+
+  it('undo takes back one street at a time when both players are all-in from the blinds', () => {
+    show(undefined);
+    fireEvent.click(screen.getByRole('button', { name: '2' }));
+    for (const input of screen.getAllByLabelText('Stack')) fireEvent.change(input, { target: { value: '1' } });
+    fireEvent.click(screen.getByText('Enter action →'));
+    const undo = screen.getByRole('button', { name: 'Undo' });
+    expect(undo).toBeDisabled();
+    fireEvent.click(screen.getByText('Deal Flop (3 cards)'));
+    pickCards(['2 of spades', '3 of spades', '4 of spades']);
+    fireEvent.click(screen.getByText('Deal Turn (1 card)'));
+    pickCards(['5 of spades']);
+    fireEvent.click(undo);
+    expect(screen.getByText('Enter action · Flop')).toBeInTheDocument();
+    fireEvent.click(undo);
+    expect(screen.getByText('Enter action · Preflop')).toBeInTheDocument();
+    expect(undo).toBeDisabled();
+  });
+
+  const playToFlop = () => {
+    enterActionPhase(2, []);
+    fireEvent.click(screen.getByText('Call 1'));
+    fireEvent.click(screen.getByText('Check'));
+    fireEvent.click(screen.getByText('Deal Flop (3 cards)'));
+    pickCards(['2 of spades', '3 of spades', '4 of spades']);
+    fireEvent.click(screen.getByText('Check'));
+  };
+
+  it('keeps the action when only names and hole cards change in Setup', () => {
+    show(undefined);
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+    playToFlop();
+    fireEvent.click(screen.getByText('← Setup'));
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument(); // drops the hand
+    fireEvent.change(screen.getByLabelText('Player 1 name'), { target: { value: 'zoe' } });
+    fireEvent.click(screen.getAllByText('+ cards')[0]);
+    expect(screen.getByLabelText('2 of spades')).toBeDisabled();
+    pickCards(PAIRS2[0]);
+    fireEvent.click(screen.getByText('Enter action →'));
+    expect(screen.getByText('Enter action · Flop')).toBeInTheDocument();
+    expect(screen.getByText('3 actions recorded · pot 4')).toBeInTheDocument();
+    expect(document.querySelector('.builder-acting').textContent).toContain('Action on zoe');
+  });
+
+  it('says that new stacks clear the action before restarting it', () => {
+    show(undefined);
+    playToFlop();
+    fireEvent.click(screen.getByText('← Setup'));
+    const note = 'New blinds or stacks clear the recorded action';
+    expect(screen.queryByText(note)).toBeNull();
+    const stack = screen.getByLabelText('Player 1 stack');
+    fireEvent.change(stack, { target: { value: '' } }); // a missing stack comes first
+    expect(screen.getByText('1 player without a stack')).toBeInTheDocument();
+    fireEvent.change(stack, { target: { value: '40' } });
+    expect(screen.getByText(note)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Enter action →'));
+    expect(screen.getByText('Enter action · Preflop')).toBeInTheDocument();
+    expect(screen.getByText('0 actions recorded · pot 3')).toBeInTheDocument();
   });
 });
 
@@ -600,7 +864,7 @@ describe('buildReplaySummary', () => {
   it('hero is the lowest-index seat with known cards', () => {
     const s = buildReplaySummary(HAND, [], { 1: { equity: 61 }, 2: { equity: 39 } });
     expect(s.isReplay).toBe(true);
-    expect(s.heroName).toBe('pranad');
+    expect(s.heroName).toBe('player_test02');
     expect(s.heroCards).toEqual(HAND.setup.seats[1].cards);
     expect(s.heroEquity).toBe(61);
     expect(s.playerCount).toBe(3);
@@ -749,7 +1013,7 @@ describe('dealer button placement', () => {
     expect(dealers).toHaveLength(1);
     expect(dealers[0].textContent).toBe('D');
     expect(dealers[0].closest('.replay-seat-plate')).not.toBeNull();
-    expect(seatOf('rex').querySelector('.replay-dealer-btn')).not.toBeNull(); // rex is seat 0 (BTN)
+    expect(seatOf('player_test01').querySelector('.replay-dealer-btn')).not.toBeNull(); // player_test01 is seat 0 (BTN)
   });
 });
 
@@ -815,6 +1079,44 @@ describe('Sample and draft hands', () => {
     expect(stepText()).toEqual(frame);
     fireEvent.click(screen.getByRole('button', { name: 'New hand' }));
     expect(screen.getByPlaceholderText('Player 1')).toHaveValue('Pat');
+  });
+
+  it('brings an unfinished hand back after a look at a saved one', () => {
+    const props = { draftRef: { current: null }, onExit: noop, onSaveToHistory: noop };
+    const { rerender } = render(<ReplayerView {...props} />);
+    enterActionPhase(2, []);
+    fireEvent.click(screen.getByText('Call 1'));
+    rerender(<ReplayerView {...props} initialHand={HAND} />);
+    expect(screen.getByText('player_test02')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'New hand' }));
+    expect(screen.getByText('1 action recorded · pot 4')).toBeInTheDocument();
+    // once finished it must not come back as a draft
+    fireEvent.click(screen.getByText('Finish & replay →'));
+    expect(props.draftRef.current.builder).toBeUndefined();
+  });
+
+  it('asks before New hand drops a finished hand that is not in the library', async () => {
+    const onSaveToHistory = vi.fn().mockResolvedValue('new-id');
+    show(undefined, { onSaveToHistory });
+    const build = () => {
+      enterActionPhase(2, []);
+      fireEvent.click(screen.getByText('Fold'));
+      fireEvent.click(screen.getByText('Watch replay →'));
+    };
+    const newHand = () => fireEvent.click(screen.getByRole('button', { name: 'New hand' }));
+    build();
+    newHand();
+    const dialog = within(screen.getByRole('dialog', { name: 'Start a new hand?' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(stepText()).toBe('1 / 2');
+    newHand();
+    fireEvent.click(screen.getByRole('button', { name: 'Discard hand' }));
+    expect(screen.getByLabelText('Big blind')).toBeInTheDocument();
+    build();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Favorite' })); });
+    newHand();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByLabelText('Big blind')).toBeInTheDocument();
   });
 
   it('does not let a pending favorite change a hand opened from history', async () => {

@@ -1,11 +1,12 @@
 import { PlayerMatch } from './PlayerMatch.jsx';
 import { assignments, groupPlayers, identifyPlayers, markHands, privateKey, OBSERVE, prepareDirectory } from './playerDirectory.js';
-import { handDate, timestamp } from './historyDates.js';
+import { handDate, playedTime, sittings, timestamp } from './historyDates.js';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Eye } from 'lucide-react';
 import { PickerDialog } from './Pickers.jsx';
+import { Backdrop } from './Backdrop.jsx';
 import { HandPreview, PreviewCards } from './HandPreview.jsx';
-import { isHoldemDeal, parsePokerNowLog } from './pokernowImport.js';
+import { isDeal, isHoldemDeal, parsePokerNowLog } from './pokernowImport.js';
 import { parsePokerNowCsv, isPokerNowCsv } from './pokernowCsv.js';
 import { parseHandHistory, isHandHistoryText } from './handHistory.js';
 import { screenFile } from './sessionScreen.js';
@@ -15,8 +16,11 @@ import { LedgerImportPanel } from './LedgerImportPanel.jsx';
 const MAX_BYTES = 25 * 1024 * 1024;
 const ALL_PLAYERS = '__all__';
 const PAGE = 60;
+const defaultMoney = { currency: '$', major: false };
 
-const logError = "This doesn't look like a hand history. Export the hand log from PokerNow, PokerStars or GGPoker and try again.";
+const fileLimit = 'Import one hand history at a time. A PokerNow log can be paired with its ledger.';
+const english = 'PokerStars and GGPoker files must be in English.';
+const logError = "This doesn't look like a hand history. Export the hand log from PokerNow, PokerStars or GGPoker and try again. " + english;
 
 function parseUpload(text, file) {
   const fileName = file.name || 'log';
@@ -27,17 +31,27 @@ function parseUpload(text, file) {
     const csv = !text.startsWith('{') && (isPokerNowCsv(text) || /\.(csv|txt)$/i.test(fileName) || file.type === 'text/csv');
     const parsed = other ? parseHandHistory(text) : csv ? parsePokerNowCsv(text) : parsePokerNowLog(text);
     if (!Array.isArray(parsed?.rawHands)) throw new Error('NOT_POKERNOW');
-    return { log: { ...parsed, fileName, other } };
+    return { log: { ...parsed, fileName, file, other } };
   } catch (e) {
     throw new Error(e.message === 'NOT_JSON' ? "We couldn't read that file — make sure it's an unedited export." : logError);
   }
 }
 
+// Older PokerStars files and some tools use Windows-1252. Read as UTF-8, such
+// a file has replacement characters and no accent or currency sign left.
+const wrongEncoding = text => text.includes('\uFFFD') && !/[\u0080-\uFFFC]/.test(text);
+
 function readFile(file, ref) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     ref.current = reader;
-    reader.onload = () => resolve(String(reader.result).trimStart());
+    let again = false;
+    reader.onload = () => {
+      const text = String(reader.result);
+      if (again || !wrongEncoding(text)) return resolve(text.trimStart());
+      again = true;
+      reader.readAsText(file, 'windows-1252');
+    };
     reader.onerror = () => reject(new Error('Could not read that file. Try again.'));
     reader.onabort = () => reject(new Error('Cancelled'));
     reader.readAsText(file);
@@ -45,13 +59,14 @@ function readFile(file, ref) {
 }
 
 // File intake never writes to history. Only the separate save picker has a cap.
-function UploadModal({ open, onClose, onScreen, replacing, account }) {
+function UploadModal({ open, file, onClose, onScreen, replacing, account }) {
   const [directory, setDirectory] = useState(null);
   const [edits, setEdits] = useState({});
   const [manual, setManual] = useState('');
   const [warning, setWarning] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [ledger, setLedger] = useState(null);
+  const [money, setMoney] = useState(defaultMoney);
   const [reading, setReading] = useState(false);
   const [fileError, setFileError] = useState(null);
   const [parsed, setParsed] = useState(null);        // { exportHeroId, players, rawHands }
@@ -65,11 +80,14 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
     if (!open) return;
     setIsDragging(false);
     reset();
+    const again = file && setTimeout(() => handleFiles([file]));
     return () => {
+      clearTimeout(again);
       readerRef.current?.abort();
       readerRef.current = null;
       request.current?.abort();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const fileName = parsed?.fileName || ledger?.fileName;
@@ -83,14 +101,23 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
   }, [directory, edits, ledger]);
   const { members, sheet } = resolved;
   const players = groupPlayers(parsed?.players || [], members);
-  const knownSelf = players.find(p => p.self);
+  const names = new Map();
+  for (const p of players) names.set(p.name, (names.get(p.name) || 0) + 1);
+  const knownSelf = parsed ? players.find(p => p.self) :
+    sheet?.players.find(p => members.get(String(p.id))?.isSelf);
   // The exporter might be a friend. Their ID can seed a local review,
-  // but it must never establish an account link on an All hands import.
-  const differentOwner = !knownSelf && (directory?.profiles.some(p => p.isSelf) ||
+  // but only a confirmed Save session may link it to the account.
+  // Without the saved players nothing tells them apart from the user.
+  const differentOwner = !knownSelf && (directory?.unavailable || directory?.profiles.some(p => p.isSelf) ||
     members.get(String(parsed?.exportHeroId))?.profileId != null);
-  const pivot = knownSelf?.id ?? (differentOwner ? null : parsed?.exportHeroId);
+  // Someone who only watched can export the log too.
+  const exporter = parsed?.players.some(p => p.id === parsed.exportHeroId) ? parsed.exportHeroId : null;
+  const pivot = knownSelf?.id ?? (differentOwner ? null : exporter);
+  // Files joined from two accounts deal cards to two names.
+  const also = players.filter(p => p.id !== pivot && parsed.owners?.includes(p.id)).map(p => p.name);
   const missingDate = useMemo(() => parsed?.rawHands.some(h => isHoldemDeal(h) && !handDate(h)), [parsed]);
   const totalHands = useMemo(() => parsed?.rawHands.filter(isHoldemDeal).length || 0, [parsed]);
+  const otherGames = !totalHands && parsed ? parsed.rawHands.filter(isDeal).length : 0;
   const phase = reading ? 'reading' : heroId != null ? 'screening' : ledger ? 'ledger' :
     !parsed ? 'drop' : !players.length ? 'empty' : 'player';
 
@@ -98,7 +125,7 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
     const files = Array.from(list || []);
     if (!files.length || reading || heroId != null) return;
     if (files.length + Number(!!parsed) + Number(!!ledger) > 2) {
-      setFileError('Choose one hand history and one PokerNow ledger.');
+      setFileError(fileLimit);
       return;
     }
     for (const file of files) {
@@ -122,7 +149,7 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
         const contents = await readFile(file, readerRef);
         if (!readerRef.current) return;
         const result = parseUpload(contents, file);
-        if ((log && result.log) || (sheet && result.ledger)) throw new Error('Choose one hand history and one PokerNow ledger.');
+        if ((log && result.log) || (sheet && result.ledger)) throw new Error(fileLimit);
         log ||= result.log;
         sheet ||= result.ledger;
       }
@@ -153,13 +180,15 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
     }
     setParsed(log);
     setLedger(sheet);
+    // The choice belongs to one ledger file. Keep it while other files come and go.
+    if (sheet !== ledger) setMoney(defaultMoney);
   }
 
-  async function removeFile(what) {
+  async function reload(without) {
     setReading(true);
     setEdits({});
     setFileError(null);
-    await loadFiles(what === 'log' ? null : parsed, what === 'ledger' ? null : ledger);
+    await loadFiles(without === 'log' ? null : parsed, without === 'ledger' ? null : ledger);
     setReading(false);
   }
 
@@ -199,13 +228,17 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
         sheet.players.map(p => p.start).filter(Boolean).sort()[0];
       const fallback = timestamp(parsed.startedAt) || summary?.start || tableStart || timestamp(manual);
       const identity = { members, observe, fallback, gameId: parsed.gameId };
-      const scan = await screenFile({ ...parsed, exportHeroId: pivot }, id, {
+      // The hands use the currency chosen for their ledger.
+      const rawHands = selection ? parsed.rawHands.map(h => ({ ...h, currency: selection.unit })) : parsed.rawHands;
+      const scan = await screenFile({ ...parsed, rawHands, exportHeroId: pivot }, id, {
         identity,
         signal,
         onProgress: (done, total) => setProgress({ done, total }),
       });
       if (signal.aborted) return;
-      if (!scan.rows.length || (summary && !scan.report?.hands.length)) {
+      // Some files hold nothing but bomb pots or All-In or Fold hands.
+      const own = [...scan.report?.hands || [], ...scan.extras];
+      if (!own.length && (summary || !scan.rows.length)) {
         setHeroId(null);
         setFileError(summary ? 'No playable hands for this player. Remove the hand log to open just the ledger.' :
           'No usable hands for this selection. Choose a different player or file.');
@@ -213,11 +246,14 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
       }
       const isAll = id === ALL_PLAYERS;
       const heroLabel = isAll ? 'All players' : players.find(p => p.id === id)?.name;
+      // A text history shows whose it is, so saving another seat needs a question.
+      const owner = !isAll && parsed.owners?.length && !parsed.owners.includes(id) ? parsed.exportHeroId : null;
       if (scan.table?.length) await markHands(scan.table, account, signal);
+      if (members.size && scan.sides?.length) scan.sides = await Promise.all(scan.sides.map(id => privateKey(account, 'hand', id)));
       if (signal.aborted) return;
       // Screening copies rows before the table receives its private keys.
       // Give the report, replay and observation the same durable identity.
-      if (account && scan.report?.hands.length) {
+      if (account && own.length) {
         const source = new Map(scan.rows.map(row => [row.id, row]));
         for (const hand of scan.report.hands) {
           const row = source.get(hand.id);
@@ -229,11 +265,24 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
           }
           hand.handId = row.handId;
         }
-        scan.gameKey = 's' + await privateKey(account, 'session', parsed.gameId || scan.report.hands[0].handId);
+        const sessionId = async key => 's' + await privateKey(account, 'session', key);
+        // A report covers one player, so two players of a game never share a session.
+        scan.gameKey = await sessionId(parsed.gameId ? [parsed.gameId, String(selected)] : own[0].handId);
+        // Unlike a PokerNow log, a text history can hold many tables and days.
+        // Hands that count for money only belong to the sitting they were dealt in.
+        const played = [...own].sort((a, b) => Date.parse(playedTime(a)) - Date.parse(playedTime(b)));
+        const groups = parsed.other ? sittings(played) : [];
+        if (groups.length > 1) scan.sittings = await Promise.all(groups.map(async rows => ({
+          id: await sessionId(rows[0].handId), at: playedTime(rows[0]),
+          hands: rows.filter(r => r.replay), extras: rows.filter(r => !r.replay),
+        })));
         signal.throwIfAborted();
       }
       const people = identifyPlayers(members, selected, observe || isAll);
-      onScreen({ ...scan, gameId: parsed.gameId, fileName, isAll, heroLabel, people,
+      // A long PokerNow log starts part way through the game.
+      const firstHand = parsed.other ? 1 : parsed.rawHands.reduce((n, h) => Math.min(n, parseInt(h?.number, 10) || n), Infinity);
+      onScreen({ ...scan, gameId: parsed.gameId, textHistory: !!parsed.other, file: parsed.file, fileName, isAll, heroLabel, owner, people, firstHand,
+        seat: members.get(String(selected))?.group,
         sameHand: directory?.sameHand, profiles: directory?.profiles, ...(summary && { ledger: summary }) });
     } catch (err) {
       if (signal.aborted) return;
@@ -257,8 +306,8 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
   if (!open) return null;
 
   return (
-    <div className="picker-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="share-modal upload-modal" role="dialog" aria-label="Import hand history" aria-modal="true">
+    <Backdrop onClose={onClose} onDragOver={e => e.preventDefault()} onDrop={onDrop}>
+      <PickerDialog className="share-modal upload-modal" label="Import hand history" onClose={onClose}>
         <div className="share-head">
           <div>
             <div className="auth-title">Import hand history</div>
@@ -270,15 +319,16 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
           <button className="modal-x" onClick={onClose} aria-label="Close">×</button>
         </div>
 
-        <div className="share-body" onDrop={phase === 'drop' ? undefined : onDrop}
-          onDragOver={e => e.preventDefault()}>
+        <div className="share-body">
           <input type="file" multiple hidden ref={fileInputRef}
             accept=".json,.csv,.txt,application/json,text/csv,text/plain"
             onChange={e => { handleFiles(e.target.files); e.target.value = ''; }}/>
           {phase === 'reading' && <p role="status">Reading files…</p>}
           {(phase === 'player' || phase === 'ledger') && <>
             {warning && <p className="li-hint">{warning}</p>}
-            <PlayerMatch directory={directory} edits={edits} change={setEdits}/>
+            {directory?.unavailable && <p role="alert" className="upload-error">Your saved players couldn’t be loaded, so we can’t tell which seat is yours.
+              <button className="link-btn" onClick={() => reload()}>Try again</button></p>}
+            <PlayerMatch directory={directory} edits={edits} change={setEdits} ledgerOnly={!parsed}/>
             {resolved.error && <p role="alert" className="upload-error">{resolved.error}</p>}
             {(missingDate && !timestamp(parsed.startedAt) || sheet?.players.some(p => !p.start)) && <label className="pl-missing">Missing dates
               <input type="date" aria-label="Fallback playing date" value={manual} onChange={e => setManual(e.target.value)}/>
@@ -286,20 +336,20 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
             {parsed && directory?.people.size > 0 && <button className="link-btn pl-watch" onClick={() => pickPlayer(OBSERVE)}>I didn’t play · Study opponents only</button>}
           </>}
           {phase === 'ledger' && <LedgerImportPanel ledger={sheet} log={parsed} pivot={pivot} pick={pickPlayer}
+            money={money} setMoney={setMoney}
             add={() => fileInputRef.current?.click()} reset={reset}
-            remove={removeFile}/>}
+            remove={reload}/>}
           {phase === 'drop' && (
             <DropZone
               isDragging={isDragging}
               hasError={!!fileError}
               fileInputRef={fileInputRef}
               setIsDragging={setIsDragging}
-              onDrop={onDrop}
             />
           )}
 
           {fileError && (
-            <div className="upload-error">
+            <div className="upload-error" role="alert">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="9" /><path d="M12 8v5" /><path d="M12 16.5v.01" />
               </svg>
@@ -317,10 +367,11 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
                     <path d="M4 4h16v4H4z" /><path d="M4 10h16v10H4z" /><path d="M9 14h6" />
                   </svg>
                 </div>
-                <div className="upload-empty-title">No hands found in this file</div>
+                <div className="upload-empty-title">{otherGames > 0 ? 'No hands to review' : 'No hands found'} in this file</div>
                 <div className="upload-empty-sub">
+                  {otherGames > 0 ? `This file has ${otherGames.toLocaleString('en-US')} hand${otherGames === 1 ? '' : 's'} of other games. PokerLab reviews no-limit Texas Hold’em.` : `
                   We read the file fine, but it didn't contain any complete hands.
-                  Make sure you exported the full hand log.
+                  Make sure you exported the full hand log.${parsed.other ? ' ' + english : ''}`}
                 </div>
               </div>
               <div className="upload-foot">
@@ -376,13 +427,15 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
                   {players.map((p) => (
                     <PlayerRow
                       key={p.id}
-                      player={p} duplicate={players.some(other => other.id !== p.id && other.name === p.name)}
+                      player={p} duplicate={names.get(p.name) > 1}
                       isYou={p.self || p.id === pivot || p.ids?.includes(pivot)}
                       onPick={() => pickPlayer(p.id)}
                     />
                   ))}
                 </div>
               </div>
+              {also.length > 0 && <p className="li-hint">
+                This file also shows the hole cards of {also.slice(0, 3).join(', ')}{also.length > 3 && '…'}. If that’s you too, import it again and choose that name.</p>}
 
               <div className="upload-foot">
                 <span className="upload-foot-info">Choose a player to start screening</span>
@@ -404,8 +457,8 @@ function UploadModal({ open, onClose, onScreen, replacing, account }) {
             }}>Cancel</button>
           </div>}
         </div>
-      </div>
-    </div>
+      </PickerDialog>
+    </Backdrop>
   );
 }
 
@@ -427,6 +480,7 @@ function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags, ch
     hands.reduce((n, h) => Math.max(n, h.number), -Infinity),
   ], [hands]);
   const atCap = selected.length >= maxHands;
+  const full = `You can add up to ${maxHands} ${maxHands === 1 ? 'hand' : 'hands'}.`;
   const picked = useMemo(() => new Set(selected), [selected]);
   const marked = useMemo(() => flags?.size
     ? hands.filter(h => Object.values(flags.get(h.id) || {}).some(Boolean)) : [], [hands, flags]);
@@ -459,7 +513,7 @@ function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags, ch
     if (notFound.length) {
       setEntryError(`Hand${notFound.length > 1 ? 's' : ''} ${notFound.map((x) => '#' + x).join(', ')} not in ${isAll ? 'this log' : `${heroLabel || 'this player'}'s hands`}.`);
     } else if (capHit) {
-      setEntryError(`You can add up to ${maxHands} hands.`);
+      setEntryError(full);
     } else {
       setEntryError(null);
     }
@@ -483,7 +537,7 @@ function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags, ch
   function toggleHand(hand) {
     if (picked.has(hand)) return removeChip(hand);
     if (atCap) {
-      setEntryError(`You can add up to ${maxHands} hands.`);
+      setEntryError(full);
       return;
     }
     setEntryError(null);
@@ -508,7 +562,7 @@ function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags, ch
   }
 
   return (
-    <div className="picker-overlay" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <Backdrop onClose={onClose}>
       <PickerDialog className="share-modal upload-modal save-hands" onClose={onClose} label={choosing ? 'Choose replays' : 'Save hands'}>
         <div className="share-head">
           <div>
@@ -561,7 +615,7 @@ function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags, ch
           </div>
 
           {entryError ? (
-            <div className="upload-error">
+            <div className="upload-error" role="alert">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="9" /><path d="M12 8v5" /><path d="M12 16.5v.01" />
               </svg>
@@ -622,18 +676,17 @@ function SaveHandsDialog({ scan, maxHands, onClose, onConfirm, stored, flags, ch
       </PickerDialog>
       {preview !== null && hands[preview] && <HandPreview hands={hands} index={preview} setIndex={setPreview} selected={picked.has(hands[preview])}
         atCap={atCap} onToggle={toggleHand} onClose={() => setPreview(null)}/>}
-    </div>
+    </Backdrop>
   );
 }
 
-function DropZone({ isDragging, hasError, fileInputRef, setIsDragging, onDrop }) {
+function DropZone({ isDragging, hasError, fileInputRef, setIsDragging }) {
   return (
     <div
       className={'upload-dropzone' + (isDragging ? ' is-dragging' : '') + (hasError ? ' has-error' : '')}
       onClick={() => fileInputRef.current?.click()}
       onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
       onDragLeave={(e) => { e.preventDefault(); setIsDragging(false); }}
-      onDrop={onDrop}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click(); }}
@@ -658,7 +711,7 @@ function PlayerRow({ player, isYou, onPick, duplicate }) {
   return (
     <button className="upload-player-row" onClick={onPick}>
       <span className="upload-player-name">
-        {player.name}{duplicate && ' · …' + String(player.id).slice(-5)}
+        {player.name}{player.nick && ' · ' + player.nick}{duplicate && ' · …' + String(player.id).slice(-5)}
         {isYou && <span className="upload-player-you">you</span>}
       </span>
       <span className="upload-player-count">{player.count} hand{player.count === 1 ? '' : 's'}</span>

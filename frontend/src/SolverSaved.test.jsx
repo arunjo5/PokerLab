@@ -72,6 +72,14 @@ describe('SavedSolvesPanel empty states', () => {
     expect(rows()).toHaveLength(0);
   });
 
+  it('offers a retry instead of claiming that nothing is saved when the list fails', () => {
+    const { lib } = renderPanel({ solvesLoaded: false, solvesError: 'Server error', refreshSolves: vi.fn() });
+    expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t load your saved solves.');
+    expect(document.querySelector('.sv-saved').textContent).not.toMatch(/0 of|Solve a spot/);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(lib.refreshSolves).toHaveBeenCalledTimes(1);
+  });
+
   it('invites a first save once the list comes back empty', () => {
     renderPanel({ solvesLoaded: true });
     expect(emptyText()).toBe('Solve a spot and hit Save solve to keep it here.');
@@ -94,15 +102,20 @@ describe('SavedSolvesPanel rows', () => {
     expect(rows()[0].querySelector('.sv-saved-meta').textContent).toContain('pot 12 bb');
   });
 
+  it('prints a pot with a long fraction rounded', () => {
+    renderPanel({ solves: [savedSolve({ config: { board: BOARD, spot: { pot: 20 / 3 } } })] });
+    expect(rows()[0].querySelector('.sv-saved-meta').textContent).toContain('pot 6.67 bb');
+  });
+
   it('tolerates a config with no board at all', () => {
     renderPanel({ solves: [savedSolve({ config: { spot: { pot: 20 } } })] });
     expect(rows()[0].querySelectorAll('.sv-saved-cards > div')).toHaveLength(0);
   });
 
   it('tags an exploit solve with its villain', () => {
-    renderPanel({ solves: [savedSolve({ summary: { oopCombos: 4, ipCombos: 6, sizes: 4, exploit: 0.4242, villain: { seat: 'IP', name: 'rex', gain: 14.2 } } })] });
-    expect(rows()[0].querySelector('.sv-saved-meta').textContent).toBe('4 vs 6 combos · pot 20 bb · 4-size tree · 0.42% pot · exploit vs rex');
-    expect(rows()[0].querySelector('.sv-saved-exploit').textContent).toBe(' · exploit vs rex');
+    renderPanel({ solves: [savedSolve({ summary: { oopCombos: 4, ipCombos: 6, sizes: 4, exploit: 0.4242, villain: { seat: 'IP', name: 'player_test01', gain: 14.2 } } })] });
+    expect(rows()[0].querySelector('.sv-saved-meta').textContent).toBe('4 vs 6 combos · pot 20 bb · 4-size tree · 0.42% pot · exploit vs player_test01');
+    expect(rows()[0].querySelector('.sv-saved-exploit').textContent).toBe(' · exploit vs player_test01');
   });
 
   it('clicking the row hands the whole saved solve back', () => {
@@ -188,17 +201,29 @@ describe('SaveSolveControl form', () => {
 
   it('a limit refusal alerts with an Upgrade to Pro link and keeps the form open', async () => {
     const { props } = renderControl({
-      onSave: vi.fn(async () => ({ ok: false, code: 'limit_reached', error: 'Free accounts keep 3 saved solves.' })),
+      onSave: vi.fn(async () => ({ ok: false, code: 'limit_reached', error: 'Saved solve limit reached (10 on Free)' })),
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save solve' }));
     typeName('Fourth');
     await submit();
     expect(msgEl()).toHaveClass('limit');
     expect(msgEl()).toHaveAttribute('role', 'alert');
-    expect(msgEl().textContent).toContain('Free accounts keep 3 saved solves.');
+    expect(msgEl().textContent).toContain('Saved solve limit reached (10 on Free)');
     expect(nameInput()).not.toBeNull();
     fireEvent.click(within(msgEl()).getByRole('button', { name: 'Upgrade to Pro' }));
     expect(props.openPlans).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refusal on Pro says to delete one and offers no upgrade', async () => {
+    renderControl({
+      onSave: vi.fn(async () => ({ ok: false, code: 'limit_reached', plan: 'pro', cap: 200, error: 'Saved solve limit reached (200 on Pro)' })),
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save solve' }));
+    typeName('One more');
+    await submit();
+    expect(msgEl()).toHaveClass('limit');
+    expect(msgEl().textContent).toBe('Saved solve limit reached (200 on Pro). Delete a saved solve to make space.');
+    expect(within(msgEl()).queryByRole('button')).toBeNull();
   });
 
   it('any other failure shows a plain error with no upgrade link', async () => {

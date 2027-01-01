@@ -2,7 +2,7 @@ import { render, screen, fireEvent, waitFor, act, within } from '@testing-librar
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { AuthProvider, useAuth } from './AuthContext.jsx';
 import { LibraryProvider } from './LibraryContext.jsx';
-import { RangePicker } from './Pickers.jsx';
+import { PickerDialog, RangePicker } from './Pickers.jsx';
 
 const ok = (data) => ({ ok: true, status: 200, json: async () => data });
 const fail = (status = 500, data = {}) => ({ ok: false, status, json: async () => data });
@@ -31,7 +31,7 @@ const callsTo = (substr, method) =>
     String(u).includes(substr) && (!method || ((o && o.method) || 'GET') === method));
 const bodyOf = (substr, method) => JSON.parse(callsTo(substr, method)[0][1].body);
 
-const USER = { name: 'Arun', email: 'a@b.c' };
+const USER = { name: 'user_test01', email: 'a@b.c' };
 const status = (over = {}) => ok({ plan: 'free', saveCap: 25, saved: 0, billingEnabled: true, ...over });
 const range = (id, name, keys) => ({ id, name, keys });
 const SAVED = [range('r1', 'BTN open', ['AA', 'AKs']), range('r2', 'BB defend', ['QQ'])];
@@ -146,10 +146,32 @@ describe('My ranges dropdown', () => {
     expect(document.querySelector('.myranges-empty').textContent).toBe('No saved ranges yet');
   });
 
-  it('a failed list falls back to the empty state', async () => {
-    renderPicker({ routes: { '/api/ranges': fail(500) } });
+  it('a failed list says so and is requested again only on Try again', async () => {
+    let down = true;
+    renderPicker({ routes: { '/api/ranges': () => (down ? fail(500) : ok({ ranges: SAVED })) } });
     await openMenu();
-    await waitFor(() => expect(document.querySelector('.myranges-empty').textContent).toBe('No saved ranges yet'));
+    expect(await within(menu()).findByRole('alert')).toHaveTextContent('Couldn’t load your ranges.');
+    expect(screen.queryByText('No saved ranges yet')).toBeNull();
+    expect(callsTo('/api/ranges', 'GET')).toHaveLength(1);
+    down = false;
+    fireEvent.click(within(menu()).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(within(menu()).queryByRole('alert')).toBeNull();
+  });
+
+  it('a failed list is requested again when the picker opens again', async () => {
+    let down = true;
+    mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': status(), '/api/ranges': () => (down ? fail(500) : ok({ ranges: SAVED })) });
+    const app = (open) => <AuthProvider><LibraryProvider>{open && <RangePicker initial={['AA']} onCancel={vi.fn()} onSave={vi.fn()} />}</LibraryProvider></AuthProvider>;
+    const { rerender } = render(app(true));
+    await openMenu();
+    await within(menu()).findByRole('alert');
+    rerender(app(false));
+    down = false;
+    rerender(app(true));
+    await openMenu();
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(callsTo('/api/ranges', 'GET')).toHaveLength(2);
   });
 
   it('closes on an outside mousedown but not on a click inside', async () => {
@@ -218,6 +240,7 @@ describe('Save to My ranges', () => {
     expect(msgEl()).toHaveClass('ok');
     expect(msgEl()).toHaveAttribute('role', 'status');
     expect(msgEl().textContent).toBe('Saved “BTN open”');
+    expect(saveToLibBtn()).toHaveFocus();
     expect(nameInput()).toBeNull();
   });
 
@@ -238,7 +261,7 @@ describe('Save to My ranges', () => {
     renderPicker({
       routes: {
         '/api/ranges': (u, o) => (o.method === 'POST'
-          ? fail(403, { error: 'Free accounts keep 3 saved ranges.', code: 'limit_reached', cap: 3 })
+          ? fail(409, { error: 'Saved range limit reached (10 on Free)', code: 'limit_reached', cap: 10, plan: 'free' })
           : ok({ ranges: [] })),
       },
     });
@@ -248,13 +271,31 @@ describe('Save to My ranges', () => {
     await submitSave();
     expect(msgEl()).toHaveClass('limit');
     expect(msgEl()).toHaveAttribute('role', 'alert');
-    expect(msgEl().textContent).toContain('Free accounts keep 3 saved ranges.');
+    expect(msgEl().textContent).toContain('Saved range limit reached (10 on Free)');
     expect(nameInput()).not.toBeNull(); // the form stays open to retry
     const upgrade = within(msgEl()).getByRole('button', { name: 'Upgrade to Pro' });
     expect(upgrade).toHaveClass('link-btn');
     expect(screen.getByTestId('nonce').textContent).toBe('0');
     fireEvent.click(upgrade);
     expect(screen.getByTestId('nonce').textContent).toBe('1');
+  });
+
+  it('a refusal on Pro says to delete one and offers no upgrade', async () => {
+    renderPicker({
+      routes: {
+        '/api/billing/status': status({ plan: 'pro' }),
+        '/api/ranges': (u, o) => (o.method === 'POST'
+          ? fail(409, { error: 'Saved range limit reached (200 on Pro)', code: 'limit_reached', plan: 'pro', cap: 200 })
+          : ok({ ranges: SAVED })),
+      },
+    });
+    await waitFor(() => expect(saveToLibBtn()).toBeInTheDocument());
+    fireEvent.click(saveToLibBtn());
+    typeName('One more');
+    await submitSave();
+    expect(msgEl()).toHaveClass('limit');
+    expect(msgEl().textContent).toBe('Saved range limit reached (200 on Pro). Delete one in My ranges to make space.');
+    expect(within(msgEl()).queryByRole('button')).toBeNull();
   });
 
   it('any other failure shows a plain error with no upgrade link', async () => {
@@ -290,5 +331,47 @@ describe('Save to My ranges', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save range' }));
     expect(onSave).toHaveBeenCalledWith(['AA']);
     expect(callsTo('/api/ranges', 'POST')).toHaveLength(0);
+  });
+});
+
+describe('Escape in a picker dialog', () => {
+  async function inDialog() {
+    mockFetch({ '/api/auth/session': ok({ user: USER }), '/api/billing/status': status(), '/api/ranges': ok({ ranges: SAVED }) });
+    const onClose = vi.fn();
+    render(<AuthProvider><LibraryProvider><PickerDialog label="Player 1" onClose={onClose}>
+      <RangePicker initial={['AA']} onCancel={onClose} onSave={vi.fn()}/>
+    </PickerDialog></LibraryProvider></AuthProvider>);
+    await waitFor(() => expect(myRangesBtn()).toBeInTheDocument());
+    return onClose;
+  }
+  const escape = element => fireEvent.keyDown(element, { key: 'Escape' });
+
+  it('closes an open menu first and the dialog second', async () => {
+    const onClose = await inDialog();
+    const dialog = screen.getByRole('dialog', { name: 'Player 1' });
+    for (const trigger of [screen.getByRole('button', { name: /^Preset/ }), myRangesBtn()]) {
+      fireEvent.click(trigger);
+      escape(dialog); // Safari leaves focus on the dialog after a click
+      expect(onClose).not.toHaveBeenCalled();
+      expect(document.querySelector('.preset-menu')).toBeNull();
+      expect(trigger).toHaveFocus();
+    }
+    escape(dialog);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes only the name form or the delete question', async () => {
+    const onClose = await inDialog();
+    fireEvent.click(saveToLibBtn());
+    escape(nameInput());
+    expect(nameInput()).toBeNull();
+    expect(saveToLibBtn()).toHaveFocus();
+
+    await openMenu();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete BTN open' }));
+    escape(within(screen.getByRole('dialog', { name: 'Delete saved range?' })).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText('Delete range')).toBeNull();
+    expect(rows()).toHaveLength(2);
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { apiCall, jsonBody } from './api.js';
+import { apiCall, fetchBatch, jsonBody } from './api.js';
 import {
   listRanges,
   createRange,
@@ -26,6 +26,17 @@ const lastCall = () => global.fetch.mock.calls[global.fetch.mock.calls.length - 
 
 afterEach(() => { vi.restoreAllMocks(); });
 
+describe('fetchBatch', () => {
+  it('leaves the words for a missing answer to the caller, but passes on an abort', async () => {
+    const lost = new TypeError('Failed to fetch');
+    mockFetch(() => { throw lost; });
+    await expect(fetchBatch('/api/searches')).rejects.toMatchObject({ message: '', cause: lost });
+    const signal = AbortSignal.abort();
+    mockFetch(() => { throw signal.reason; });
+    await expect(fetchBatch('/api/searches', { signal })).rejects.toBe(signal.reason);
+  });
+});
+
 describe('apiCall', () => {
   it('sends cookies by default and spreads the json body into an ok result', async () => {
     mockFetch(ok({ ranges: [{ id: 'r1' }] }));
@@ -47,10 +58,9 @@ describe('apiCall', () => {
   });
 
   it('carries error, code, cap and plan off a non-ok response', async () => {
-    mockFetch(bad(403, { error: 'Range limit reached', code: 'limit_reached', cap: 3, plan: 'free' }));
-    expect(await apiCall('/api/ranges', { method: 'POST' })).toEqual({
-      ok: false, status: 403, error: 'Range limit reached', code: 'limit_reached', cap: 3, plan: 'free',
-    });
+    const refusal = { error: 'Saved range limit reached (10 on Free)', code: 'limit_reached', cap: 10, plan: 'free' };
+    mockFetch(bad(409, refusal));
+    expect(await apiCall('/api/ranges', { method: 'POST' })).toEqual({ ok: false, status: 409, ...refusal });
   });
 
   it('falls back to a status-coded message when the error body is empty or unreadable', async () => {
@@ -62,9 +72,9 @@ describe('apiCall', () => {
     expect(await apiCall('/api/ranges')).toMatchObject({ ok: false, status: 404, error: 'Request failed (404)' });
   });
 
-  it('treats an unreadable success body as an empty payload', async () => {
+  it('treats an unreadable success body as a failed request', async () => {
     mockFetch(unparseable(200));
-    expect(await apiCall('/api/ranges')).toEqual({ ok: true });
+    expect(await apiCall('/api/ranges')).toEqual({ ok: false, status: 0, error: 'Network error' });
   });
 
   it('reports a rejected fetch as a status-0 network error', async () => {
@@ -167,6 +177,12 @@ describe('saved solve wrappers', () => {
     expect(JSON.parse(opts.body)).toEqual({ name: 'Turn probe' });
   });
 
+  it('counts a range or solve that is already gone as deleted', async () => {
+    mockFetch(bad(404, { error: 'Not found' }));
+    expect(await deleteRange('r1')).toEqual({ ok: true });
+    expect(await deleteSolve('s1')).toEqual({ ok: true });
+  });
+
   it('deleteSolve DELETEs the id path with no body', async () => {
     const res = await deleteSolve('s1');
     const [url, opts] = lastCall();
@@ -186,15 +202,14 @@ describe('saved solve wrappers', () => {
 
 describe('library error normalisation', () => {
   it('surfaces a limit_reached refusal with its cap and plan', async () => {
-    mockFetch(bad(403, { error: 'Free accounts keep 3 saved ranges.', code: 'limit_reached', cap: 3, plan: 'free' }));
-    expect(await createRange({ name: 'n', keys: ['AA'] })).toEqual({
-      ok: false, status: 403, error: 'Free accounts keep 3 saved ranges.', code: 'limit_reached', cap: 3, plan: 'free',
-    });
+    const refusal = { error: 'Saved range limit reached (10 on Free)', code: 'limit_reached', cap: 10, plan: 'free' };
+    mockFetch(bad(409, refusal));
+    expect(await createRange({ name: 'n', keys: ['AA'] })).toEqual({ ok: false, status: 409, ...refusal });
   });
 
-  it('reports a 401 with the server message', async () => {
-    mockFetch(bad(401, { error: 'Sign in required' }));
-    expect(await listSolves()).toMatchObject({ ok: false, status: 401, error: 'Sign in required' });
+  it('explains a 401 instead of passing on the server message', async () => {
+    mockFetch(bad(401, { error: 'Unauthorized' }));
+    expect(await listSolves()).toMatchObject({ ok: false, status: 401, error: 'Your session ended. Sign in again, then retry.' });
   });
 
   it('reports a rejected fetch as a status-0 network error for every wrapper', async () => {

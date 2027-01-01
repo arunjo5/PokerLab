@@ -25,7 +25,8 @@ function PrivacyControls({ saving, onReset }) {
   }
   async function confirm() {
     const { body, success } = prompt;
-    await onReset(body);
+    try { await onReset(body); }
+    catch (e) { retry(n => n + 1); throw e; } // it may be stored although its answer was lost
     ask(null);
     setError('');
     setNotice(success);
@@ -88,7 +89,9 @@ function PrivacyControls({ saving, onReset }) {
       <p>{prompt.detail}</p>
       {prompt.body.op === 'resetData' ?
         <p>Your account, subscription and daily usage count stay in place. Downloaded copies and standard share links will still work.</p> :
-        <p>Saved hands, stats and bankroll stay. PokerLab removes the name from affected replay seats. Older reports and ledgers may still show it.</p>}
+        <p>Saved hands, your stats and bankroll stay. The table history of these IDs is erased. If an ID belongs to another player, choose
+          Move to separate profile under Analytics → Opponents → Manage players instead. PokerLab removes the name from affected replay
+          seats. Some older hands, reports and ledgers may still show it.</p>}
       <p>Open work in this browser will close. This can’t be undone.</p>
     </ConfirmDialog>}
   </div>;

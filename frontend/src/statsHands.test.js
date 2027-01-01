@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { loadStatsHands, cachedStatsHands, invalidateStatsHands } from './statsHands.js';
 import { parsePokerNowLog, convertHandsFor } from './pokernowImport.js';
+import { aggregate } from './sessionStats.js';
 
 const ok = (data) => ({ ok: true, status: 200, json: async () => data });
 const fail = (status = 500) => ({ ok: false, status, json: async () => ({}) });
@@ -72,6 +73,16 @@ describe('loadStatsHands paging', () => {
     ]);
   });
 
+  it('sorts the loaded hands by play date, undated last', async () => {
+    const on = (id, playedAt) => ({ ...scored(id), playedAt });
+    mockFetch({
+      '/api/stats/hands': (u) => (u.includes('cursor=h2')
+        ? ok({ hands: [on('h3', '2026-03-01T00:00:00.000Z'), on('h4', null)] })
+        : ok({ hands: [on('h1', null), on('h2', '2026-01-01T00:00:00.000Z')], nextCursor: 'h2' })),
+    });
+    expect((await loadStatsHands(nextKey())).map(i => i.id)).toEqual(['h3', 'h2', 'h1', 'h4']);
+  });
+
   it('reports the running count, then the analysis pass', async () => {
     mockFetch({
       '/api/stats/hands': (u) => (u.includes('cursor=') ? ok({ hands: [stale('L1')] }) : ok({ hands: [scored('h1'), scored('h2')], nextCursor: 'c' })),
@@ -98,6 +109,17 @@ describe('loadStatsHands paging', () => {
   it('throws the server message and code from a failed page', async () => {
     mockFetch({ '/api/stats/hands': errored({ error: 'Stats are down', code: 'rate_limited' }, 503) });
     await expect(loadStatsHands(nextKey())).rejects.toMatchObject({ message: 'Stats are down', code: 'rate_limited' });
+  });
+
+  it('fails when a page is cut off while it downloads, and keeps no partial list', async () => {
+    const key = nextKey();
+    mockFetch({
+      '/api/stats/hands': (u) => (u.includes('cursor=')
+        ? { ok: true, status: 200, json: async () => { throw new TypeError('network error'); } }
+        : ok({ hands: [scored('h1')], nextCursor: 'h1' })),
+    });
+    await expect(loadStatsHands(key)).rejects.toThrow('Network error');
+    expect(cachedStatsHands(key)).toBeNull();
   });
 });
 
@@ -138,6 +160,14 @@ describe('loadStatsHands analysis', () => {
     expect(bodyOf('/api/stats/backfill').items.map(i => i.id)).toEqual(['L2']);
   });
 
+  it('drops outdated stats when the hand can no longer be scored', async () => {
+    const row = { ...stale('L1', cardlessReplay()), stats: { v: 2, hero: 0, net: -200, bb: 2 } };
+    mockFetch({ '/api/stats/hands': ok({ hands: [row, scored('h1')] }) });
+    const items = await loadStatsHands(nextKey());
+    expect(items[0].stats).toBeUndefined();
+    expect(aggregate(items).hands).toBe(1);
+  });
+
   it('sends the backfill in chunks of a hundred', async () => {
     const hands = Array.from({ length: 101 }, (_, i) => stale('L' + i));
     mockFetch({ '/api/stats/hands': ok({ hands }), '/api/stats/backfill': ok({}) });
@@ -145,6 +175,14 @@ describe('loadStatsHands analysis', () => {
     expect(callsTo('/api/stats/backfill', 'POST')).toHaveLength(2);
     expect(bodyOf('/api/stats/backfill', 0).items).toHaveLength(100);
     expect(bodyOf('/api/stats/backfill', 1).items.map(i => i.id)).toEqual(['L100']);
+  });
+
+  it('stops storing at the first refusal but still returns every hand', async () => {
+    const hands = Array.from({ length: 250 }, (_, i) => stale('L' + i));
+    mockFetch({ '/api/stats/hands': ok({ hands }), '/api/stats/backfill': fail(429) });
+    const items = await loadStatsHands(nextKey());
+    expect(callsTo('/api/stats/backfill', 'POST')).toHaveLength(1);
+    expect(items.filter(it => it.stats.v === 3)).toHaveLength(250);
   });
 
   it('keeps the hands even when the backfill post fails', async () => {
@@ -194,4 +232,20 @@ it('drops cached hands and refuses late responses after an import or deletion', 
   finish(ok({ hands: [scored('stale')] }));
   await pending;
   expect(cachedStatsHands(key)[0].id).toBe('updated');
+});
+
+it('stops at an aborted signal without reading further pages or filling the cache', async () => {
+  const key = nextKey(), controller = new AbortController();
+  mockFetch({
+    '/api/stats/hands': u => {
+      if (!u.includes('cursor=')) return ok({ sessionHistory: true, hands: [scored('h1')], nextCursor: 'h1' });
+      controller.abort();
+      return ok({ hands: [scored('h2')], nextCursor: null });
+    },
+    '/api/sessions': ok({ items: [], nextCursor: null }),
+  });
+  await expect(loadStatsHands(key, () => {}, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(callsTo('/api/stats/hands')).toHaveLength(2);
+  expect(callsTo('/api/sessions')).toHaveLength(0);
+  expect(cachedStatsHands(key)).toBeNull();
 });

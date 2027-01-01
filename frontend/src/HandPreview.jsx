@@ -14,7 +14,7 @@ export function PreviewCards({ label, cards }) {
 }
 
 function HandDetails({ hand }) {
-  const { setup, actions, board, board2, won, hero } = hand.replay;
+  const { setup, actions, board, board2, board3, won, bounty, cashOut, hero } = hand.replay;
   const unit = unitFor(hand.replay);
   const amount = n => reviewAmount(n, unit);
   const frames = useMemo(() => ReplayEngine.buildReplay(setup, actions, board, !!board2), [setup, actions, board, board2]);
@@ -22,7 +22,8 @@ function HandDetails({ hand }) {
   const payouts = Object.entries(won || {}).filter(([, value]) => value > 0);
   const returnedBlind = last.handOver && last.pot === 0 && setup.posts?.length === 1 &&
     won?.[setup.posts[0].seat] === 0;
-  const net = hero != null && (payouts.length || returnedBlind) ? (won[hero] ?? 0) - last.committed[hero] : null;
+  const net = hero != null && (payouts.length || returnedBlind) ?
+    (won[hero] ?? 0) + (bounty?.[hero] || 0) + (Number(cashOut?.[hero]) || 0) - last.committed[hero] : null;
   const heroCards = setup.seats[hero]?.cards;
   return <>
     <div className="preview-summary">
@@ -32,6 +33,7 @@ function HandDetails({ hand }) {
       <div>Board
         {board.length ? <PreviewCards label="Board" cards={board}/> : <strong>Pre-flop</strong>}
         {!!board2?.length && <PreviewCards label="Second board" cards={board2}/>}
+        {!!board3?.length && <PreviewCards label="Third board" cards={board3}/>}
       </div>
       <div>Pot<strong>{amount(last.pot)}</strong></div>
       {hero != null && <div>Net result<strong className={net > 0 ? 'won' : net < 0 ? 'lost' : ''}>
@@ -57,13 +59,15 @@ function HandDetails({ hand }) {
     })}
     {payouts.length > 0 && <section><h3>Result</h3>
       {payouts.map(([i, value]) => <div key={i}>{ReplayEngine.nameOrPos(setup, Number(i))} collected {amount(value)}</div>)}
+      {Object.entries(bounty || {}).map(([i, value]) => <div key={'bounty-' + i}>{ReplayEngine.nameOrPos(setup, Number(i))} {value < 0 ? 'paid' : 'collected'} {amount(Math.abs(value))} for the 7-2 bounty</div>)}
+      {Object.entries(cashOut || {}).map(([i, value]) => <div key={'cash-out-' + i}>{ReplayEngine.nameOrPos(setup, Number(i))} cash-out {reviewAmount(value, unit, true)}</div>)}
     </section>}
   </>;
 }
 
 export function HandPreview({ hands, index, setIndex, selected, atCap, onToggle, onClose }) {
   const hand = hands[index];
-  const title = 'Hand #' + hand.number;
+  const title = hand.name || 'Hand #' + hand.number;
   function step(event) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {

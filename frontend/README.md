@@ -10,7 +10,7 @@ PokerLab runs equity calculations, hand replay, session review, and interactive 
 
 ## Session review
 
-Selecting a player starts a local Web Worker and opens a temporary review. It survives switching tools in the tab. Closing or replacing the session, signing out or reloading clears it. Save session writes compact personal statistics for all playable hands and any table observations and linked ledger. Selected replays use separate batches of up to 100 hands and 800 KiB. A failed batch can be retried without resending confirmed rows. Saving preserves existing library entries. Unsaved flags live in memory and are included when a new hand is saved.
+Selecting a player starts a local Web Worker and opens a temporary review. It survives switching tools in the tab. Closing or replacing the session, signing out or reloading clears it. Stripe checkout and the billing portal replace the page, so the app asks first while a review, a ledger or practice with unsaved hands is open. Save session writes compact personal statistics for all playable hands and any table observations and linked ledger. Selected replays use separate batches of up to 100 hands and 800 KiB. A failed batch can be retried without resending confirmed rows. Saving preserves existing library entries, but corrects replays that an older importer read or that have no seat yet. Unsaved flags live in memory and are saved with the session, including flags on hands already in the library.
 
 Under **Analytics → Review** (`/analytics/review`), choose an import and review the selected player's decisions. Imports without a known owner prompt for a player. The browser screens each playable hand, ranks it once by the most significant decision, and excludes absent seats and sit-outs. Automatic picks are study prompts, independent of the eventual winner. Flags are saved by hand and seat, separately from favorites.
 
@@ -19,14 +19,14 @@ Free shows up to five picks per session. Pro includes all picks and on-demand an
 ### PokerNow imports and bankroll
 
 1. Open **Import** and choose a PokerNow replayer JSON or game log CSV, a ledger CSV, or both together. Each file can be up to 25 MiB. You can add the second file before choosing a player.
-2. Check the units and select your player. PokerLab matches player IDs and checks table IDs and play times when available. If only player IDs match, verify the session yourself. Paired imports use the log’s currency or chips. Check the amount preview because integer ledger values can represent either cents or whole currency units.
+2. Check the units and select your player. PokerLab matches player IDs and checks table IDs and play times when available. If only player IDs match, verify the session yourself. Paired imports use whole chips when the log does. PokerNow logs name no currency, so choose it for a cash game. A log imported again without its ledger keeps the currency of the saved session. Check the amount preview because integer ledger values can represent either cents or whole currency units.
 3. A pair opens **Session report** with any difference between the net from hands and the ledger result. A ledger alone opens **Analytics → Bankroll** (`/analytics/bankroll`). Choose **Save session** for a pair or **Save to bankroll** for a standalone ledger. Pro also saves other players’ names and net results. Keep all, key or selected replays, or save statistics only.
 
-Both plans track net results, buy-ins, cumulative results and session history. Bankroll uses only saved ledger totals, with each currency and whole chips tracked separately. An active stack keeps a session out of totals until you update it with the final export. Pro adds date filters, a UTC calendar, drawdowns and shared table results. Hourly is available on both plans and uses total net divided by table hours across completed, timed sessions. Gaps between stints are excluded.
+Both plans track net results, buy-ins, cumulative results and session history. Bankroll uses only saved ledger totals, with each currency and whole chips tracked separately. PokerNow moves a stack to the buy-out column only when the player quits, so a stack left on the ledger counts toward the totals. Import the ledger again if it was exported during a game. Pro adds date filters, a UTC calendar, drawdowns and shared table results. Hourly is available on both plans and uses total net divided by table hours across completed, timed sessions. Gaps between stints are excluded.
 
 ### Session reports
 
-The report uses every playable hand for your seat in the current file, including unsaved hands. Reopen saved reports in **Library → Sessions**, even after archiving replays. Reimport older logs to complete legacy reports. Hand timestamps take priority over session metadata, ledger dates and a manual date. Unknown dates stay undated. The import and flag times are separate. Review VPIP, PFR, 3-bet opportunities, opponent tendencies and recurring patterns, compare earlier sessions or start a related drill.
+The report uses every playable hand for your seat in the current file, including unsaved hands. Reopen saved reports in **Library → Sessions**, even after archiving replays. Reimport older logs to complete legacy reports. A PokerStars or GGPoker file is saved as one session per sitting. A break of more than six hours ends a sitting. Hand timestamps take priority over session metadata, ledger dates and a manual date. Unknown dates stay undated. The import and flag times are separate. Review VPIP, PFR, 3-bet opportunities, opponent tendencies and recurring patterns, compare earlier sessions or start a related drill.
 
 The score averages supported decisions on a 100-point scale. It requires five graded decisions overall and three for each street score. Preflop considers position, stack depth, sizing and players dealt in, with separate heads-up, short-handed and full-ring benchmarks. Flop and turn check heads-up all-in calls and folds against two example ranges. Only the first supported heads-up river decision per hand can contribute solver-estimated EV loss. The browser starts up to eight postflop checks, largest pots first. Choose **Analyze remaining** to finish the queue. Missing cards and inconclusive checks stay ungraded. Read the coverage and confidence alongside the score. Results depend on the assumed ranges and available bet sizes.
 
@@ -46,7 +46,7 @@ Free includes 20 exercises per UTC day across daily plans, standalone drills and
 
 **Today’s practice** combines a saved pattern, a focus skill or recent misses, and up to two due reviews in a set of up to ten. Players without prior results get a rotating set of fundamentals. **Progress** groups completed sessions by Monday UTC and shows Pro players eight weeks of skill trends, decision accuracy and review outcomes. Weekly targets are stored per account in this browser. Older summaries still count toward totals but lack decision and mistake breakdowns.
 
-On supported heads-up rivers the solver worker starts at the decision with assumed ranges. Users can edit both ranges. Estimates compare modeled actions at the displayed sizes. Gaps of 0.5 bb or more enter the bank along with missed questions, timeouts, bookmarks and uncertain answers. A clean review moves the next due date out. Session summaries and exercise references use `/api/training`. Unsaved personal hands and their bookmarks stay in memory. Apply the backend's additive Prisma schema update before deployment.
+On supported heads-up rivers the solver worker starts at the decision with assumed ranges. Users can edit both ranges. Estimates compare modeled actions at the displayed sizes. Answers without one are estimated when the set is finished, for up to ten seconds. Gaps of 0.5 bb or more enter the bank along with missed questions, timeouts, bookmarks and uncertain answers. An answer that matches the exercise's own baseline is never filed as a gap and adds no EV loss, because the guideline and the estimate use different assumptions. The same goes for folding a personal hand that only beats bluffs to a river bet of 75% of the pot or more, because the example ranges ignore the bet size. A clean review moves the next due date out. On Pro, an EV gap moves on only after a new estimate or the baseline answer. Session summaries and exercise references use `/api/training`. A set in progress is kept in `sessionStorage`, so a reload continues it without a second charge. Unsaved personal hands and their bookmarks stay in memory. Apply the backend's additive Prisma schema update before deployment.
 
 ## Run locally
 
@@ -103,6 +103,9 @@ fresh, stop the server, move that file to a backup location and restart
 `npm run dev:pro`. The standard development server, production build and public
 playground do not mount this private API.
 
+`backend/integration/localPro.postgres.mjs` sends the same requests to this server
+and to the real API and compares the answers. Extend its list when a route changes.
+
 ## Build for production
 
 ```bash
@@ -122,6 +125,7 @@ frontend/
 └── src/
     ├── main.jsx            ReactDOM.createRoot
     ├── App.jsx             top-level layout, state, modals
+    ├── ErrorBoundary.jsx   message and Reload button when a page fails to load
     ├── Site.jsx            navigation, homepage and footer
     ├── navigation.js       route names, document titles and redirect state
     ├── Playground.jsx      interactive public demo with sample hands

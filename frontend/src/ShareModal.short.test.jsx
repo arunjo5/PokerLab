@@ -5,8 +5,9 @@ import { encodeScenario, decodeScenario } from './scenario.js';
 import { exampleReplay } from './playgroundExample.js';
 import { ShareModal } from './ShareModal.jsx';
 
-const SCENARIO_URL = 'http://x/#s=abc';
-const REPLAY_URL = 'http://x/#r=xyz';
+const SCENARIO = encodeScenario({ players: [], board: [], playerNames: [], pot: '', callAmt: '' });
+const REPLAY = encodeReplay(exampleReplay, { hideNames: true });
+const SCENARIO_URL = 'http://x/#s=' + SCENARIO, REPLAY_URL = 'http://x/#r=' + REPLAY;
 const SHORT_URL = 'http://x/s/AbCdEf12';
 
 // a promise the test resolves by hand, to hold the modal in its pending state
@@ -64,14 +65,14 @@ describe('ShareModal short link — pro', () => {
   it('creates from the scenario hash of the long url', async () => {
     const { props } = renderModal();
     await clickCreate();
-    expect(props.short.create).toHaveBeenCalledWith('scenario', 'abc');
+    expect(props.short.create).toHaveBeenCalledWith('scenario', SCENARIO);
     expect(screen.getByDisplayValue(SHORT_URL)).toBeInTheDocument();
   });
 
   it('creates from the replay hash of the long url', async () => {
     const { props } = renderModal({ url: REPLAY_URL });
     await clickCreate();
-    expect(props.short.create).toHaveBeenCalledWith('replay', 'xyz');
+    expect(props.short.create).toHaveBeenCalledWith('replay', REPLAY);
   });
 
   it('reads Creating… and is disabled while the request is in flight', async () => {
@@ -137,11 +138,10 @@ describe('ShareModal short link — pro', () => {
     expect(screen.queryByText('Stays live until you delete it from Hand History → Links.')).toBeNull();
   });
 
-  it('refuses a url with nothing to shorten, without calling create', async () => {
-    const { props } = renderModal({ url: 'http://x/' });
-    await clickCreate();
-    expect(errorText()).toBe('Nothing to shorten yet.');
-    expect(props.short.create).not.toHaveBeenCalled();
+  it.each(['http://x/', 'http://x/#r=xyz'])('offers no link for %s, which holds no hand', url => {
+    renderModal({ url });
+    expect(screen.getByRole('dialog')).toHaveTextContent('This hand can’t be shared');
+    expect(screen.queryByRole('button', { name: 'Create' })).toBeNull();
   });
 
   it('clears the error on the next attempt', async () => {
@@ -169,7 +169,8 @@ describe('ShareModal short link — pro', () => {
 
   it('resets a pending error when the modal reopens', async () => {
     const props = {
-      open: true, onClose: vi.fn(), url: 'http://x/', short: shortProps(),
+      open: true, onClose: vi.fn(), url: SCENARIO_URL,
+      short: shortProps({ create: vi.fn().mockResolvedValue({ ok: false, error: 'Rate limited' }) }),
     };
     const { rerender } = render(<ShareModal {...props} />);
     await clickCreate();
@@ -187,7 +188,7 @@ describe('ShareModal short link — pro', () => {
     rerender(<ShareModal {...props} url={REPLAY_URL} />);
     expect(screen.queryByDisplayValue(SHORT_URL)).toBeNull();
     await clickCreate();
-    expect(props.short.create).toHaveBeenLastCalledWith('replay', 'xyz');
+    expect(props.short.create).toHaveBeenLastCalledWith('replay', REPLAY);
   });
 });
 

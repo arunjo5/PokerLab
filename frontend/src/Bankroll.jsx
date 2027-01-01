@@ -3,9 +3,10 @@ import { useId, useMemo, useState } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Trash2 } from 'lucide-react';
 import { Info } from './Info.jsx';
 import {
-  bankrollSummary, formatAmount, formatDuration, orderedLedgers, periodResults, playDay,
+  bankrollSummary, formatAmount, formatDuration, lastDay, orderedLedgers, periodResults, playDay,
   previousMonth, sharedTables, snapshot, timed,
 } from './bankroll.js';
+import { dateInName, withZone } from './sessionStats.js';
 import './bankroll.css';
 import './people.css';
 
@@ -40,7 +41,7 @@ function Totals({ stats, unit, pro, previous, label }) {
       detail={<>{stats.wins} of {sessions(stats.count)} profitable{comparison(stats.net, prior?.net)}</>}/>
     <Metric label="Buy-ins" value={formatAmount(stats.buyIn, unit, false)}
       detail={'Cashed out ' + formatAmount(stats.buyOut, unit, false)}/>
-      <Metric label="Hourly" hint="Net from completed, timed sessions divided by their total table hours. Playing two tables simultaneously adds time for both."
+      <Metric label="Hourly" hint="Net from completed, timed sessions divided by their total table hours. A seat counts until you quit the game or are removed, even after your last hand. Playing two tables simultaneously adds time for both."
         value={amount(stats.hourly)} detail={stats.timedCount
           ? <>{formatDuration(stats.minutes)} · {stats.timedCount} of {sessions(stats.count)}{comparison(stats.hourly, prior?.hourly)}</>
           : 'No timed sessions'}/>
@@ -73,7 +74,7 @@ function ResultChart({ series, unit, pro }) {
   const idx = Math.min(index ?? series.length, series.length);
   const active = points[idx];
   const point = series[idx - 1];
-  const context = point ? formatDate(playDay(point.row)) + ' · ' + amount(point.row.net) + ' this session' : 'Starting result';
+  const context = point ? formatDate(playDay(point.row)) + ' UTC · ' + amount(point.row.net) + ' this session' : 'Starting result';
   const value = point ? (drawdown ? point.drop : point.total) : 0;
   return <section className="st-card bk-chart">
     <div className="bk-row">
@@ -175,9 +176,11 @@ function History({ rows, unit, onDelete, onOpen, selected, onDay, pro }) {
     </div>
     {list.slice(page * 7, page * 7 + 7).map(row => {
       const amount = n => formatAmount(n, unit, false);
+      const name = withZone(row.label), played = playDay(row), last = lastDay(row);
       return <details key={row.key}>
         <summary>
-          <span><b>{row.label}</b><small>{formatDate(playDay(row))} · {row.hero}{snapshot(row) && ' · Snapshot'}</small></span>
+          <span><b>{name}</b><small>{last ? formatDate(played) + ' – ' + formatDate(last) + ' UTC · ' :
+            !dateInName(name, played) && formatDate(played) + (played && ' UTC') + ' · '}{row.hero}{snapshot(row) && ' · Chips at table'}</small></span>
           <strong className={tone(row.net)}>{formatAmount(row.net, unit)}</strong>
           <ChevronDown size={16}/>
         </summary>
@@ -185,7 +188,7 @@ function History({ rows, unit, onDelete, onOpen, selected, onDay, pro }) {
           <div><dt>Buy-in</dt><dd>{amount(row.buyIn)}</dd></div>
           <div><dt>Buy-out</dt><dd>{amount(row.buyOut)}</dd></div>
           <div><dt>Stack</dt><dd>{amount(row.stack)}</dd></div>
-          {pro && <div><dt>Played</dt><dd>{timed(row) ? formatDuration(row.minutes) : '—'}</dd></div>}
+          {pro && <div><dt>Table time</dt><dd>{timed(row) ? formatDuration(row.minutes) : '—'}</dd></div>}
           <div><dt>Hourly</dt><dd>{timed(row) ? formatAmount(row.net * 60 / row.minutes, unit) : '—'}</dd></div>
         </dl>
         <div className="bk-row">
@@ -207,7 +210,7 @@ function Opponents({ rows, unit }) {
   const page = Math.max(0, Math.min(offset, pages - 1));
   return <section className="st-card bk-players">
     <h2>Shared tables</h2>
-    <small>Each player’s full result in the sessions you shared. Names can repeat across games.</small>
+    <small>Each player’s full result in the sessions you shared, as of the saved ledger. Names can repeat across games. Import a ledger again after you rename or merge a player, or if the game went on.</small>
     {players.length > 0 && <input type="search" value={query} placeholder="Find a player" aria-label="Find a player"
       onChange={e => { setQuery(e.target.value); setOffset(0); }}/>}
     {matches.length ? <table>
@@ -246,7 +249,7 @@ function LedgerResults({ records, unit, units, onUnit, pro, onUpgrade, onOpen, o
   const scope = custom ? [filter, dates.from, dates.through].join(':') : filter;
   const stats = bankrollSummary(current);
   const selected = pro && stats.days.has(day) ? day : '';
-  const snapshots = current.length - stats.count;
+  const snapshots = current.filter(snapshot).length;
   return <div className="bk">
     <div className="stats-controls bk-filters">
       {units.length > 1 ? <Dropdown value={unit} aria-label="Results unit" onChange={e => onUnit(e.target.value)}>
@@ -274,7 +277,7 @@ function LedgerResults({ records, unit, units, onUnit, pro, onUpgrade, onOpen, o
       {invalid ? <small role="alert">Choose an end date on or after the start date.</small> :
         <small>UTC · Undated sessions excluded{priorDates && ' · Prior period ' + priorDates.map(formatDate).join(' – ')}</small>}
     </div>}
-    {!!snapshots && <p>{sessions(snapshots)} with chips still at the table. Snapshots appear only in session history.</p>}
+    {!!snapshots && <p>{sessions(snapshots)} with chips still at the table. They count toward the result. If you played on, import the ledger again.</p>}
     {stats.series.length < stats.count && <p>Undated results count toward totals. Charts and drawdowns use dated sessions only.</p>}
     {stats.count > 0 && <Totals {...{ stats, unit, pro, previous, label }}/>}
     {!invalid && !current.length && <p>No sessions in this period. Choose another date range or reset your filters.</p>}
@@ -301,7 +304,12 @@ export function Bankroll({ records, pro, onUpgrade, onImport, onOpen, onDelete }
     <p className="stats-empty-sub">Save a ledger CSV to track results across sessions. You can include a hand log to review the same game.</p>
     <button className="btn" onClick={onImport}>Choose files</button>
   </section>;
-  const units = [...new Set(records.map(row => row.unit))];
+  // Records arrive in key order. Start with the unit that has the most sessions.
+  const played = unit => records.filter(row => row.unit === unit).length;
+  const units = [...new Set(records.map(row => row.unit))]
+    .sort((a, b) => played(b) - played(a) || (a === 'chips') - (b === 'chips'));
   const unit = units.includes(chosen) ? chosen : units[0];
+  // Stay on this unit when entries are added or removed.
+  if (unit !== chosen) choose(unit);
   return <LedgerResults key={unit} onUnit={choose} {...{ records, unit, units, pro, onUpgrade, onOpen, onDelete }}/>;
 }

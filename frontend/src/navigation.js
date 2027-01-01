@@ -74,3 +74,19 @@ export function pendingWorkspace() {
 export function clearWorkspace() {
   try { sessionStorage.removeItem(key); } catch { /* storage blocked */ }
 }
+
+// A practice set continues after this tab reloads. Unsaved hands stay in memory only.
+const practiceKey = 'pokerlab_practice_v1';
+export function keepPractice(account, { run, starting } = {}) {
+  const set = run || starting;
+  try {
+    if (!set || set.entries.some(entry => entry.local)) sessionStorage.removeItem(practiceKey);
+    else sessionStorage.setItem(practiceKey, JSON.stringify({ account, run, starting }));
+  } catch { /* storage blocked or full */ }
+}
+export function keptPractice(account) {
+  try {
+    const { run, ...kept } = JSON.parse(sessionStorage.getItem(practiceKey));
+    return kept.account !== account ? null : run ? { page: 'play', run: { ...run, restored: true } } : { starting: kept.starting };
+  } catch { return null; }
+}

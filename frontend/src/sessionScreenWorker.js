@@ -1,7 +1,8 @@
 import { dealtIn } from './handFormat.js';
 import { handDate, timestamp } from './historyDates.js';
-import { convertHand, isHoldemDeal } from './pokernowImport.js';
+import { chipResult, convertHand, isDeal, sideGame } from './pokernowImport.js';
 import { sessionScreener } from './reviewSession.js';
+import { analyzeHand } from './sessionStats.js';
 
 const BATCH_SIZE = 100;
 
@@ -18,6 +19,7 @@ async function processBatches(items, visit, { signal, onProgress, yieldBetweenBa
 
 function readHand(hand, pivot, roster, members) {
   try {
+    if (sideGame(hand)) return chipResult(hand, pivot);
     if (hand.players.some(p => !p || (p.name != null && typeof p.name !== 'string'))) return null;
     // A malformed deal with an unbounded turn would make replay try to
     // advance through nonexistent streets. Skip just that hand.
@@ -48,25 +50,46 @@ export async function runScreen(input, options = {}) {
   // Anonymous logs use one roster for the entire file, even when players
   // switch seats between batches or share a display name.
   const roster = pivot == null ? new Map() : null;
-  const indices = [], rows = [];
+  const indices = [], rows = [], extras = [], sides = [];
   rawHands.forEach((h, i) => {
-    if (isHoldemDeal(h)) indices.push(i);
+    if (isDeal(h)) indices.push(i);
   });
 
-  let absent = 0, skipped = 0;
+  // Without two readable seats nothing more can be said about a hand.
+  const unread = rawHands.filter(h => h && !isDeal(h)).length;
+  let absent = 0, skipped = unread, other = 0;
   await processBatches(indices, i => {
     const hand = rawHands[i];
     const player = group && hand.players.find(p => dealtIn(p) && members.get(String(p.id))?.group === group);
     const seatId = player?.id ?? pivot;
-    const included = all || observe || hand.players.some(p => p?.id === seatId && (!members?.size || dealtIn(p)));
-    if (!included && !members?.size) { absent++; return; }
+    const side = sideGame(hand);
+    const key = hand.id || (gameId ? String(gameId) + ':' + parseInt(hand.number, 10) : null);
+    if (side && key) sides.push(key);
+    const seated = hand.players.some(p => p?.id === seatId && (!(members?.size || side) || dealtIn(p)));
+    const included = (all && !side) || observe || seated;
+    if (!included && (side ? pivot != null : !members?.size)) { absent++; return; }
     const h = readHand(hand, seatId, roster, members);
-    if (!h?.valid || !Number.isFinite(h.number)) { skipped++; return; }
+    if (side && (!h || !key)) { other++; return; }
+    if (!h?.valid || !Number.isFinite(h.number)) {
+      // A hand the player missed is not missing from the report.
+      if (seated || pivot == null) skipped++; else absent++;
+      return;
+    }
     const playedAt = handDate(hand) || timestamp(fallback);
-    const key = h.id || (gameId ? String(gameId) + ':' + h.number : null);
     if (key && seen.has(key)) { duplicates++; return; }
     if (key) seen.add(key);
-    const row = { ...h, handId: key, id: 'local-' + i, name: 'Hand #' + h.number };
+    // Only the money counts. A saved row without an insight stays out of
+    // the playing stats, leaks and grades.
+    const own = h.replay?.setup.seats[h.replay.hero];
+    const only = side || (own?.away ? 'Hand while away' : own && hand.allInOrFold ? 'All-In or Fold hand' : null);
+    const measured = only && (h.stats || analyzeHand(h.replay));
+    const number = ' #' + (hand.label || h.number);
+    if (measured) {
+      const { opp: _opp, ...stats } = measured;
+      extras.push({ handId: key, name: only + number, playedAt, stats, insight: null });
+      return;
+    }
+    const row = { ...h, handId: key, id: 'local-' + i, name: 'Hand' + number };
     if (identity || playedAt) row.replay.playedAt = playedAt;
     if (members?.size) table.push(row);
     if (!included) { absent++; return; }
@@ -75,7 +98,7 @@ export async function runScreen(input, options = {}) {
   }, options);
   const report = screener?.finish() ?? null;
   if (report) report.absent += absent;
-  return { rows, report, skipped, total: indices.length,
+  return { rows, report, extras, sides, other, skipped, total: indices.length + unread,
     ...(identity && { table, duplicates, observe }) };
 }
 

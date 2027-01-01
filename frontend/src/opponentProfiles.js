@@ -9,15 +9,17 @@ import { ipKeys, oopKeys, riverBoard, spot as sampleSpot } from './playgroundExa
 
 const playing = seat => seat && seat.stack > 0 && !seat.sittingOut && !seat.sitOut && seat.dealtIn !== false;
 const label = seat => typeof seat?.name === 'string' ? seat.name.trim() : '';
-const positionStats = () => ({ hands: 0, vpip: 0, pfr: 0, threeBet: 0, chances: 0 });
+const positionStats = () => ({ hands: 0, acted: 0, vpip: 0, pfr: 0, threeBet: 0, chances: 0 });
 const streetStats = () => ({ betOpp: 0, bet: 0, faced: 0, fold: 0, call: 0, raise: 0 });
 
 export const sizeLabels = ['Under ⅓', '⅓ to ½', 'Over ½ to ¾', 'Over ¾ to pot', 'Overbet'];
+// Table history keeps four decimals. Compare replays at the same precision.
 function sizeBucket(fraction) {
-  if (fraction < 1 / 3) return 0;
-  if (fraction <= .5) return 1;
-  if (fraction <= .75) return 2;
-  return fraction <= 1 ? 3 : 4;
+  const size = Math.round(fraction * 10000);
+  if (size < 3333) return 0;
+  if (size <= 5000) return 1;
+  if (size <= 7500) return 2;
+  return size <= 10000 ? 3 : 4;
 }
 
 function newProfile(name) {
@@ -84,7 +86,8 @@ function observations(replay) {
     } else {
       const obs = hand.streets[street];
       obs.players = potPlayers;
-      if (state.toCall === 0 && (type === 'check' || type === 'bet')) {
+      // Folding with nobody's bet to face passes up a bet too.
+      if (state.toCall === 0 && (type === 'check' || type === 'bet' || type === 'fold')) {
         obs.open = type;
         if (type === 'bet' && state.pot > 0) obs.fraction = action.amount / state.pot;
       } else if (bettor != null && state.toCall > 0 && obs.open !== 'bet' && !obs.response) {
@@ -107,6 +110,7 @@ function addHand(profile, hand) {
   if (!profile.tables.has(players)) profile.tables.set(players, positionStats());
   for (const totals of [profile, profile.positions.get(position), profile.tables.get(players)]) {
     totals.hands++;
+    if (acted(hand)) totals.acted++;
     for (const key of ['vpip', 'pfr', 'chances', 'threeBet']) if (hand[key]) totals[key]++;
   }
   profile.sessions.add(sessionId);
@@ -133,16 +137,22 @@ function addDecision(counts, open, response) {
 const positions = ['BTN','SB','BB','UTG','UTG1','UTG2','LJ','HJ','CO','MP','MP+1','UTG+3'];
 const actions = ['','check','bet','fold','call','raise'];
 const pre = ['No preflop action','Folded','Checked','Called','Raised'];
+// VPIP and PFR leave out walks and blinds that were already all-in.
+const acted = hand => hand.preflop !== pre[0];
 export function observationFor(row, sessionId) {
   const { replay } = row;
   const format = handFormat(replay);
-  if (!format || !replay.refs || !replay.observationKey || replay.hiddenOpponents?.length) return null;
+  if (!format || !replay.refs || !replay.observationKey) return null;
   const indices = replay.setup.seats.flatMap((s,i) => playing(s) ? [i] : []);
   if (indices.some(i => !replay.refs[i]) || new Set(indices.map(i => replay.refs[i])).size !== indices.length) return null;
+  // A player reset during this review stays blank. The others keep their counters.
+  const hidden = new Set(replay.hiddenOpponents);
+  if (indices.every(i => hidden.has(i))) return null;
   const { seats } = observations(replay);
   return {
     handKey: replay.observationKey, sessionId, playedAt: playedTime(row), format, unit: unitFor(replay),
     seats: indices.map(i => {
+      if (hidden.has(i)) return { ref: null, stats: [] };
       const h = seats[i];
       const stats = [2, positions.indexOf(E.posLabel(replay.setup, i)) + 1, pre.indexOf(h.preflop),
         +h.vpip, +h.pfr, +h.chances, +h.threeBet];
@@ -195,17 +205,39 @@ function unpack(stats, self, players) {
     vpip: !!stats[3], pfr: !!stats[4], chances: !!stats[5], threeBet: !!stats[6], streets };
 }
 
+// Replays saved before player IDs existed take them from the table history of
+// the same deal. Both list the dealt seats clockwise, but after a dead button
+// an older parser can start at another seat, so every nickname has to fit.
+function historyRefs(replay, archived, linked) {
+  const { seats } = replay.setup;
+  const dealt = seats.flatMap((seat, i) => playing(seat) ? [i] : []);
+  if (archived?.seats.length !== dealt.length) return null;
+  for (const start of dealt.keys()) {
+    const refs = [];
+    dealt.forEach((i, n) => { refs[i] = archived.seats[(n + start) % dealt.length].ref; });
+    const fits = dealt.every(i => {
+      const known = linked.get(refs[i])?.refs.find(r => r.ref === refs[i]);
+      return !known || known.aliases.includes(label(seats[i]));
+    });
+    if (fits) return refs;
+  }
+  return null;
+}
+
 export function opponentProfiles(rows, { directory = [], archive = [], wholeTable = false, free = false } = {}) {
   const profiles = new Map();
   const origin = new Map(archive.map(row => [row.handKey, row]));
   const ambiguous = ambiguousNames(rows);
   const linked = byReference(directory);
   const used = new Set();
+  // An unlinked ID can still mark our seat in a past hand without identifying the player.
+  const ownSeats = (row, hero) => new Set(row.seats.flatMap((seat, i) =>
+    seat.self || linked.get(seat.ref)?.isSelf || (hero && seat.ref === hero) ? [i] : []));
   function get(ref, name) {
     const person = linked.get(ref);
     if (person?.isSelf || (free && person?.tracked === false)) return null;
     const key = person?.id || ref || name;
-    if (!profiles.has(key)) profiles.set(key, { ...newProfile(person?.name || name), key,
+    if (!profiles.has(key)) profiles.set(key, { ...newProfile(person?.name || name), key, ref: person?.refs[0].ref || ref,
       aliases: person?.refs.flatMap(r => r.aliases) || [], tracked: !!person?.tracked });
     return profiles.get(key);
   }
@@ -221,12 +253,20 @@ export function opponentProfiles(rows, { directory = [], archive = [], wholeTabl
       used.add(replay.observationKey);
     }
     const archived = origin.get(replay.observationKey);
+    const refs = replay.refs || historyRefs(replay, archived, linked);
     const session = archived?.sessionId || sessionKey({ session: replay.session, createdAt });
     const { seats, river } = observations(replay);
     const players = dealtCount(replay);
+    // An ID that you moved out of your own player belongs to someone else.
+    const hero = refs?.[replay.hero];
+    const moved = linked.get(hero)?.refs.find(r => r.ref === hero).other;
+    const self = new Set(replay.setup.seats.flatMap((seat, i) => playing(seat) &&
+      (linked.get(refs?.[i])?.isSelf || (mine && i === replay.hero && !moved)) ? [i] : []));
+    const own = archived && ownSeats(archived, mine && !moved && hero);
     replay.setup.seats.forEach((seat, i) => {
-      if ((mine && i === replay.hero) || !playing(seat)) return;
-      const name = label(seat), ref = replay.refs?.[i];
+      if (self.has(i) || !playing(seat) || seat.away) return;
+      const name = label(seat), ref = refs?.[i];
+      if (!replay.refs && ref === null) return; // Reset by the owner.
       // An explicit new import after Reset all may have recorded the same
       // deal again. Only fresh archive counters can re-enable a hidden seat.
       if (Array.isArray(replay.hiddenOpponents) && replay.hiddenOpponents.includes(i) &&
@@ -235,15 +275,17 @@ export function opponentProfiles(rows, { directory = [], archive = [], wholeTabl
       if (!ref && (!name || /^(?:unknown|anonymous)$/i.test(name) || ambiguous.get(session)?.has(name))) return;
       const profile = get(ref, name);
       if (!profile) return;
-      const h = seats[i];
-      h.shared = mine;
-      for (const s of h.streets.slice(1)) {
-        if (s.response && s.bettor != null) s.against = (mine && replay.hero === s.bettor) ||
-          linked.get(replay.refs?.[s.bettor])?.isSelf ? 'you' : 'others';
+      // Importing again corrects the table history, but not every stored replay.
+      const stats = archived?.seats.find(s => ref && s.ref === ref)?.stats || [];
+      const counted = stats[0] === 2 && unpack(stats, own, archived.seats.length);
+      const h = counted || seats[i];
+      h.shared = self.size > 0;
+      if (!counted) for (const s of h.streets.slice(1)) {
+        if (s.response && s.bettor != null) s.against = self.has(s.bettor) ? 'you' : 'others';
       }
       const playedAt = playedTime(row) || archived?.playedAt, title = handLabel(row.name);
       addHand(profile, { ...h, id: row.id, name: title, createdAt, playedAt, players, session: replay.session,
-        position: E.posLabel(replay.setup, i), sessionId: session, river: river?.other === i ? {
+        position: h.position || E.posLabel(replay.setup, i), sessionId: session, river: river?.other === i ? {
           ...river, board: replay.board, chipsPerBb: replay.setup.bb, createdAt, playedAt, name: title,
         } : null });
     });
@@ -251,8 +293,7 @@ export function opponentProfiles(rows, { directory = [], archive = [], wholeTabl
   for (const row of archive) {
     if (used.has(row.handKey)) continue;
     used.add(row.handKey);
-    // An unlinked ID can still mark our seat in a past hand without identifying the player.
-    const self = new Set(row.seats.flatMap((seat, i) => seat.self || linked.get(seat.ref)?.isSelf ? [i] : []));
+    const self = ownSeats(row);
     for (const { ref, stats } of row.seats) {
       const hand = unpack(stats, self, row.seats.length);
       if (!hand || !linked.has(ref)) continue;
@@ -267,6 +308,10 @@ export function opponentProfiles(rows, { directory = [], archive = [], wholeTabl
   const result = [...profiles.values()].sort((a,b) => b.hands - a.hands || a.name.localeCompare(b.name));
   return free ? result.sort((a,b) => Number(b.tracked) - Number(a.tracked)).slice(0,3) : result;
 }
+
+// Reports keep no opponents. A hand without a replay or table history is in no profile.
+// Rows without an insight count for money only and never belong there.
+export const missingOpponents = rows => rows?.filter(r => !r.replay && !r.observationKey && r.insight !== null).length || 0;
 
 // Rebuild every denominator from the selected hands. In particular, a
 // filtered model must never inherit the board of a different river spot.
@@ -302,7 +347,7 @@ export function profileTrends(profile) {
   const midpoint = Math.floor(sample.length/2);
   const periods = midpoint ? [sample.slice(0,midpoint),sample.slice(midpoint)].map(rows => ({
     first: rows[0].playedAt, last: rows.at(-1).playedAt, hands: rows.length,
-    vpip: rows.filter(r => r.vpip).length, pfr: rows.filter(r => r.pfr).length,
+    acted: rows.filter(acted).length, vpip: rows.filter(r => r.vpip).length, pfr: rows.filter(r => r.pfr).length,
   })) : [];
   const versus = ['you','others'].map(target => {
     const responses = profile.history.flatMap(h => h.streets.slice(1).filter(s => s.against === target));
@@ -349,6 +394,10 @@ export function profileDraft(profile, againstYou = false) {
   };
 }
 
+// Limps and cold calls. A big blind calling a raise is defending, and
+// heads-up there is nobody to isolate from.
+const isPassive = hand => hand.vpip && !hand.pfr && hand.position !== 'BB' && hand.players > 2;
+
 // Study prompts use opportunity counts rather than total hands. These cutoffs
 // only choose examples to investigate, never a baseline for optimal play.
 export function studyIdea(profile, direct = null) {
@@ -363,10 +412,11 @@ export function studyIdea(profile, direct = null) {
     return { filter: 'open', text: `Bet ${bet} of ${betOpp} unopened rivers. Review bluff catchers against several possible betting ranges.` };
   }
   if (betOpp >= 12 && bet / betOpp <= .3) {
-    return { filter: 'open', text: `Checked ${betOpp - bet} of ${betOpp} unopened rivers. Compare leading for value with checking to induce a bet.` };
+    return { filter: 'open', text: `Did not bet on ${betOpp - bet} of ${betOpp} unopened rivers. Compare leading for value with checking to induce a bet.` };
   }
-  if (!direct && !profile.scope?.pot && profile.hands >= 30 && profile.vpip - profile.pfr >= .2 * profile.hands) {
-    return { filter: 'passive', text: `Called without raising preflop in ${profile.vpip - profile.pfr} of ${profile.hands} hands. Review opportunities to isolate in position.` };
+  const calls = profile.history.filter(isPassive).length;
+  if (!direct && !profile.scope?.pot && profile.hands >= 30 && calls >= .2 * profile.hands) {
+    return { filter: 'passive', text: `Limped or cold-called in ${calls} of ${profile.hands} hands. Review opportunities to isolate in position.` };
   }
   return {
     filter: 'all',
@@ -380,7 +430,7 @@ export function matchingHand(hand, filter) {
   const river = hand.streets[3];
   if (filter === 'response') return !!river.response;
   if (filter === 'open') return !!river.open;
-  if (filter === 'passive') return hand.vpip && !hand.pfr;
+  if (filter === 'passive') return isPassive(hand);
   if (filter.startsWith('size-')) return hand.streets.some(s => s?.fraction != null && 'size-' + sizeBucket(s.fraction) === filter);
   if (filter.startsWith('street-')) return hand.streets.some((s, i) => (s?.open || s?.response) && 'street-' + i === filter);
   if (filter.startsWith('pos-')) return 'pos-' + hand.position === filter;

@@ -2,25 +2,30 @@
 // reader covers both and returns the raw hands the PokerNow converter already
 // takes, keeping a single conversion path into the replayer.
 import { rosterFromHands } from './pokernowImport.js';
+import { POST } from './replayerEngine.js';
+import { CURRENCIES } from './handFormat.js';
 
-const EV = { CHECK: 0, POST_BB: 2, POST_SB: 3, CALL: 7, BET_RAISE: 8, DEAL: 9, WIN: 10, FOLD: 11, SHOW: 12, END: 15, UNCALLED: 16 };
+const EV = { CHECK: 0, CALL: 7, BET_RAISE: 8, DEAL: 9, WIN: 10, FOLD: 11, SHOW: 12, END: 15, UNCALLED: 16, CASH_OUT: 'cashOut' };
 
-const HEADER = /^(?:PokerStars|Poker Hand|GGPoker)\b[^#]*#([A-Za-z0-9-]+):\s*(.*)$/;
+const HEADER = /^(?:PokerStars|Poker Hand|GGPoker)\b[^#]*#([\w-]+):\s*(.*)$/;
 const TABLE = /Seat #(\d+) is the button/;
-const SEAT = /^Seat (\d+): (.+?) \(([^()]*?) in chips\)(.*)$/;
+const SEAT = /^Seat (\d+): (.+?) \(([^()]*?) in chips[^()]{0,60}\)(.*)$/;
 const SUMMARY_SEAT = /^Seat (\d+):/;
 const BOARD_MARK = /^\*\*\* (FIRST |SECOND |THIRD |FOURTH )?(FLOP|TURN|RIVER)\b[^*]*\*\*\*(.*)$/;
+const SHOWDOWN = /^\*\*\* (FIRST |SECOND |THIRD )?SHOW ?DOWN\b/;
 const DEALT = /^Dealt to (.+?) \[([^\]]+)\]\s*$/;
 const COLLECT = /^(.+?) collected (\S+) from /;
+const CASHED_OUT = /^(.+?) cashed out the hand for (\S+)/; // PokerStars, already less the fee
 const UNCALLED = /^Uncalled bet \(([^)]+)\) returned to (.+?)\s*$/;
 const DROP = /^Cash Drop to Pot\s*:\s*total\s+(\S+)/i;
 const DEDUCT = /\|\s*(?:Rake|Jackpot|Bingo|Fortune|Tax|Cap)\s+(\S+)/g;
-const STAMP = /(\d{4})\/(\d{2})\/(\d{2})[ T](\d{1,2}):(\d{2}):(\d{2})/;
+const STAMP = /(\d{4})\/(\d{2})\/(\d{2})[ T-]+(\d{1,2}):(\d{2}):(\d{2})( \(?ET\b)?/g; // before autumn 2008: 2008/01/23 - 15:01:31 (ET)
+const EASTERN = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hourCycle: 'h23' });
 const ALL_IN = /\s+and is all[- ]?in\s*$/i;
 const RUN = { 'FIRST ': 1, 'SECOND ': 2, 'THIRD ': 3, 'FOURTH ': 4 };
 const STREET = { FLOP: 1, TURN: 2, RIVER: 3 };
 const CARD = /^[2-9TJQKA][shdc]$/;
-const CURRENCY = /[$€£¥]/;
+const CURRENCY = new RegExp('[$' + CURRENCIES.join('') + ']');
 
 // a header in the opening lines, so a file that starts with a banner still counts
 export function isHandHistoryText(text) {
@@ -48,24 +53,40 @@ function lastGroup(str) {
   const groups = String(str).match(/\[[^\]]*\]/g);
   return groups ? cardsIn(groups[groups.length - 1].slice(1, -1)) : null;
 }
-function stampKey(desc) {
-  const m = STAMP.exec(String(desc));
+// PokerStars names Eastern Time, in brackets when the player's own clock comes
+// first. GG prints a clock without a zone, so it is read as UTC.
+function stampTime(desc) {
+  const stamps = [...String(desc).matchAll(STAMP)];
+  const m = stamps.find((s) => s[7]) || stamps[0];
   if (!m) return null;
-  return ((((Number(m[1]) * 100 + Number(m[2])) * 100 + Number(m[3])) * 100 + Number(m[4])) * 100 + Number(m[5])) * 100 + Number(m[6]);
+  const clock = Date.UTC(m[1], m[2] - 1, m[3], m[4], m[5], m[6]);
+  if (!m[7]) return clock;
+  // four hours behind UTC in summer, five in winter
+  const summer = clock + 4 * 3600e3;
+  return Number(EASTERN.format(summer)) === Number(m[4]) ? summer : clock + 5 * 3600e3;
 }
+// fixed and pot limit, short deck and two-board hold'em are other games
+const OTHER_HOLDEM = /(?:6\+|split)\s+hold\s?'?em|hold\s?'?em\s+(?:fixed |pot )?limit\b/i;
 function gameTypeOf(desc) {
+  if (OTHER_HOLDEM.test(desc)) return 'other';
   if (/hold\s?'?em/i.test(desc)) return 'th';
   if (/omaha/i.test(desc)) return 'plo';
   return 'other';
 }
-// the blind pair sits in the last parenthesised group carrying a slash
+// the blind pair sits in the last parenthesised group carrying a slash;
+// GG nests the ante inside it: (100/200(30))
 function blindSpec(desc) {
-  const groups = String(desc).match(/\(([^()]*)\)/g) || [];
+  const groups = String(desc).match(/\([^()]*/g) || [];
   for (let i = groups.length - 1; i >= 0; i--) {
-    const inner = groups[i].slice(1, -1);
+    const inner = groups[i].slice(1);
     if (inner.includes('/')) return inner;
   }
   return null;
+}
+// a cap or an ante can follow the pair, so read only the two numbers
+function headerBlinds(desc, mult) {
+  const m = /([\d.,]+)\D{0,4}\/\D{0,4}([\d.,]+)/.exec(blindSpec(desc) || '');
+  return m ? [amount(m[1], mult) || 0, amount(m[2], mult) || 0] : [0, 0];
 }
 
 // the seat stacks alone decide the unit: a bounty or re-buy line is priced in
@@ -83,18 +104,23 @@ function parseHand(id, desc, lines) {
   const money = !!currency;
   const mult = money ? 100 : 1;
   const hand = {
-    id, number: 0, gameType: gameTypeOf(desc), at: stampKey(desc),
+    id, label: id, number: 0, gameType: gameTypeOf(desc), at: stampTime(desc),
     players: [], events: [], smallBlind: 0, bigBlind: 0, ante: 0,
     cents: money, currency, rake: 0, dead: 0, dealerSeat: -1,
+    stackBeforeDead: true, // seat lines come before the posts
+    ...(/^AF/.test(id) && { allInOrFold: true }), // GG numbers these tables AF...
   };
+  const posts = [];
   const bySeat = new Map();
   const byName = new Map();
   const antes = new Map();
   const summarySeats = new Set();
+  const dealt = new Set(); // seats that posted or acted
   let heroName = null;
   let inSummary = false;
   let street = 0;
   let paid = new Map(); // seat -> chips committed on this street
+  let payRun = 1; // runout that the following payouts belong to
 
   const seatOf = (name) => (byName.has(name) ? byName.get(name) : null);
   // action lines start with an exact seat name; chat and table notices never do
@@ -108,6 +134,20 @@ function parseHand(id, desc, lines) {
   }
   const paidBy = (seat) => paid.get(seat) || 0;
   const commit = (seat, total) => paid.set(seat, total);
+  const hasPost = (type) => posts.some((e) => e.payload.type === type);
+  // a dead post is in the pot but gives no credit toward a call
+  function post(type, seat, value) {
+    if (type !== POST.DEAD) commit(seat, value);
+    if (value > 0) posts.push({ payload: { type, seat, value } });
+  }
+  const level = headerBlinds(desc, mult);
+  // a fixed-limit header names the bets instead of the blinds. the smaller bet is the big blind
+  const namesBlinds = /\b(?:no|pot) limit\b/i.test(desc);
+  // a player who is all-in for a blind can post less than the level
+  const short = ({ seat, rest }, v) => ALL_IN.test(rest) || bySeat.get(seat).stack - (antes.get(seat) || 0) <= v;
+  const cashedOut = new Map(); // PokerStars: seat -> what the site paid
+  // The site settles a cash-out, so it never enters the pot.
+  const cashOut = (seat, value) => hand.events.push({ payload: { type: EV.CASH_OUT, seat, value } });
 
   for (const raw of lines) {
     const line = raw.trim();
@@ -117,11 +157,15 @@ function parseHand(id, desc, lines) {
     if (m) {
       const run = RUN[m[1]] || 1;
       const cards = lastGroup(m[3]);
-      if (cards && run <= 2) hand.events.push({ payload: { type: EV.DEAL, cards, turn: STREET[m[2]], run } });
+      // All-In or Fold hands have no flop line, only the turn line shows the flop
+      const flop = m[2] === 'TURN' && !hand.events.some((e) => e.payload.type === EV.DEAL) && cardsIn(/\[([^\]]*)/.exec(m[3])?.[1]);
+      if (flop?.length === 3) hand.events.push({ payload: { type: EV.DEAL, cards: flop, turn: 1, run } });
+      if (cards && run <= 3) hand.events.push({ payload: { type: EV.DEAL, cards, turn: STREET[m[2]], run } });
       if (run === 1) { street = STREET[m[2]]; paid = new Map(); }
       continue;
     }
     if (/^\*\*\* SUMMARY \*\*\*/.test(line)) { inSummary = true; continue; }
+    if ((m = SHOWDOWN.exec(line))) { payRun = RUN[m[1]] || 1; continue; }
     if (/^\*\*\* /.test(line)) continue;
 
     if (inSummary) {
@@ -129,14 +173,27 @@ function parseHand(id, desc, lines) {
         DEDUCT.lastIndex = 0;
         let d;
         while ((d = DEDUCT.exec(line))) hand.rake += amount(d[1], mult) || 0;
-      } else if ((m = SUMMARY_SEAT.exec(line))) summarySeats.add(Number(m[1]));
+      } else if ((m = SUMMARY_SEAT.exec(line))) {
+        const seat = Number(m[1]);
+        summarySeats.add(seat);
+        // PokerStars names a mucked hand only here
+        const muck = / mucked \[([^\]]+)\]$/.exec(line);
+        const cards = muck && cardsIn(muck[1]);
+        if (cards?.length === 2) hand.events.push({ payload: { type: EV.SHOW, seat, cards } });
+        // PokerStars keeps this pot and prints no "collected" line for it.
+        if (cashedOut.has(seat) && line.includes('pot not awarded as player cashed out')) {
+          for (const [, won] of line.matchAll(/ won \(([^)]+)\)/g)) {
+            hand.events.push({ payload: { type: EV.WIN, seat, value: amount(won, mult) || 0 } });
+          }
+        }
+      }
       continue;
     }
 
     if ((m = SEAT.exec(line))) {
-      if (/sitting out|out of hand/i.test(m[4])) continue;
+      if (/out of hand/i.test(m[4])) continue;
       const seat = Number(m[1]);
-      const p = { seat, id: m[2], name: m[2], stack: amount(m[3], mult) || 0 };
+      const p = { seat, id: m[2], name: m[2], stack: amount(m[3], mult) || 0, ...(/sitting out/i.test(m[4]) && { away: true }) };
       bySeat.set(seat, p);
       byName.set(p.name, seat);
       hand.players.push(p);
@@ -160,30 +217,44 @@ function parseHand(id, desc, lines) {
     }
     if ((m = COLLECT.exec(line))) {
       const seat = seatOf(m[1]);
-      if (seat != null) { hand.events.push({ payload: { type: EV.WIN, seat, value: amount(m[2], mult) || 0 } }); continue; }
+      const run = payRun > 1 && { runNumber: payRun };
+      if (seat != null) { hand.events.push({ payload: { type: EV.WIN, seat, value: amount(m[2], mult) || 0, ...run } }); continue; }
     }
+    if ((m = CASHED_OUT.exec(line))) {
+      const seat = seatOf(m[1]);
+      if (seat != null) { cashedOut.set(seat, amount(m[2], mult) || 0); continue; }
+    }
+
+    // from here on the player decides for himself
+    if (line.endsWith(' has returned')) delete bySeat.get(seatOf(line.slice(0, -13)))?.away;
 
     const actor = actorOf(line);
     if (!actor) continue;
     const { seat } = actor;
     const rest = actor.rest.replace(ALL_IN, '');
+    if (/^(?:posts|straddles?|folds|checks|calls|bets|raises)\b/i.test(rest)) dealt.add(seat);
+    if (/^(?:checks|calls|bets|raises)\b/.test(rest)) delete bySeat.get(seat).away; // came back
     let a;
     if ((a = /^posts the ante\b\s*(\S+)/.exec(rest)) || (a = /^posts ante\b\s*(\S+)/.exec(rest))) {
       antes.set(seat, amount(a[1], mult) || 0);
     } else if ((a = /^posts small (?:&|and) big blinds?\s*(\S+)/i.exec(rest))) {
-      commit(seat, amount(a[1], mult) || 0);
-    } else if ((a = /^posts small blind\s*(\S+)/.exec(rest))) {
       const v = amount(a[1], mult) || 0;
-      if (!hand.smallBlind) hand.smallBlind = v;
-      commit(seat, v);
+      const live = Math.min(v, hand.bigBlind || v);
+      post(POST.DEAD, seat, v - live);
+      post(POST.LIVE, seat, live);
+    } else if ((a = /^posts missed blind\s*(\S+)/i.exec(rest))) {
+      post(POST.DEAD, seat, amount(a[1], mult) || 0);
+    } else if ((a = /^posts small blind\s*(\S+)/.exec(rest))) {
+      // the regular one comes first, any other is dead
+      const v = amount(a[1], mult) || 0;
+      if (!hand.smallBlind) hand.smallBlind = namesBlinds && short(actor, v) ? Math.max(v, level[0]) : v;
+      post(hasPost(POST.SB) || hasPost(POST.BB) ? POST.DEAD : POST.SB, seat, v);
     } else if ((a = /^posts big blind\s*(\S+)/.exec(rest))) {
       const v = amount(a[1], mult) || 0;
-      if (!hand.bigBlind) hand.bigBlind = v;
-      commit(seat, v);
-    } else if ((a = /^(?:posts a straddle of|straddles?)\s*(\S+)/i.exec(rest))) {
-      const v = amount(a[1], mult) || 0;
-      commit(seat, v);
-      hand.events.push({ payload: { type: EV.BET_RAISE, seat, value: v, street } });
+      if (!hand.bigBlind) hand.bigBlind = short(actor, v) ? Math.max(v, level[namesBlinds ? 1 : 0]) : v;
+      post(hasPost(POST.BB) ? POST.LIVE : POST.BB, seat, v);
+    } else if ((a = /^(?:posts )?(?:a )?straddles?(?: of)?\s*(\S+)/i.exec(rest))) {
+      post(POST.STRADDLE, seat, amount(a[1], mult) || 0);
     } else if (/^folds\b/.test(rest)) {
       hand.events.push({ payload: { type: EV.FOLD, seat } });
     } else if (/^checks\b/.test(rest)) {
@@ -204,13 +275,24 @@ function parseHand(id, desc, lines) {
     } else if ((a = /^shows \[([^\]]+)\]/.exec(rest))) {
       const cards = cardsIn(a[1]);
       if (cards && cards.length === 2) hand.events.push({ payload: { type: EV.SHOW, seat, cards } });
+    } else if ((a = /^(Receives Cashout|Pays Cashout Risk) \(([^)]+)\)/i.exec(rest))) {
+      cashOut(seat, (amount(a[2], mult) || 0) * (/^pays/i.test(a[1]) ? -1 : 1));
     }
   }
 
-  hand.events.push({ payload: { type: EV.END } });
-  if (summarySeats.size) {
-    hand.players = hand.players.filter((p) => summarySeats.has(p.seat));
+  // a PokerStars cash-out replaces whatever the pot would have paid
+  for (const [seat, paidOut] of cashedOut) {
+    cashOut(seat, hand.events.reduce((sum, { payload: p }) => p.type === EV.WIN && p.seat === seat ? sum - p.value : sum, paidOut));
   }
+  hand.events.push({ payload: { type: EV.END } });
+  // tournaments deal absent players in, then post and fold for them
+  hand.players = hand.players.filter((p) => dealt.has(p.seat) ||
+    (!p.away && (!summarySeats.size || summarySeats.has(p.seat))));
+  // An ante can take the small blind's last chips, and then the file has no line
+  // for that blind. Let the engine place both. Other games are only added up.
+  const first = hand.players.find((p) => p.seat > hand.dealerSeat) || hand.players[0];
+  const broke = antes.get(first?.seat) >= first?.stack;
+  if (hand.gameType !== 'th' || (hasPost(POST.BB) && (hasPost(POST.SB) || !broke))) hand.events.unshift(...posts);
   const live = new Set(hand.players.map((p) => p.seat));
   hand.events = hand.events.filter((e) => e.payload.seat == null || live.has(e.payload.seat));
   // everyone posting the same ante is the plain case; a big-blind ante is per seat
@@ -220,19 +302,14 @@ function parseHand(id, desc, lines) {
     if (posted.length === live.size && posted.every(([, v]) => v === first)) hand.ante = first;
     else { hand.antes = {}; for (const p of hand.players) hand.antes[p.seat] = antes.get(p.seat) || 0; }
   }
-  if (!hand.bigBlind) {
-    const spec = blindSpec(desc);
-    const parts = spec ? spec.split('/') : [];
-    if (parts.length >= 2) {
-      hand.smallBlind = hand.smallBlind || amount(parts[0], mult) || 0;
-      hand.bigBlind = amount(parts[1], mult) || 0;
-    }
-  }
+  hand.smallBlind ||= level[0];
+  hand.bigBlind ||= level[1];
   hand.hero = heroName;
   return hand;
 }
 
-// text -> { exportHeroId, players, rawHands }, the shape the PokerNow parsers return
+// text -> { exportHeroId, owners, players, rawHands }, the shape the PokerNow parsers
+// return plus every name whose hole cards the file shows
 export function parseHandHistory(text) {
   const lines = String(text).replace(/^\uFEFF/, '').split(/\r?\n/);
   const hands = [];
@@ -251,6 +328,7 @@ export function parseHandHistory(text) {
 
   // files arrive newest-first or oldest-first; timestamps settle the order
   if (hands.every((h) => h.at != null)) hands.sort((a, b) => a.at - b.at || String(a.id).localeCompare(String(b.id)));
+  // positions are for picking hands from this file; the label is the site's own number
   hands.forEach((h, i) => { h.number = i + 1; });
 
   const heroes = new Map();
@@ -259,5 +337,5 @@ export function parseHandHistory(text) {
   for (const [name, n] of heroes) if (n > best) { best = n; exportHeroId = name; }
   for (const h of hands) delete h.hero;
 
-  return { exportHeroId, players: rosterFromHands(hands), rawHands: hands };
+  return { exportHeroId, owners: [...heroes.keys()], players: rosterFromHands(hands), rawHands: hands };
 }

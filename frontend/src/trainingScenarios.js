@@ -46,7 +46,7 @@ const matchups = [
   ['AhKd','AcKh','QdJsTs2c','AKs KQs TT','Both hands already make Broadway. No single river can make a flush or give either player a higher straight.'],
   ['AcQc','AsKd','Ad7c4c2s','AKs AJs 77','Three queens and nine clubs win. The opponent has no club that could remove one of those outs.'],
   ['8s8h','JcJd','8dJh2s4c','JJ QQ KK','Only the last eight makes quads. A paired board gives both players a full house and the higher set still wins.'],
-  ['7s6s','QdQh','8s9h2cTc','QQ JJ 76s','Your straight is complete. One river cannot turn an overpair on this unpaired board into a full house.'],
+  ['7s6s','QdQh','8s9h2cTc','QQ JJ 76s','Your straight is complete, but the four jacks give the queens a higher one. One river cannot turn an overpair on this unpaired board into a full house.'],
 ];
 
 // Hole cards, board, nominal bet as a fraction of the original pot, study note.
@@ -56,7 +56,7 @@ const prices = [
   ['KcQd','Kh8s5c',1/3,'A small continuation bet gives top pair a low break-even threshold.'],
   ['Ac5c','4c3dKs',0.75,'A gutshot and a backdoor flush can overlap. The price is independent of how you count those draws.'],
   ['JhJd','As9h2s',0.25,'Ignore what you paid before the flop. Those chips are already in the pot.'],
-  ['QhTh','Jh9d4h',1.5,'A bet larger than the pot can put pressure even on a strong draw. Include the other player’s bet in the reward.'],
+  ['QhTh','Jh9d4h',1.5,'A large bet can put pressure even on a strong draw. Include the other player’s bet in the reward.'],
   ['AdKd','8d5dQc3s',0.6,'With one card to come, you can compare the price against the fraction of clean winning rivers.'],
   ['QcQd','Th7s4dAc',1,'The ace changes hand strength. It leaves the price of calling a given bet unchanged.'],
   ['7c6d','8h5cKd2s',0.5,'Compare the required share with the chance of hitting either end of your straight draw.'],
@@ -65,7 +65,7 @@ const prices = [
   ['JcTd','9c8h2s6h',2/3,'Future bets are excluded here, so the threshold uses only the chips in the pot after this call.'],
   ['KhQd','KcTs8s4d2c',1.25,'The missed spade draw is a possible bluff. The price tells you how often the betting range must lose to you.'],
   ['8h8s','Ks7c3d2h2d',0.5,'If you beat only bluffs, the break-even equity also gives the required bluff frequency.'],
-  ['AdTs','Ac9c7dJs4c',2,'An overbet asks for more equity than a pot-sized bet. The threshold still stays below half before rake.'],
+  ['AdTs','Ac9c7dJs4c',2,'The larger the bet, the more equity you need. The threshold still stays below half before rake.'],
   ['9h9d','AhKcQsTsJd',0.75,'Broadway plays for both players. A guaranteed half of the pot is worth comparing with the call price.'],
   ['6d5c','Kh6s4c4s3h',1/3,'A small river bet gives a bluff catcher a better price than a large polarized bet.'],
   ['TcTd','Js9h9s5d3c',1,'The chips already invested belong to the pot. Only the additional call is at risk now.'],
@@ -134,7 +134,7 @@ const exploitLeads = [
 // A sizing target is expressed as the desired next-street stack-to-pot
 // ratio, or the largest/smallest profitable bet under a stated call rule.
 const sizes = [
-  ['AsAd','Ah9s4c','plan',1,'Top set can build a pot now. A pot-sized turn shove leaves one decision after the flop.'],
+  ['AsAd','Ah9s4c','plan',1,'Top set can build a pot now. A turn shove leaves one decision after the flop.'],
   ['JsTs','Qh9h8s','plan',0.75,'You hold the highest straight. A heart could slow the action, so decide how much to put in before the turn.'],
   ['AcQc','Kc8c4d','plan',0.5,'A nut flush draw can keep betting on several turns. Planning the next bet prevents an awkward stack size.'],
   ['KhKd','Qs7h2c','plan',1.25,'A smaller flop bet preserves a larger shove relative to the turn pot.'],

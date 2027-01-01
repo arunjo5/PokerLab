@@ -96,6 +96,7 @@ function MixGrid({ strategy, mode, changeMode, pending, error }) {
   }, [strategy, active]);
 
   function move(event, index) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const delta = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -13, ArrowDown: 13 }[event.key];
     if (!delta) return;
     event.preventDefault();
@@ -170,7 +171,7 @@ function Exploit({ folds, setFolds, mode, setMode }) {
             style={{ '--fill': folds * 5 + '%' }} onChange={e => { setFolds(Number(e.target.value)); setMode('Exploit'); }} />
           <span className="pg-line pg-muted">
             <span>Folded to {folds} of 20 river bets</span>
-            <span title="The solver blends the observed fold rate with GTO for each bet size.">
+            <span title="The solver blends the observed fold rate with GTO. Shown for the 50% bet. The 100% bet gets more folds.">
               {pending ? 'Solving…' : result && 'Estimate ' + Math.round(result.exploit.locks.fold.achieved * 100) + '%'}
             </span>
           </span>
@@ -389,6 +390,7 @@ export default function Playground({ initialTab = 'exploit' }) {
     if (list.current.getBoundingClientRect().top < 0) list.current.scrollIntoView({ block: 'start' });
   }
   function move(event, i) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const next = { ArrowRight: (i + 1) % tabs.length, ArrowLeft: (i + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
     if (next !== undefined) { event.preventDefault(); navigate(tabs[next].id); }
   }

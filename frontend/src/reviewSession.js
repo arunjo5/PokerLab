@@ -3,6 +3,8 @@ import { apiCall, jsonBody } from './api.js';
 import { listSessions, mergeHistory, reportHistory } from './sessionArchive.js';
 import { screenHand } from './handReview.js';
 import { handLabel } from './sessionStats.js';
+import { CURRENCIES } from './handFormat.js';
+import { newestFirst } from './historyDates.js';
 
 const endpoint = '/api/stats/review';
 export const FREE_PICKS = 5;
@@ -32,16 +34,20 @@ export async function sessionHands(session, signal, onProgress) {
     if (cursor && cursors.has(cursor)) throw new Error('Could not finish loading this session.');
     cursors.add(cursor);
   } while (cursor && !signal?.aborted);
-  const rows = [...byId.values()];
+  const rows = [...byId.values()].sort(newestFirst); // pages come in the order of saving
   if (history) {
     const items = await reportHistory(session, signal);
-    if (items.length) return { rows, analytics: mergeHistory(rows, items), previewLimit };
+    if (items.length) {
+      const analytics = mergeHistory(rows, items);
+      // A saved report covers only its measured hands, not extra replays.
+      return { rows, analytics: session == null ? analytics : analytics.filter(r => r.stats), previewLimit };
+    }
   }
   return { rows, previewLimit };
 }
 
-export function saveReviewFlag(id, hero, flagged) {
-  return apiCall(endpoint, { method: 'PATCH', ...jsonBody({ id, hero, flagged }) });
+export function saveReviewFlag(id, hero, flagged, options) {
+  return apiCall(endpoint, { method: 'PATCH', ...jsonBody({ id, hero, flagged }), ...options });
 }
 
 function seats(replay) {
@@ -94,7 +100,7 @@ export function reviewPlayers(rows) {
 export function unitFor(replay) {
   const s = replay?.setup;
   if (!s?.cents) return 'chips';
-  return ['€', '£', '¥'].includes(s.currency) ? s.currency : '$';
+  return CURRENCIES.includes(s.currency) ? s.currency : '$';
 }
 
 function seatFor(replay, player) {

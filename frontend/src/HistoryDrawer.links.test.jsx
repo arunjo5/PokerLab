@@ -20,7 +20,7 @@ const link = (over = {}) => ({
 const baseProps = () => ({
   open: true, onClose: vi.fn(), history: [], loading: false, error: null,
   onLoad: vi.fn(), onToggleFavorite: vi.fn(), onDelete: vi.fn(), onClear: vi.fn(),
-  user: { name: 'Arun', email: 'a@b.c' },
+  user: { name: 'user_test01', email: 'a@b.c' },
   links: [], linksLoading: false,
   linkUrl: (code) => `https://pokerlab.test/s/${code}`,
   onOpenLink: vi.fn(), onDeleteLink: vi.fn(), onRenameLink: vi.fn(),
@@ -225,6 +225,24 @@ describe('HistoryDrawer link rename', () => {
     expect(screen.queryByLabelText('Link name')).toBeNull();
     expect(screen.getByText('Turn probe')).toBeInTheDocument();
     expect(startRename()).toHaveValue('Turn probe'); // draft reseeded, not left dirty
+  });
+
+  it('Escape in the name field keeps the drawer open and the next one closes it', () => {
+    const { props } = renderDrawer({ links: [link()] });
+    openLinksTab();
+    fireEvent.keyDown(startRename(), { key: 'Escape' });
+    expect(props.onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns the focus to Rename after Enter and Escape', () => {
+    renderDrawer({ links: [link()] });
+    openLinksTab();
+    for (const key of ['Enter', 'Escape']) {
+      fireEvent.keyDown(startRename(), { key });
+      expect(screen.getByText('Rename')).toHaveFocus();
+    }
   });
 
   it('ignores other keys while editing', () => {

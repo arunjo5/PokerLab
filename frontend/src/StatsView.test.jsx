@@ -34,7 +34,7 @@ const bodyOf = (substr, i = 0) => JSON.parse(callsTo(substr, 'POST')[i][1].body)
 // the view caches per user id, so every render needs a fresh one unless a test
 // is deliberately exercising that cache
 let seq = 0;
-const nextUser = () => ({ name: 'Arun', email: `u${++seq}@b.c` });
+const nextUser = () => ({ name: 'user_test01', email: `u${++seq}@b.c` });
 
 function renderStats(over = {}) {
   const props = {
@@ -130,9 +130,49 @@ describe('StatsView gating', () => {
     const { props } = renderStats({ plan: { plan: 'free' } });
     expect(await screen.findByText('VPIP')).toBeInTheDocument();
     expect(screen.queryByText('Position')).toBeNull();
+    expect(tileSub('3-bet')).toBe('1 of 2 opportunities');
+    expect(screen.getByText(/Small sample of 4 hands/)).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'See Pro' }));
     expect(props.onUpgrade).toHaveBeenCalledTimes(1);
     expect(callsTo('/api/stats/hands')).toHaveLength(1);
+  });
+
+  it.each(['free', 'pro'])('tells a %s account how many hands are left out of the rates', async plan => {
+    const session = { ...S1, complete: true, importedAt: S1.playedAt };
+    const item = (n, insight, over) => ({ handId: 'deal-' + n, name: 'Hand #' + n, playedAt: S1.playedAt, insight, session, stats: stat(over) });
+    mockFetch({ '/api/stats/hands': ok({ sessionHistory: true, hands: [], nextCursor: null }), '/api/sessions': ok({ items: [
+      item(1, [1], { vpip: true, net: 300 }), item(2, null, { pos: null, net: -1400 }), item(3, null, { pos: null, net: -700 }),
+    ] }) });
+    renderStats({ plan: { plan } });
+    expect(await screen.findByText(/^2 hands count toward the net result only/)).toBeInTheDocument();
+    expect([tileValue('Hands'), tileValue('VPIP')]).toEqual(['3', '100%']);
+  });
+
+  it.each(['free', 'pro'])('shows a %s account a result without rates when no hand counts for them', async plan => {
+    mockFetch({ '/api/stats/hands': ok({ sessionHistory: true, hands: [], nextCursor: null }), '/api/sessions': ok({ items: [
+      { handId: 'AF1', name: 'All-In or Fold hand #1', playedAt: S1.playedAt, insight: null, session: { ...S1, complete: true, importedAt: S1.playedAt }, stats: stat({ vpip: true, net: 400 }) },
+    ] }) });
+    renderStats({ plan: { plan } });
+    expect(await screen.findByText(/^1 hand counts toward the net result only/)).toBeInTheDocument();
+    expect([tileValue('Hands'), tileValue('VPIP')]).toEqual(['1', '—']);
+    if (plan === 'pro') expect(tileValue('Net result')).toBe('+$4.00');
+    expect(screen.queryByText(/Small sample/)).toBeNull();
+  });
+
+  it('stops the Free load when the plan arrives late, and any load when the page closes', async () => {
+    const pending = [];
+    mockFetch({ '/api/stats/hands': (_url, { signal }) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason));
+      pending.push({ signal, resolve });
+    }) });
+    const { props, rerender, unmount } = renderStats({ plan: { plan: 'free' } });
+    rerender(<StatsView {...props} plan={{ plan: 'pro' }}/>);
+    expect(pending.map(p => p.signal.aborted)).toEqual([true, false]);
+    await act(async () => pending[1].resolve(ok({ hands: ROWS, nextCursor: 'h4' })));
+    expect(pending).toHaveLength(3);
+    unmount();
+    expect(pending[2].signal.aborted).toBe(true);
+    expect(callsTo('/api/stats/hands')).toHaveLength(3);
   });
 
   it('refreshes the limited Free projection when Pro unlocks for the same account', async () => {
@@ -152,6 +192,23 @@ describe('StatsView gating', () => {
   });
 });
 
+describe('saved hands without a known player', () => {
+  const unknown = { id: 'h1', handId: 'pn-1', name: 'Hand #1', createdAt: '2026-09-01T10:00:00Z', session: S1, stats: null };
+  it.each(['pro', 'free'])('asks a %s account to select the player', async plan => {
+    mockFetch({ '/api/stats/hands': ok({ hands: [unknown] }) });
+    renderStats({ plan: { plan } });
+    expect(await screen.findByText(/Import the hand history again, select your player/)).toBeInTheDocument();
+    expect(screen.queryByText('No imported hands yet')).toBeNull();
+    expect(screen.queryByText(/Save a session to see/)).toBeNull();
+  });
+
+  it('does not count a hand built in the replayer as an import', async () => {
+    mockFetch({ '/api/stats/hands': ok({ hands: [{ ...unknown, handId: null, session: null }] }) });
+    renderStats();
+    expect(await screen.findByText('No imported hands yet')).toBeInTheDocument();
+  });
+});
+
 describe('StatsView summary', () => {
   beforeEach(() => {
     mockFetch({ '/api/stats/hands': ok({ hands: ROWS }) });
@@ -167,7 +224,7 @@ describe('StatsView summary', () => {
     expect(tileSub('VPIP')).toBe('PFR 50%');
     expect(tileValue('3-bet')).toBe('50%');
     expect(tileValue('WTSD')).toBe('67%'); // 2 showdowns over 3 flops
-    expect(tileSub('WTSD')).toBe('Won at showdown 50%');
+    expect(tileSub('WTSD')).toBe('Won at showdown 50% (1 of 2)');
     expect(tileValue('Aggression factor')).toBe('2.0');
     expect(tileSub('Aggression factor')).toBe('(Bets + raises) / calls');
   });
@@ -189,6 +246,33 @@ describe('StatsView summary', () => {
       ['saturday', '2', '50%', '+$1.00', '+50.0'],
       ['friday', '2', '100%', '+$5.00', '+250.0'],
     ]);
+  });
+
+  it('colors bb/100 by its own sign when the blinds differ', async () => {
+    mockFetch({ '/api/stats/hands': ok({ hands: [
+      { ...ROWS[0], stats: stat({ bb: 500, net: -500 }) },
+      { ...ROWS[1], stats: stat({ bb: 20, net: 100 }) },
+    ] }) });
+    renderStats();
+    await waitFor(() => expect(card('By position')).toBeTruthy());
+    for (const title of ['By position', 'By session']) {
+      const [net, rate] = [...card(title).querySelectorAll('tbody td')].slice(-2);
+      expect([net.textContent, net.className]).toEqual(['−$4.00', 'down']);
+      expect([rate.textContent, rate.className]).toEqual(['+200.0', 'up']);
+    }
+  });
+
+  it('prints the date below a session only when its name lacks it', async () => {
+    const at = '2026-07-19T01:25:00Z';
+    // a file name, the suggested name with an earlier start, a typed name, no name
+    const labels = ['poker_now_log_pglAbCdEfGhIjKl.csv', 'Jul 19, 2026, 1:10 AM', 'friday', null];
+    mockFetch({ '/api/stats/hands': ok({ hands: labels.map((label, i) => ({
+      id: 'd' + i, name: 'Hand #' + i, createdAt: at, playedAt: at, session: { id: 'day' + i, label }, stats: stat(),
+    })) }) });
+    renderStats();
+    await waitFor(() => expect(card('By session')).toBeTruthy());
+    const names = [...card('By session').querySelectorAll('.st-session')].map(td => [...td.children].map(e => e.textContent));
+    expect(names).toEqual([['Jul 19, 2026, 1:25 AM UTC'], ['Jul 19, 2026, 1:10 AM UTC'], ['friday', 'Jul 19, 2026 UTC'], ['Jul 19, 2026, 1:25 AM UTC']]);
   });
 
   it('lists the biggest wins and losses by net result, worst loss first', async () => {

@@ -1,7 +1,8 @@
 // replay-hand share codec (still reads old v1 links)
 import { ReplayEngine } from './replayerEngine.js';
-import { cardToId, idToCard } from './pokerEngine.js';
+import { cardToId, idToCard, validCards } from './pokerEngine.js';
 import { packV2, unpackV2 } from './shareCodec.js';
+import { CURRENCIES } from './handFormat.js';
 
 const ACT_TYPES = ['fold', 'check', 'call', 'bet', 'raise'];
 const ACT_CODE = { fold: 0, check: 1, call: 2, bet: 3, raise: 4 };
@@ -26,12 +27,14 @@ export function encodeReplay(hand, { hideNames = false } = {}) {
   const obj = { bb: s.bb || 0, sb: s.sb || 0, st, ac, bd: (hand.board || []).map(cardToId) };
   if (s.ante) obj.an = s.ante;
   if (Array.isArray(s.antes)) obj.as = s.antes;
+  if (s.dead) obj.dd = s.dead;
   if (s.posts) obj.ps = s.posts.map(({ seat, amount, type }) => [seat, amount, type]);
   const out = (s.seats || []).flatMap((seat, i) => seat.sittingOut || seat.sitOut || seat.dealtIn === false ? [i] : []);
   if (out.length) obj.out = out;
   if (s.cents) obj.ce = 1;
   if (s.cents && s.currency) obj.cur = s.currency;
   if (hand.board2) obj.b2 = hand.board2.map(cardToId);
+  if (hand.board3) obj.b3 = hand.board3.map(cardToId);
   if (hand.won) obj.wn = hand.won;
   if (hand.runResults) obj.rr = hand.runResults;
   return packV2(obj);
@@ -49,8 +52,9 @@ function expandReplayV2(o) {
   }));
   const setup = {
     sb: o.sb || 0, bb: o.bb || 0, ante: o.an || 0, cents: !!o.ce, seats,
-    ...(['€', '£', '¥'].includes(o.cur) ? { currency: o.cur } : {}),
+    ...(CURRENCIES.includes(o.cur) ? { currency: o.cur } : {}),
     ...(Array.isArray(o.as) ? { antes: o.as } : {}),
+    ...(o.dd > 0 ? { dead: o.dd } : {}),
   };
   if ('ps' in o) {
     setup.posts = o.ps.map(([seat, amount, type]) => ({ seat, amount, type }));
@@ -68,6 +72,7 @@ function expandReplayV2(o) {
     actions,
     board: (o.bd || []).map(idToCard),
     board2: o.b2 ? o.b2.map(idToCard) : null,
+    ...(o.b3 && { board3: o.b3.map(idToCard) }),
     won: o.wn || null,
     runResults: o.rr || null,
   };
@@ -85,16 +90,24 @@ function decodeReplayV1(str) {
   }
 }
 
+// Anyone can edit a link, so check what the replayer draws and computes with.
+const text = t => t == null || typeof t === 'string';
+const amount = n => n == null || Number.isFinite(n);
+function valid({ setup, actions, board, board2, board3 }) {
+  const { seats, sb, bb, ante, dead, currency } = setup;
+  return seats.length > 0 && seats.length <= 10 && [sb, bb, ante, dead].every(amount) && text(currency) &&
+    seats.every(s => text(s.name) && text(s.pos) && amount(s.stack) && (!s.cards || s.cards.length === 2)) &&
+    [board, board2 || [], board3 || []].every(cards => cards.length <= 5 && validCards([...cards, ...seats.flatMap(s => s.cards || [])])) &&
+    actions.length <= 1000 && actions.every(a => Number.isInteger(a.seat) && seats[a.seat] &&
+      [0, 1, 2, 3].includes(a.street || 0) && amount(a.amount));
+}
+
 export function decodeReplay(str) {
   const v2 = unpackV2(str);
-  if (v2 !== undefined) {
-    if (v2 === null) return null;
-    try {
-      const r = expandReplayV2(v2);
-      return r?.setup.seats.length ? r : null;
-    } catch {
-      return null;
-    }
+  try {
+    const hand = v2 === undefined ? decodeReplayV1(str) : v2 && expandReplayV2(v2);
+    return hand && valid(hand) ? hand : null;
+  } catch {
+    return null;
   }
-  return decodeReplayV1(str);
 }

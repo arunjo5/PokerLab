@@ -1,8 +1,9 @@
 import { expandRangeKey, makeDeck, RANK, SUITS } from './pokerEngine.js';
+import { presetOpens } from './openingRanges.js';
 import { band, openLimit, preflopAdvice } from './preflopGuide.js';
 import { ReplayEngine } from './replayerEngine.js';
-import { rangeKey } from './solverEngine.js';
-import { defaults, profiles, ratesFor, titleCase } from './training.js';
+import { equityMatchup, rangeKey } from './solverEngine.js';
+import { defaults, EV_THRESHOLD, profiles, ratesFor, titleCase } from './training.js';
 import { exactEquity, exactRangeEquity, percentage, qualifyingKeys, riverShare, round, sizingTask } from './trainingMath.js';
 import { CATALOG } from './trainingScenarios.js';
 
@@ -32,6 +33,22 @@ const fullGrid = Array.from({ length: 169 }, (_, i) => {
   const key = rangeKey(Math.floor(i / 13), i % 13);
   return CATALOG.find(row => row.key === key) || { id: 'preflop-' + key, key, mode: 'preflop', street: 'preflop' };
 });
+
+// First-in shoves at 10 bb or less. Small suited cards need two or fewer players behind.
+const shoves = (key, limit, left) => band(key) <= limit &&
+  !(left > 2 && key.endsWith('s') && RANK[key[0]] <= 9);
+
+// Equity when the money goes in before the flop. Sampled with a fixed seed and
+// rounded like the price, so the text never contradicts the answer.
+const allIns = new Map();
+function allInEquity(key, limit, left = 0) {
+  const id = [key, limit, left > 2].join();
+  if (!allIns.has(id)) {
+    const keys = fullGrid.map(row => row.key).filter(k => shoves(k, limit, left));
+    allIns.set(id, round(equityMatchup({ kind: 'hand', cards: expandRangeKey(key)[0] }, { kind: 'range', keys }, []).hero.equity));
+  }
+  return allIns.get(id);
+}
 
 function select(mode, settings, seed, index) {
   const { difficulty, street, decision } = settings;
@@ -82,9 +99,9 @@ function actions(call, max, min, suggestion) {
   return { kind: 'action', options: values.map(value => ({ value, label: titleCase(value) })), sizing };
 }
 
-function strategy(value, detail, size) {
-  const target = titleCase(value) + (size == null ? '' : (value === 'raise' ? ' to ' : ' ') + size + ' bb');
-  return { category: 'strategy', value, size, target, detail };
+function strategy(value, detail, size, allIn) {
+  const target = titleCase(value) + (size == null ? '' : (value === 'raise' ? ' to ' : ' ') + size + ' bb') + (allIn ? ' or all in' : '');
+  return { category: 'strategy', value, size, target, detail, ...(allIn && { allIn }) };
 }
 
 function headsUpResponse(row, config, rand, cards) {
@@ -104,26 +121,29 @@ function headsUpResponse(row, config, rand, cards) {
   const pot = round(threeBet + open);
   const min = limp ? 2 : round(2 * threeBet - open);
   const suggested = limp ? Math.min(3.5, stack) : Math.min(stack, round(2.3 * threeBet));
-  const { action, tier } = preflopAdvice({ key: row.key, seats: 2, pos: seats[hero].pos, stack, decision, open, threeBet });
+  const { action } = preflopAdvice({ key: row.key, seats: 2, pos: seats[hero].pos, stack, decision, open, threeBet });
   const shove = threeBet === stack;
-  const line = shove ? tier <= 3 ? 'call' : 'fold' : action;
+  // Assume the big blind moves in with bands 0 to 3, the best 18% of hands.
+  const equity = shove && allInEquity(row.key, 3), price = round(100 * call / (pot + call));
+  const line = shove ? equity >= price ? 'call' : 'fold' : action;
   const choices = actions(call, shove ? call : stack, min, suggested);
   // A limp leaves the big blind a free check. The blind is a live bet.
   if (limp) {
     choices.options[1] = { value: 'raise', label: 'Raise' };
     choices.sizing.action = 'raise';
   }
+  const allIn = !limp && line === 'raise' && suggested < stack && stack <= 7 * threeBet && stack;
   const note = limp ? 'You can check for free. A raise builds a pot out of position against the button’s limping range.' :
-    'Calling costs ' + call + ' bb for a ' + round(100 * call / (pot + call)) + '% break-even price before rake if betting ends here. ' +
-    (shove ? 'The big blind is all in, so you cannot reraise.' :
-      'You have position after the flop. Compare the price with the risk of a 4-bet at ' + stack + ' bb effective.');
+    'Calling costs ' + call + ' bb for a ' + price + '% break-even price before rake if betting ends here. ' +
+    (shove ? 'The big blind is all in, so you cannot reraise. If they do this with their best 18% of hands, you have about ' + equity + '% equity.' :
+      'A call ends the preflop betting, and you act last after the flop. A 4-bet puts more of your ' + stack + ' bb at risk.');
   return {
     street: 'preflop', seats, hero, villain, board: [], pot, call, ...choices,
     history: limp ? ['BTN completes to 1 bb.'] :
       ['BTN raises to ' + open + ' bb.', 'BB 3-bets to ' + threeBet + ' bb.'],
     title: limp ? 'BB vs button limp' : 'BTN vs 3-bet',
     prompt: limp ? 'Check your option or raise?' : 'You opened the button. How do you respond to the 3-bet?',
-    solution: strategy(line, note, line === 'raise' ? suggested : undefined),
+    solution: strategy(line, note, line === 'raise' ? suggested : undefined, allIn),
   };
 }
 
@@ -158,22 +178,28 @@ function preflop(row, config, rand, seed, cycle) {
   const raise = short || (facing && stack <= 18) ? stack : facing ? Math.min(stack, round(open * (['BB','SB'].includes(pos) ? 4 : 3))) :
     pos === 'SB' ? 3 : stack < 25 ? 2 : 2.5;
   const left = order.length - turn - 1;
-  const loose = opener && ['BTN', 'SB', 'CO'].includes(opener);
-  const tier = band(row.key);
   let line, rule;
   if (!facing) {
-    const weakDraw = short && row.key.endsWith('s') && RANK[row.key[0]] <= 9;
-    line = short ? (tier <= openLimit(count, left) && !(weakDraw && left > 2) ? 'raise' : 'fold') :
+    // All in against one player, the size of the table no longer matters.
+    line = short ? (shoves(row.key, openLimit(left === 1 ? 2 : count, left), left) ? 'raise' : 'fold') :
       preflopAdvice({ key: row.key, seats: count, pos, left, decision: 'leading', stack }).action;
-    rule = count === 2 && !short ? 'You post the small blind and have position after the flop. Calling completes the blind, also called limping.' :
+    rule = count === 2 && !short ? 'You post the small blind and have position after the flop. Calling completes the blind, also called limping.' +
+      (line === 'call' || line === 'raise' && stack < 30 ? ' Limping and raising are worth about the same with this holding.' : '') :
       'With ' + left + (left === 1 ? ' player' : ' players') + ' behind, use a ' +
-      (short ? 'push-or-fold' : 'raise-or-fold') + ' starting plan.';
+      (short ? 'push-or-fold' : 'raise-or-fold') + ' starting plan.' +
+      (pos === 'SB' && !short && line === 'raise' ? ' Completing and raising are worth about the same with this holding.' : '') +
+      (short || presetOpens(row.key, left) === (line === 'raise') ? '' : ' Opening charts differ on this holding, so ' +
+        (line === 'raise' ? 'folding' : 'raising') + ' is reasonable too.');
   } else if (short) {
-    const limit = count === 2 ? stack <= 6 ? 6 : 5 : loose ? 3 : 1;
-    line = tier <= limit || (loose && pos === 'BB' && row.key.length === 2) ? 'call' : 'fold';
-    rule = 'A late shove can include more weak aces and smaller pairs.' + (pos === 'BB'
-      ? ' Closing the action, you need ' + round(100 * call / (pot + call)) + '% equity before rake.'
-      : ' Players yet to act can still wake up with a strong hand.');
+    const behind = order.length - order.indexOf(opener) - 1;
+    // Heads-up or from the small blind this trainer shoves 77%. Half of all hands is a fairer guess.
+    const equity = allInEquity(row.key, Math.min(6, openLimit(count, behind)), behind);
+    const price = round(100 * call / (pot + call));
+    // Someone behind can still overcall. That costs one to three points.
+    line = equity >= price + (left && 1 + left / 3) ? 'call' : 'fold';
+    rule = 'Against a typical ' + opener + ' shove you have about ' + equity + '% equity. ' + (pos === 'BB'
+      ? 'Closing the action, you need ' + price + '% before rake.'
+      : 'Calling needs ' + price + '% and a little more, because players yet to act can still wake up with a strong hand.');
   } else {
     line = preflopAdvice({ key: row.key, seats: count, pos, left, decision: 'facing', stack, open, from: opener }).action;
     rule = pos === 'BB' ? 'Your posted blind reduces the call to ' + call + ' bb. Consider how much equity you can realize after the flop.' :
@@ -183,11 +209,13 @@ function preflop(row, config, rand, seed, cycle) {
   const note = row.note || (row.key[2] === 's' ? 'Suitedness improves the number of useful flops, especially with position.' :
     row.key[2] === 'o' ? 'Without a shared suit, high cards and kicker quality carry more of the hand’s value.' :
     'A pocket pair can win unimproved, but overcards are more common against a tight opening range.');
+  // With a short stack moving in is as good as a normal reraise.
+  const allIn = facing && line === 'raise' && raise < stack && stack <= 12 * open && stack;
   const choices = actions(call, stack, facing ? round(2 * open - 1) : 2, raise);
   if (open === stack) { choices.options = choices.options.slice(0, 2); delete choices.sizing; }
   return { street: 'preflop', seats, hero, villain, board: [], pot, call, history, ...choices,
     title: pos + (facing ? ' vs ' + opener : ' first in'), prompt: facing ? 'How do you respond to the ' + opener + ' open?' : 'First in from ' + pos + '. What’s your play?',
-    solution: strategy(line, note + ' ' + rule, line === 'raise' ? raise : undefined) };
+    solution: strategy(line, note + ' ' + rule, line === 'raise' ? raise : undefined, allIn) };
 }
 
 function bluffLine(pot, bet, { fold, note }) {
@@ -211,11 +239,15 @@ function river(row, config, table) {
     const result = riverShare(hand, board, range);
     const price = 100 * call / (pot + call);
     const line = result.equity >= price ? 'call' : 'fold';
+    const gap = Math.abs(result.equity - price);
+    const close = gap < 3 && gap * (pot + call) / 100 < EV_THRESHOLD;
     const detail = row.note + ' Against ' + range.join(', ') + ' at equal combo weights, you win ' +
       result.wins + ' of ' + result.total + ' and split ' + result.ties + '. That gives ' +
       round(result.equity) + '% equity versus ' + round(price) + '% needed to call. ' +
-      'This compares calling with folding. The assumed range widens with bet frequency, which alone cannot identify bluffs.';
-    return { ...choices, range, prompt: 'How do you respond to this river bet?', solution: strategy(line, detail) };
+      'This compares calling with folding' + (close ? ', which are worth about the same here' : '') +
+      '. The assumed range widens with bet frequency, which alone cannot identify bluffs.';
+    return { ...choices, range, prompt: 'How do you respond to this river bet?',
+      solution: { ...strategy(line, detail), ...(close && { close, target: 'Call or fold' }) } };
   }
 
   const range = row.range.split(' ');
@@ -359,19 +391,25 @@ export function gradeDrill(drill, answer) {
   const selected = answer?.value;
   const submittedBluff = drill.bluff && selected === 'bet' && Number.isFinite(answer.size) &&
     answer.size >= drill.sizing.min && answer.size <= drill.sizing.max;
-  const { value, category, target, detail, tolerance, size } = submittedBluff
+  const { value, category, target, detail, tolerance, size: usual, allIn, exact, close } = submittedBluff
     ? bluffLine(drill.pot, answer.size, drill.bluff) : drill.solution;
+  // Where moving in is fine too, judge the answer by the nearer size.
+  const size = allIn && answer?.size > (usual + allIn) / 2 ? allIn : usual;
   const result = { category, target, detail };
   if (category === 'strategy') {
-    const verdict = selected !== value ? 'Consider another line' :
-      size && Math.abs(answer.size - size) > size * 0.15 ? 'Revisit the size' : 'Matches the baseline';
-    return { ...result, correct: null, verdict };
+    const either = !!close && ['call', 'fold'].includes(selected);
+    const matched = either || selected === value && !(size && Math.abs(answer.size - size) > size * 0.15);
+    const verdict = either ? 'Close decision' : matched ? 'Matches the baseline' :
+      selected !== value ? 'Consider another line' : 'Revisit the size';
+    return { ...result, correct: null, verdict, matched };
   }
   let correct = value === selected;
   if (drill.kind === 'percent') correct = Number.isFinite(selected) && selected >= 0 && selected <= 100 &&
     Math.abs(selected - value) <= tolerance + 1e-8;
   if (drill.kind === 'range') correct = Array.isArray(selected) && selected.length === value.length &&
     value.every(k => selected.includes(k));
-  if (size != null) correct = correct && Math.abs(answer.size - size) <= tolerance + 1e-8;
+  // Halfway between two 0.1 bb steps, both are right.
+  if (size != null) correct = correct && (Math.abs(answer.size - size) <= tolerance + 1e-8 ||
+    Math.abs(answer.size - exact) <= .05 + 1e-8);
   return { ...result, correct, verdict: correct ? 'Correct' : 'Review this spot' };
 }

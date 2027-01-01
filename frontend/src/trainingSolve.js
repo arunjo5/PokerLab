@@ -7,6 +7,8 @@ const betting = 'AA KK QQ JJ TT 99 88 77 66 55 44 33 22 AKs AQs AJs ATs A5s KQs 
 export { broad as openRange, betting as facingRange };
 const unique = keys => [...new Set(keys)].filter(k => allKeys.has(k));
 const eps = 1e-8;
+// The EV of a single hand settles much later than the exploitability of a range.
+const ITERATIONS = 2048;
 
 // Illustrative postflop priors by starting table, before exposed cards are
 // removed. Keep ranges bounded so repeated river solves fit in a web worker.
@@ -51,9 +53,11 @@ function riverSetup(drill, hero, ours, theirs, spot, custom) {
   const pot = river?.pot ?? drill.pot - drill.call;
   if (!(pot > 0)) return null;
   const opening = river?.opening ?? drill.call;
-  const betSizes = sizes(pot, spot.stack, spot.chipsPerBb, opening);
+  // The results show the replies to one bet size, so offer the one that was bet.
+  // An all-in needs no size of its own.
+  const made = opening < spot.stack - eps ? [{ id: 'b0', pct: opening * 100 / pot, on: true }] : [];
   return {
-    board: drill.board, spot: { ...spot, pot, betSizes: opening ? betSizes : spot.betSizes },
+    board: drill.board, spot: { ...spot, pot, betSizes: opening ? made : spot.betSizes },
     oopSide: { kind: 'range', keys: hero ? theirs : ours },
     ipSide: { kind: 'range', keys: hero ? ours : theirs },
     ...(custom && { exploit: { mode: 'exploit', source: { kind: 'custom' }, villain: hero ? 'OOP' : 'IP', custom } }),
@@ -98,9 +102,10 @@ export function trainingSolve(drill, answer, ranges = trainingRanges(drill)) {
   const raiseTo = value === 'raise' ? to : sizing?.action === 'raise' ? Math.min(stack, sizing.suggested) : null;
   const startHere = { call, committed, ...(raiseTo > committed + call + eps && { raiseTo }) };
   const line = [{ seat: hero, type: value, ...(sized && { to }) }];
-  const opts = { reviewNode: { hero, heroCombo: mine.cards, startHere, line } };
+  const opts = { iterations: ITERATIONS, reviewNode: { hero, heroCombo: mine.cards, startHere, line } };
   const custom = config?.profile && config.profile !== 'balanced' ? config.rates : null;
-  if (custom) {
+  // The rates describe replies to a bet, not what a player who already bet does against a raise.
+  if (custom && !call) {
     const model = {};
     for (const name of ['bet', 'fold', 'raise']) {
       if (Number.isFinite(custom[name])) model[name] = { rate: custom[name] / 100 };

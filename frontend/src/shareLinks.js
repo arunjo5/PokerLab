@@ -1,4 +1,4 @@
-import { apiCall as call, jsonBody as json } from './api.js';
+import { apiCall as call, apiDelete, jsonBody as json } from './api.js';
 // pro short links: /s/<code> carries the same payload as a #s= / #r= link
 const PATH_RE = /^\/s\/([A-Za-z0-9]{6,16})\/?$/;
 
@@ -24,5 +24,5 @@ export function splitShareUrl(url) {
 export const createShareLink = ({ kind, payload, name }) => call('/api/share', { method: 'POST', ...json({ kind, payload, name }) });
 export const fetchShareLink = (code) => call(`/api/share/${encodeURIComponent(code)}`);
 export const listShareLinks = () => call('/api/share');
-export const deleteShareLink = (code) => call(`/api/share/${encodeURIComponent(code)}`, { method: 'DELETE' });
+export const deleteShareLink = (code) => apiDelete(`/api/share/${encodeURIComponent(code)}`);
 export const renameShareLink = (code, name) => call(`/api/share/${encodeURIComponent(code)}`, { method: 'PATCH', ...json({ name }) });
