@@ -2,7 +2,7 @@
 // test database. This case uses only connection-local temporary relations.
 // Repeat the synthetic demo's heads-up hands with unique IDs, retaining the
 // normal cards, actions, personal stats, grades and opponent lookup keys.
-import { afterAll, expect, it } from 'vitest'
+import { afterAll, expect, it, vi } from 'vitest'
 import { prisma } from '@/lib/prisma'
 import { compactImport } from '@/lib/handStorage'
 import { sessionRequest } from '@/lib/sessionData'
@@ -11,6 +11,12 @@ import { sampleSessions } from '../../frontend/src/playgroundData.js'
 import { screenSession } from '../../frontend/src/reviewSession.js'
 import { analyzeHand } from '../../frontend/src/sessionStats.js'
 import { buildReportItems } from '../../frontend/src/reportData.js'
+
+// The size of a report does not depend on how exact its river grades are.
+vi.mock('../../frontend/src/solverEngine.js', async original => {
+  const engine = await original()
+  return { ...engine, solve: (board, oop, ip, spot, opts) => engine.solve(board, oop, ip, spot, { ...opts, iterations: 256 }) }
+})
 
 const session = { id: 's' + 'a'.repeat(64), label: 'Friday night',
   playedAt: '2026-01-01T00:00:00.000Z', importedAt: '2026-01-02T00:00:00.000Z' }
